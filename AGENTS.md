@@ -12,7 +12,7 @@ Forge 论文分支保留序列帧、交互物、图片局部调整与 Godot 交�
 | MCP 连接、指导读取或宿主工具排错 | [客户端接入](docs/agent-clients.md) |
 | 安装、启动、服务排错或数据恢复 | [操作手册](docs/operations-manual.md) |
 | 讨论方案、解释功能或梳理需求 | [对话指南](workbench/conversation-guide.md) |
-| 讨论论文方向、写论文或安排实验 | `paper-v2` 转向“以交互事件为单位的角色—交互物协同序列帧生成”暂定蓝图，见[暂定论文大纲](docs/论文大纲-事件驱动交互动画生成.md)（原 VBYC 定稿存档于 `paper-vbyc` 分支） |
+| 讨论论文方向、写论文或安排实验 | `paper-v2` 采用方案 A（合体透明交互序列帧 + 干净物件终态静图，聚焦纯动画生成），见[暂定论文大纲](docs/论文大纲-事件驱动交互动画生成.md)与[架构改造与实施计划](docs/paper-v2-架构改造与实施计划.md)（原 VBYC 定稿存档于 `paper-vbyc` 分支） |
 | 需要用追问检验方案、决策与假设 | [Grill Me Skill](.agents/skills/grill-me/SKILL.md) |
 
 ## 基本约定

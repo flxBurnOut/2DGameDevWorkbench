@@ -27,6 +27,7 @@ const selections = [
   'test_interactable_state_chain.py::test_local_frame_edits_refuse_stale_locked_and_outside_pixels',
   'test_interactable_state_chain.py::test_only_confirmed_playback_copies_are_exempt_from_stall_detection',
   'test_interactable_state_chain.py::test_accepted_state_chain_delivers_editor_project_and_godot',
+  'test_interactable_state_chain.py::test_archive_writeback_to_shared_document',
   'test_visual_structures.py::test_correction_restore_confirmation_preserve_versions',
   'test_tracking_anchors.py::test_correct_points_without_model_or_tracking_and_reuse_in_v4',
   'test_interaction_previews.py',

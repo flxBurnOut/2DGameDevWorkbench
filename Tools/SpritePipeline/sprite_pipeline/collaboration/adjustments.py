@@ -16,7 +16,7 @@ from .visual_review import frame_digest, evidence_panels
 from .checkpoints import Checkpoints
 from .drawing_receipts import poll_drawing, read_poll_receipt, repair_playback, response_usage
 from ..errors import ConflictError, HarnessError, NotFoundError, ValidationHarnessError, ProviderError
-from ..jsonio import atomic_write_json, read_json, inside
+from ..jsonio import atomic_write_json, read_json, inside, windows_io_path
 from ..providers.account import AccountSlotBusy, PixelLabSlot
 from ..providers.base import ProviderRequest, PollStatus
 from ..models import CandidateStatus
@@ -98,7 +98,8 @@ class Adjustments:
         self.s=service;self.store=service.store;self.ws=OpenMotionWorkspace(service)
         self.registry=getattr(service,'open_motion_review_registry',None) or ModelRegistry(service.settings)
 
-    def root(self, work_id):return self.ws.directory(work_id)/'adjustments'
+    def root(self, work_id):
+        return windows_io_path(self.ws.directory(work_id) / 'adjustments')
 
     def folder(self, task):return self.root(task['work_id'])/task['id']
 

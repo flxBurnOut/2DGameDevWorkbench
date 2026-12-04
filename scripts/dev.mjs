@@ -13,6 +13,9 @@ import {
   waitForSpritePipeline,
 } from '../lib/workbench/sprite-pipeline-supervisor.mjs';
 
+import { workspaceIdentity } from '../lib/workbench/workspace-identity.mjs';
+import { bridgeProtocolVersion } from '../lib/workbench/service-endpoints.mjs';
+
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..');
 const projectEnvPath = path.join(repositoryRoot, '.env');
@@ -69,7 +72,7 @@ async function ensureSpritePipeline() {
 
   const apiOnly = process.argv.includes('--api-only');
   const token = process.env.SPRITE_PIPELINE_API_TOKEN?.trim();
-  const current = await probeSpritePipeline(target, { token, requireUi: !apiOnly, requireMotion: true });
+  const current = await probeSpritePipeline(target, { token, requireUi: !apiOnly });
   if (current.state === 'ready') {
     console.log(`SpritePipeline 已在 ${target.baseUrl} 运行 · v${current.version}`);
     return;
@@ -139,7 +142,7 @@ async function probeRuntimeBridge(baseUrl) {
       response.ok &&
       payload?.ok === true &&
       payload.service === '2d-game-workbench-runtime' &&
-      (typeof payload.version === 'number' || typeof payload.version === 'string')
+      payload.workspaceId === workspaceIdentity(repositoryRoot) && payload.version === bridgeProtocolVersion
     ) {
       return { state: 'ready', version: payload.version };
     }

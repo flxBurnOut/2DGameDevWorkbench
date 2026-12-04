@@ -313,6 +313,45 @@ def test_accepted_state_chain_delivers_editor_project_and_godot(chain):
             server.should_exit = True
             thread.join(timeout=10)
 
+@pytest.mark.parametrize('chain', ['catalog'], indirect=True)
+def test_archive_writeback_to_shared_document(chain, tmp_path):
+    import os
+    import shutil
+    import socket
+    import subprocess
+    from pathlib import Path
+    from threading import Thread
+    import uvicorn
+
+    repository = Path(__file__).resolve().parents[3]
+    if not shutil.which('node') or not (repository / 'node_modules/zod').is_dir():
+        pytest.skip('Requires workbench Node dependencies for the cross-service writeback test')
+    service, work, engine, provider, client = chain
+    decide(client, 0, 'accept', 2)
+    engine.advance(work.job_id, provider, wait=True)
+    decide(client, 1, 'accept')
+    # A reviewed reverse transition (B2) is written back as the toggle's return.
+    record = client.post('derived', json={'expected_revision': 1, 'candidate_index': 1, 'request_key': 'writeback-reverse',
+                                          'method': 'reverse', 'stage_index': 0}).json()['derived']
+    assert client.post(f"derived/{record['id']}/decision", json={'token': record['token'], 'decision': 'accept',
+                       'note': 'Scripted archive decision', 'played': True}).status_code == 200
+    frames = tmp_path / "source_frames"
+    frames.mkdir()
+    for index, frame in enumerate(provider.archive, start=1):
+        (frames / f"f{index:02}.png").write_bytes(frame)
+    server = uvicorn.Server(uvicorn.Config(create_api(service=service), lifespan='off', log_level='error'))
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        sock.listen()
+        thread = Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
+        thread.start()
+        try:
+            subprocess.run(['node', 'tests/asset-import/state-chain.mjs'], check=True, timeout=90, cwd=repository,
+                           env={**os.environ, 'FORGE_TEST_LAMP_FRAMES': str(frames), 'SPRITE_PIPELINE_API_URL': f'http://127.0.0.1:{sock.getsockname()[1]}'})
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+
 def test_external_state_target_guards_and_chain_input(tmp_path, monkeypatch):
     service, ws = workspace_for(tmp_path, 'lamp', seed=2202)
     ws.model = LampPlanner('lamp')

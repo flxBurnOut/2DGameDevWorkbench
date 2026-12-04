@@ -1,5 +1,4 @@
-import { normalizeProject } from '../interactable-editor/contract.mjs';
-import { portableProject } from '../scene-composer/browser';
+import { portableProject } from '../interactable-editor/portable-project';
 import type { ImportBundle } from '@/lib/workbench/asset-import';
 import type { InteractionContext, InteractionSource, ObjectFrame, ObjectState } from './model.mjs';
 import { importedStates } from './import-model.mjs';
@@ -11,7 +10,7 @@ async function sha(bytes: Uint8Array) {
 export async function contextFromAsset(bundle: ImportBundle, source: InteractionSource): Promise<InteractionContext> {
   const file = bundle.files[0].file;
   const original = await file.text();
-  const project = await portableProject(normalizeProject(JSON.parse(original)));
+  const project = await portableProject(JSON.parse(original));
   const object = project.objects.find(o=>o.definitionId===bundle.asset.definitionId);
   if (!object) throw new Error('素材包中没有所选交互物。');
   const {entries,initial,rendering}=importedStates(object);

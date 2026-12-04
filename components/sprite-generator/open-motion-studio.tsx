@@ -1,7 +1,7 @@
 'use client';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { MotionFrameEditor } from '@/components/sprite-generator/motion-frame-editor';
-import type { MotionFrameTarget } from '@/components/sprite-generator/motion-frame-editor';
+import { ImageEditWorkspace } from '../image-edit/lazy-image-edit-workspace';
+import type { ImageTargetRef } from '@/features/image-edit/client';
 import { MotionTargets } from './motion-targets';
 import { CharacterIdentityField } from './character-identity-field';
 import { uploadedIdentityLimit, uploadedReferenceIdentity } from './character-identity';
@@ -32,9 +32,8 @@ import {
   Upload,
   Sparkles,
 } from 'lucide-react';
-import { EditorWorkbenchMenu } from '@/components/workbench/editor-chrome';
-import { useWorkbench } from '@/components/workbench/workbench-provider';
-import { SourceAssetLink } from '@/components/sprite-generator/source-asset-link';
+import { useWorkbenchActions } from '@/components/workbench/workbench-provider';
+import { SourceAssetLink } from '@/components/workbench/shared-navigation';
 import {
   publishEditorSession,
   removeEditorSession,
@@ -200,14 +199,14 @@ function OpenMotionStudio({
   initialCandidate: number;
   initialImage?:{frameIndex:number;stageIndex?:number;editId?:string;candidateVersion?:string};
 }) {
-  const wb = useWorkbench();
+  const wb = useWorkbenchActions();
   const [work, setWork] = useState<MotionWork | null>(null);
+  const { setPageTitle } = wb;
   const pageTitle = work?.plan?.title || '新动作';
   useEffect(() => {
-    const previous = document.title;
-    document.title = pageTitle + ' · Forge';
-    return () => { document.title = previous; };
-  }, [pageTitle]);
+    setPageTitle(pageTitle);
+    return () => setPageTitle('');
+  }, [pageTitle, setPageTitle]);
   const [spec, setSpec] = useState<MotionSpec>({
     ...blankSpec,
     object_id: objectId,
@@ -231,7 +230,8 @@ function OpenMotionStudio({
     [uploadFacing, setUploadFacing] = useState('right');
   const [uploadIdentity, setUploadIdentity] = useState('');
   const [remoteId, setRemoteId] = useState('');
-  const [pixelTarget,setPixelTarget]=useState<MotionFrameTarget|null>(initialImage&&workId&&version?{kind:'motion-frame',workId,workRevision:version,candidateIndex:initialCandidate,frameIndex:initialImage.frameIndex,...(initialImage.stageIndex!==undefined?{stageIndex:initialImage.stageIndex}:{})}:null);
+  const [pixelTarget,setPixelTarget]=useState<ImageTargetRef|null>(initialImage&&workId&&version?{kind:'motion-frame',workId,workRevision:version,candidateIndex:initialCandidate,frameIndex:initialImage.frameIndex,...(initialImage.stageIndex!==undefined?{stageIndex:initialImage.stageIndex}:{})}:null);
+  const [pixelInitial,setPixelInitial]=useState(initialImage);
   const [localVersion,setLocalVersion]=useState(0);
   const [adjustmentOpen,setAdjustmentOpen]=useState(false);
   const structureDraftSaver = useRef<(() => void) | null>(null);
@@ -580,7 +580,6 @@ function OpenMotionStudio({
   return (
     <div className="motion-studio" data-sprite-editor>
       <header className="motion-header">
-        <EditorWorkbenchMenu />
         <span className="motion-work">
           <strong title={pageTitle}>{pageTitle}</strong>
           <SourceAssetLink />
@@ -1152,8 +1151,8 @@ function OpenMotionStudio({
             )}
             {step === 2 && work && (
               <div className={`motion-grid${checkpoint?' motion-review-grid':''}`}>
-                {checkpoint&&pixelTarget&&<MotionFrameEditor work={work} target={pixelTarget}
-                  readOnly={readOnly} onClose={()=>setPixelTarget(null)} onAdopt={value=>{setPixelTarget(null);setLocalVersion(v=>v+1);applyWork(value); if(value.revision!==work.revision)void wb.navigate(`/tools/sprite-generator?work=${value.id}&version=${value.revision}&candidate=1`);}}/>}
+                {checkpoint&&pixelTarget&&<ImageEditWorkspace target={pixelTarget} initialEditId={pixelInitial?.editId} initialCandidateVersion={pixelInitial?.candidateVersion}
+                  readOnly={readOnly} onClose={()=>setPixelTarget(null)} onAdopt={async()=>{setPixelTarget(null);setLocalVersion(v=>v+1);applyWork(await motionRequest<MotionWork>('open-motion/'+work.id));}}/>}
                 {checkpoint ? <MotionStageReview key={`${work.id}:${work.revision}:${checkpoint.candidate}:${checkpoint.stage}:${localVersion}`} work={work} candidate={checkpoint.candidate} stage={checkpoint.stage} readOnly={readOnly} onSaved={applyWork} expertRecord={<ExpertRecord work={work}/>} /> : <section className="motion-card">
                   <h2>{work.job?.plan_control.message || work.message}</h2>
                   <div className="motion-canvas motion-large">
@@ -1293,11 +1292,11 @@ function OpenMotionStudio({
                       candidate={candidate}
                       work={work}
                       readOnly={readOnly}
-                      onEditFrame={frameIndex=>{setPixelTarget({kind:'motion-frame',workId:work.id,workRevision:work.revision,candidateIndex,frameIndex});}}
+                      onEditFrame={frameIndex=>{setPixelInitial(undefined);setPixelTarget({kind:'motion-frame',workId:work.id,workRevision:work.revision,candidateIndex,frameIndex});}}
                     />
                   )}
-                  {pixelTarget&&<MotionFrameEditor work={work} target={pixelTarget}
-                    readOnly={readOnly} onClose={()=>setPixelTarget(null)} onAdopt={value=>{setPixelTarget(null);setLocalVersion(v=>v+1);applyWork(value); if(value.revision!==work.revision)void wb.navigate(`/tools/sprite-generator?work=${value.id}&version=${value.revision}&candidate=1`);}}/>}
+                  {pixelTarget&&<ImageEditWorkspace target={pixelTarget} initialEditId={pixelInitial?.editId} initialCandidateVersion={pixelInitial?.candidateVersion}
+                    readOnly={readOnly} onClose={()=>setPixelTarget(null)} onAdopt={async()=>{setPixelTarget(null);setLocalVersion(v=>v+1);applyWork(await motionRequest<MotionWork>('open-motion/'+work.id));}}/>}
                   {candidate && <StateImages work={work} candidate={candidate} />}
                   {work.diagnostic_only && (
                     <div className="motion-notice">

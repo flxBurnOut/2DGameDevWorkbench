@@ -79,12 +79,14 @@ export async function motionProject(
       appearance: {
         assetId,
         animation: '',
+        staticImage: true,
         visible: true,
         solidEnabled: false,
         tint: '#ffffff',
       },
       feedback: [] as {
         type: 'play_animation';
+        importedTransition: true;
         animation: string;
         waitForEnd: boolean;
       }[],
@@ -126,6 +128,7 @@ export async function motionProject(
     prop.visual.clips.push(clip);
     entries[edge.to].feedback.push({
       type: 'play_animation',
+      importedTransition: true,
       animation: clip.name,
       waitForEnd: !clip.loop,
     });

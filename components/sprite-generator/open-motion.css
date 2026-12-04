@@ -1,19 +1,4 @@
 .motion-studio {
-  --ui-radius-sm: 4px;
-  --ui-radius-md: 6px;
-  --ui-radius-lg: 8px;
-  --ui-text-xs: 12px;
-  --ui-text-sm: 13px;
-  --ui-text-base: 14px;
-  --ui-text-md: 16px;
-  --ui-text-xl: 28px;
-  --ui-control-height: 34px;
-  --ui-control-padding: 6px 12px;
-  --ui-shadow-sm: 0 1px 2px var(--theme-shadow);
-  --ui-hover-bg: var(--theme-surface);
-  --ui-press-bg: color-mix(in srgb, var(--theme-surface), var(--theme-text) 7%);
-}
-.motion-studio {
   height: 100%;
   min-height: 0;
   display: flex;

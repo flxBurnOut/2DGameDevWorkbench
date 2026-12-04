@@ -1,6 +1,6 @@
 import manifest from '@/workbench/manifest.json';
 import { trustedRequest } from '@/lib/workbench/request-security.mjs';
-import { endpointUrl } from '@/lib/workbench/adapters/http.mjs';
+import { endpointUrl } from '@/lib/workbench/service-endpoints.mjs';
 import { isPaidMotionPath } from '@/lib/workbench/paid-operations.mjs';
 
 // Deliberately bounded proxy: no arbitrary URL, path, header or method passthrough.

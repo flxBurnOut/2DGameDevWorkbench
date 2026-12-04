@@ -108,7 +108,6 @@ logs/
 
 # Public documentation allowlist: new work notes remain local by default
 /docs/*
-!/docs/MAP_STITCHER_ARCHITECTURE.md
 !/docs/README.md
 !/docs/agent-clients.md
 !/docs/agent-preview-follow.md
@@ -120,10 +119,14 @@ logs/
 !/docs/godot-delivery.md
 !/docs/interactable-editor.md
 !/docs/internal-imports.md
-!/docs/map-stitcher.md
 !/docs/operations-manual.md
 !/docs/prop-art.md
 !/docs/reference-art.md
-!/docs/scene-composer.md
 !/docs/sprite-generator.md
 !/docs/workbench-interface.md
+!/docs/agent-client-tools.md
+!/docs/agent-client-validation.md
+!/docs/asset-packages.md
+!/docs/image-editing.md
+!/docs/motion-adjustments.md
+!/docs/sprite-review-evaluation.md

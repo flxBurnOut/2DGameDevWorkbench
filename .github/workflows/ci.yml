@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, paper_COIP]
 
 permissions:
   contents: read
@@ -37,9 +37,9 @@ jobs:
       - run: npm run test:http
       - run: npm run test:interactable
       - run: npm run test:interactable-http
+      - run: npm run ui-manifest:check && npm run theme:check
+      - run: npm run test:interactable-motion
       - run: npm run test:interaction-preview
-      - run: npm run test:scene-composer
-      - run: npm run test:map-stitcher
       - run: npm run test:frontend
       - run: npm run test:dev-supervisor
       - run: npm run lint
@@ -69,6 +69,10 @@ jobs:
           cache: npm
       - run: npm ci
         working-directory: .
+      - run: npm run test:open-motion
+        working-directory: .
+        env:
+          SPRITE_TEST_PYTHON: python
       - run: npm run test:motion-workflow
         working-directory: .
         env:
@@ -104,9 +108,7 @@ jobs:
       - run: npm run sprite-pipeline:setup
       - run: npm run sprite-pipeline:setup
       - run: npm run test:desktop-services
-      - run: npm run test:map-stitcher
       - run: npm run test:http
-      - run: npm run test:scene-composer
       - run: npm run test:workbench-shell
       - run: npm run lint
       - run: npm run typecheck

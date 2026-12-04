@@ -9,6 +9,18 @@ function sceneAppearance(object,state){
   const visible=(appearance.visible ?? object.visual.visible) && !(state.completed && object.completion!=='remain');
   return {appearance,visible};
 }
+const switchWithStillState = createObject('toggle');
+switchWithStillState.visual.idleAnimation = 'blink';
+switchWithStillState.behavior.states[0].appearance.staticImage = true;
+switchWithStillState.behavior.states[1].feedback = [{type:'play_animation',animation:'switch-on',waitForEnd:true,importedTransition:true}];
+const {entries:switchStates,initial:switchInitial} = importedStates(switchWithStillState);
+const [off, on, transition] = switchStates;
+assert.equal(switchInitial, off.id);
+assert.equal(transition.clip, 'switch-on');
+assert.notEqual(transition.id, on.id);
+assert.equal(off.clip, '', 'an explicitly static state keeps its still image');
+assert.equal(on.clip, 'blink', 'older states can still inherit the idle clip');
+
 for(const kind of ['toggle','sequence','pickup','inspect']){
   const object=createObject(kind);object.visual.assetId='base';object.visual.tint='#aabbcc';
   object.visual.visible=true;

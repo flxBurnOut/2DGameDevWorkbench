@@ -3,15 +3,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowRight, Check, History, LoaderCircle, Settings2, Sparkles, Pencil, ChevronRight } from 'lucide-react';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { EditorWorkbenchMenu } from '@/components/workbench/editor-chrome';
-import { useWorkbench } from '@/components/workbench/workbench-provider';
-import { SourceAssetLink } from '@/components/sprite-generator/source-asset-link';
+import { useWorkbenchActions } from '@/components/workbench/workbench-provider';
+import { SourceAssetLink } from '@/components/workbench/shared-navigation';
 import { publishEditorSession, removeEditorSession, markEditorSaved } from '@/lib/workbench/editor-session';
-import { loadDraft } from '@/features/interactable-editor/browser-storage';
+import { readDocument } from '@/features/editor-documents/client';
 import type { InteractableProject } from '@/features/interactable-editor/contract.mjs';
-import type { MotionFrameTarget } from '@/components/sprite-generator/motion-frame-editor';
+import type { ImageTargetRef } from '@/features/image-edit/client';
 import type { Box, Point } from '@/features/interactable-motion/frame-tools';
-import { MotionFrameEditor } from '@/components/sprite-generator/motion-frame-editor';
+import { ImageEditWorkspace } from '../image-edit/lazy-image-edit-workspace';
 import {
   blankSpec, MotionRequestError, motionObjectId, motionPlanningRequestKey, motionReferenceObjects, motionSpecsEqual, motionRequest, motionUrl, motionWorkspace, submitMotionPlan,
   type MotionReferenceObject, type MotionReview, type MotionSpec, type MotionWork,
@@ -36,14 +35,15 @@ import { StateGraphView } from './state-graph-view';
 import { TransitionCanvas, type DrawMode, type Overlays, type ToolMarks } from './transition-canvas';
 import { ToolsTab } from './tools-tab';
 import { WritebackTab, type Rhythm } from './writeback-tab';
-import { PropReferenceGenerator, propProvenanceLabel } from './prop-reference-generator';
+import { PropReferenceGenerator } from './prop-reference-generator';
+import { propProvenanceLabel } from '@/components/interactable-editor/prop-reference-tools';
 import { DerivedAssets } from './derived-assets';
 import { MotionStructure } from '../sprite-generator/motion-structure';
 
 const MotionModelSettings = lazy(() => import('../sprite-generator/motion-model-settings').then(m => ({ default: m.MotionModelSettings })));
 const subscribe = (fn: () => void) => { window.addEventListener('popstate', fn); return () => window.removeEventListener('popstate', fn); };
 type Tab = 'requirements' | 'check' | 'tools' | 'writeback';
-const tabs: [Tab, string][] = [['requirements', '要求'], ['check', '检查'], ['tools', '工具'], ['writeback', '导出与使用']];
+const tabs: [Tab, string][] = [['requirements', '要求'], ['check', '检查'], ['tools', '工具'], ['writeback', '写回']];
 type StageEvidence = { token: string; review: MotionReview & { motion_evidence?: { tracked_parts?: { pivot_xy?: [number, number] | null } } } };
 type Recent = { id: string; title: string; updated_at: string; diagnostic_only: boolean; object_type?: string };
 type PlanningAttempt = { requestKey: string; spec: MotionSpec; expectedRevision?: number; workspaceId?: string };
@@ -83,7 +83,7 @@ export function InteractableMotionEntry() {
 function InteractableMotionPanel({ workId, version, objectId: initialObject, initialCandidate, documentId, definitionId }: {
   workId: string; version?: number; objectId: string; initialCandidate: number; documentId: string; definitionId: string;
 }) {
-  const wb = useWorkbench();
+  const wb = useWorkbenchActions();
   const { work, apply, refresh, error, setError, busy, run, mutate, readOnly, loaded } = useMotionWork(workId, version);
   const context = useMemo(() => ({ documentId, definitionId }), [documentId, definitionId]);
   const [objects, setObjects] = useState<MotionReferenceObject[]>([]);
@@ -104,7 +104,7 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
   const [reviewSeconds, setReviewSeconds] = useState('');
   const [rhythms, setRhythms] = useState<Record<number, Rhythm>>({});
   const [adjustmentVersion, setAdjustmentVersion] = useState(0);
-  const [pixelTarget, setPixelTarget] = useState<MotionFrameTarget | null>(null);
+  const [pixelTarget, setPixelTarget] = useState<ImageTargetRef | null>(null);
   const [evidence, setEvidence] = useState<StageEvidence | null>(null);
   const [settingsShown, setSettingsShown] = useState(false);
   // Hinge and deformation plans need a checked structure, chosen explicitly like on the character page.
@@ -128,8 +128,8 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
   useEffect(() => {
     if (!documentId) return;
     let live = true;
-    void loadDraft(documentId)
-      .then(project => { if (!project) throw new Error('未找到本机交互物草稿'); if (live) setProject(project); })
+    void readDocument<InteractableProject>(documentId, undefined, { media: 'references' })
+      .then(r => { if (live) setProject(r.document.content); })
       .catch(e => { if (live) setError(`未能读取绑定的交互物工程：${(e as Error).message}`); });
     return () => { live = false; };
   }, [documentId, setError]);
@@ -198,12 +198,8 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
     if (!activeDraft || transferred.current || readOnly) return;
     try { saveBrowserDraft(draftKey, activeDraft); } catch { /* The footer verifies saving before a planning POST. */ }
   }, [activeDraft, draftKey, readOnly]);
-  const pageTitle = work?.plan?.title || '交互物动画';
-  useEffect(() => {
-    const previous = document.title;
-    document.title = pageTitle + ' · Forge';
-    return () => { document.title = previous; };
-  }, [pageTitle]);
+  const { setPageTitle } = wb;
+  useEffect(() => { setPageTitle(work?.plan?.title || '交互物动画'); return () => setPageTitle(''); }, [work?.plan?.title, setPageTitle]);
 
   const candidate = work?.job?.candidates.find(c => c.candidate_index === candidateIndex);
   const graph = useMemo(() => workGraph(editing ? null : work, candidateIndex, draft), [work, candidateIndex, draft, editing]);
@@ -355,7 +351,7 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
     : status.action === 'resume' ? { kind: 'resume', label: '继续已授权制作', disabled: busy || readOnly }
     : status.action === 'review-stage' ? { kind: 'review-stage', label: `播放并确认第 ${awaiting + 1} 段`, disabled: false }
     : status.action === 'review-candidate' ? { kind: 'approve', label: '采用此候选', disabled: busy || readOnly || Boolean(reviewBlocker) }
-    : status.action === 'writeback' ? { kind: 'writeback', label: tab === 'writeback' ? '导出页签已打开' : '前往导出', disabled: tab === 'writeback' } : null;
+    : status.action === 'writeback' ? { kind: 'writeback', label: tab === 'writeback' ? '写回页签已打开' : '前往写回', disabled: tab === 'writeback' } : null;
   const runPrimary = (kind: Primary['kind']) => {
     if (kind === 'plan') void plan();
     else if (kind === 'generate') void generate();
@@ -384,7 +380,6 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
 
   return <div className="motion-studio im-panel" data-sprite-editor>
     <header className="motion-header">
-        <EditorWorkbenchMenu />
       <span className="motion-work"><strong title={work?.plan?.title}>{work?.plan?.title || '新状态动画'}</strong><SourceAssetLink /></span>
       <ol className="motion-steps im-phases" aria-label="交互物动画阶段">{panelPhases.map((name, i) =>
         <li key={name} aria-current={phase === i ? 'step' : undefined} data-done={i < phase || undefined}>
@@ -418,7 +413,7 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
         </NativeSelect></div>}
       <span className="im-binding">{documentId ? <>绑定：{project?.name || documentId} › {object?.displayName || definitionId || '未选物件'}
         {object && `（${({ toggle: '切换', sequence: '序列', inspect: '查看', pickup: '拾取' } as Record<string, string>)[object.behavior.kind]}）`}</>
-        : '可导出到游戏项目或送入交互物编辑器。'}</span>
+        : '未绑定交互物工程；写回时再选择。'}</span>
       {work?.job && work.job.candidates.length > 1 && <label>候选<NativeSelect aria-label="候选" value={candidateIndex}
         onChange={e => { setCandidateIndex(Number(e.target.value)); setNote(''); setWatched(false); setAcknowledge(false); }}>
         {work.job.candidates.map(c => <NativeSelectOption key={c.candidate_index} value={c.candidate_index}>候选 {c.candidate_index}</NativeSelectOption>)}
@@ -470,8 +465,8 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
             : work?.job ? <><div className="motion-canvas motion-large"><img src={motionUrl(`open-motion/${work.id}/progress-image`, { candidate: String(candidateIndex), revision: String(work.revision), job_revision: String(work.job.revision) })} alt="已确认状态或已保存片段的末帧" /></div>
               <p className="motion-muted">{work.job.plan_control.message || '这段过渡还在制作；显示已确认的状态或最近保存的末帧。'}</p></>
             : work ? <StagePlan work={work} stage={edge.stage} /> : null}
-            {work && pixelTarget && <MotionFrameEditor work={work} target={pixelTarget} readOnly={readOnly} onClose={() => setPixelTarget(null)}
-              onAdopt={value => { setPixelTarget(null); setAdjustmentVersion(v => v + 1); onAdjusted(value); }} />}
+            {pixelTarget && <ImageEditWorkspace target={pixelTarget} readOnly={readOnly} onClose={() => setPixelTarget(null)}
+              onAdopt={async () => { setPixelTarget(null); setAdjustmentVersion(v => v + 1); await refresh(); }} />}
           </> : node ? <div className="im-node-detail">
             <div className="motion-card-title im-center-title"><h2>状态 {String.fromCharCode(65 + node.index)}：{node.name}</h2><span className="im-pill">{nodeSourceLabels[node.source]}</span></div>
             <div className="motion-canvas motion-large">{stateImageUrl ? <img src={stateImageUrl} alt={node.name} />
@@ -516,8 +511,8 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
               <MotionAdjustment key={`${work.id}:${work.revision}:${candidateIndex}:${awaiting}:${adjustmentVersion}`} work={work} candidate={candidateIndex}
                 stage={awaiting >= 0 ? awaiting : undefined} readOnly={readOnly} onSaved={onAdjusted} />
             </ToolsTab> : null)}
-            {tab === 'writeback' && <WritebackTab work={work} candidate={candidate} graph={graph}
-              rhythms={rhythms} readOnly={readOnly} onSaved={apply} busy={busy} run={run} mutate={mutate} />}
+            {tab === 'writeback' && <WritebackTab work={work} candidate={candidate} graph={graph} documentId={documentId} definitionId={definitionId}
+              rhythms={rhythms} readOnly={readOnly} onProject={setProject} onSaved={apply} busy={busy} run={run} mutate={mutate} />}
           </div>
         </aside>
       </>}

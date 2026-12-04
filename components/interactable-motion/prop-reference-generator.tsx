@@ -1,146 +1,82 @@
 'use client';
-import { useState } from 'react';
-import Link from 'next/link';
-import { AssetImportPicker } from '@/components/workbench/asset-import-picker';
-import { base64Bytes } from '@/features/interactable-motion/png-rgba';
-import { motionRequest } from '../sprite-generator/open-motion-model';
+/* oxlint-disable next/no-img-element -- generated pixel art preview */
+import { useEffect, useRef, useState } from 'react';
+import { LoaderCircle } from 'lucide-react';
+import { referenceProgress, type StoredTask } from '@/lib/workbench/work-items';
+import { isPropArtTask, propArtJson, propImagePath } from '@/features/interactable-editor/prop-art.mjs';
+import { PropReferenceTools } from '@/components/interactable-editor/prop-reference-tools';
+import { usePaidTask } from '@/features/workbench/use-paid-task';
 
-export function propProvenanceLabel(type?: string) {
-  if (type === 'pixellab') return 'PixelLab 原图';
-  if (type === 'convert-prop') return '像素化原图';
-  return '导入原图';
-}
+const artifact = (path: string) => `/api/workbench/artifacts?path=${encodeURIComponent(path)}`;
 
-export function PropReferenceGenerator({
-  objectName,
-  onTransferred,
-}: {
-  objectName: string;
-  onTransferred: (objectId: string) => Promise<void>;
-}) {
-  const [name, setName] = useState(objectName),
-    [description, setDescription] = useState('');
-  const [file, setFile] = useState<File>(),
-    [task, setTask] = useState(''),
-    [library, setLibrary] = useState(false);
-  const [confirmed, setConfirmed] = useState(false),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState('');
-  async function submit() {
-    if (!file || !confirmed || busy) return;
-    setBusy(true);
-    setError('');
+/**
+ * Generate a 128px PixelLab prop reference and transfer it as an animation
+ * object without leaving the panel. Same `reference-art` generate/transfer
+ * operations as the interactable editor, plus local import/conversion.
+ */
+export function PropReferenceGenerator({ objectName, onTransferred }: { objectName: string; onTransferred: (objectId: string) => Promise<void> }) {
+  const paid = usePaidTask('reference-prop');
+  const [open, setOpen] = useState(false);
+  const [prompt, setPrompt] = useState('');
+  const [task, setTask] = useState<StoredTask | null>(null);
+  const [configured, setConfigured] = useState<boolean | null>(null);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  useEffect(() => {
+    if (!open) return;
+    void propArtJson<{ configured: boolean }>('/api/workbench/reference-art/settings')
+      .then(v => { if (alive.current) setConfigured(v.configured); }).catch(e => { if (alive.current) setMessage((e as Error).message); });
+  }, [open]);
+  const taskId = task?.id, running = task?.status === 'running';
+  useEffect(() => {
+    if (!taskId || !running) return;
+    const timer = setTimeout(() => {
+      void propArtJson<{ task: StoredTask }>(`/api/workbench/tasks/${encodeURIComponent(taskId)}?refresh=true`)
+        .then(v => { if (alive.current) setTask(v.task); }).catch(e => { if (alive.current) setMessage((e as Error).message); });
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [taskId, running, task]);
+  const generate = async () => {
+    setBusy(true); setMessage('');
     try {
-      const fields = {
-        identity_description: description.trim(),
-        confirmation: '已核对初始状态、部件外观与透明背景',
-      };
-      const value = task
-        ? await motionRequest<{ object: { id: string } }>(
-            'open-motion/references/from-prop',
-            { ...fields, source_task_id: task },
-          )
-        : await motionRequest<{ object: { id: string } }>(
-            'open-motion/references',
-            {
-              ...fields,
-              object_type: 'interactable',
-              display_name: name.trim() || file.name.replace(/\.png$/i, ''),
-              png_base64: base64Bytes(new Uint8Array(await file.arrayBuffer())),
-            },
-          );
-      await onTransferred(value.object.id);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  function choose(next: File, title: string, sourceTask = '') {
-    if (next.size > 1_500_000) throw new Error('请选择 128 × 128 的透明 PNG。');
-    setFile(next);
-    setTask(sourceTask);
-    setName(title);
-    setConfirmed(false);
-    setError('');
-  }
-  return (
-    <details className="im-tool" open={!objectName || undefined}>
-      <summary>导入交互物原图</summary>
-      <fieldset disabled={busy}>
-        <label>
-          128 × 128 透明 PNG
-          <input
-            type="file"
-            accept="image/png"
-            onChange={(e) => {
-              const next = e.target.files?.[0];
-              e.target.value = '';
-              if (!next) return;
-              try {
-                choose(next, next.name.replace(/\.png$/i, ''));
-              } catch (err) {
-                setError((err as Error).message);
-              }
-            }}
-          />
-        </label>
-        <button type="button" onClick={() => setLibrary(true)}>
-          从资产库选择原图
-        </button>
-        <Link href="/tools/interactable-editor">制作物品原图</Link>
-        {file && (
-          <>
-            <label>
-              物件名称
-              <input
-                value={name}
-                disabled={!!task}
-                maxLength={200}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-            <label>
-              外观说明（可选）
-              <input
-                value={description}
-                maxLength={1000}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(e) => setConfirmed(e.target.checked)}
-              />
-              已确认原图的初始状态、部件和透明背景
-            </label>
-            <button
-              disabled={!confirmed || !name.trim()}
-              onClick={() => void submit()}
-            >
-              用于状态动画
-            </button>
-          </>
-        )}
-      </fieldset>
-      {error && <p role="alert">{error}</p>}
-      <AssetImportPicker
-        open={library}
-        purposes={['image']}
-        onClose={() => setLibrary(false)}
-        onImport={async (bundle) => {
-          const next = bundle.files[0]?.file;
-          if (!next) throw new Error('素材包缺少图片。');
-          choose(
-            next,
-            bundle.asset.title,
-            bundle.asset.kind === 'prop' ? bundle.asset.taskId : undefined,
-          );
-          setLibrary(false);
-        }}
-      />
-    </details>
-  );
+      const result = await paid.run(paid.pending ? undefined : { capabilityId: 'reference-art', input: {
+        operation: 'generate', subject: 'prop', prompt: prompt.trim(), name: objectName.slice(0, 80) || '物品原图',
+      } });
+      if (!result) return;
+      const { task: created } = await propArtJson<{ task: StoredTask }>(`/api/workbench/tasks/${encodeURIComponent(result.taskId)}`);
+      if (!isPropArtTask(created)) throw new Error('生成记录无效。');
+      setTask(created);
+    } catch (e) { setMessage((e as Error).message); } finally { setBusy(false); }
+  };
+  const transfer = async () => {
+    if (!task) return;
+    setBusy(true); setMessage('');
+    try {
+      const result = await propArtJson<{ status: string; outputs: string[]; error?: string }>('/api/workbench/tasks', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ capabilityId: 'reference-art', input: { operation: 'transfer', sourceTaskId: task.id } }),
+      });
+      const file = result.outputs?.find(v => v.endsWith('/result.json'));
+      if (result.status !== 'completed' || !file) throw new Error(result.error || '物品移送未完成。');
+      const handoff = await propArtJson<{ objectId: string; sourceTaskId: string }>(artifact(file));
+      if (handoff.sourceTaskId !== task.id || !/^reference_[a-f0-9]{24}$/.test(handoff.objectId)) throw new Error('物品移送响应无效。');
+      await onTransferred(handoff.objectId);
+    } catch (e) { setMessage((e as Error).message); } finally { setBusy(false); }
+  };
+  const png = propImagePath(task);
+  return <details className="im-tool" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>还没有 128 px 物品原图？在这里获取</summary>
+    <PropReferenceTools objectName={objectName} onTransferred={onTransferred} />
+    <p className="motion-muted">也可用 PixelLab 生成 128 × 128 透明物品原图，按实际调用计费。大图需先经本地转换。</p>
+    {configured === false && <p className="motion-notice">请先在交互物编辑器或角色原图页配置 PixelLab API Key。</p>}
+    <label>物品外观描述<textarea rows={3} maxLength={1000} value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="例如：木制底座的金属拉杆，侧视，拉杆在左侧" /></label>
+    <button disabled={busy || (!paid.pending && (running || configured !== true || prompt.trim().length < 4))} onClick={() => void generate()}>{paid.pending ? '恢复原生成请求' : '生成物品原图（计费一次）'}</button>
+    {running && <p><LoaderCircle size={14} className="animate-spin" />{referenceProgress(task) || '正在生成…'}</p>}
+    {task?.error && <p className="motion-danger">{task.error}</p>}
+    {png && <><img src={artifact(png)} alt="物品原图" width={128} height={128} style={{ imageRendering: 'pixelated' }} />
+      <button className="motion-primary" disabled={busy} onClick={() => void transfer()}>用作交互物动画对象</button></>}
+    {message && <p className="motion-danger">{message}</p>}
+  </details>;
 }

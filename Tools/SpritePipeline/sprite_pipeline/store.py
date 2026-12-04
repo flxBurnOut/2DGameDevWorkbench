@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from .errors import ConflictError, NotFoundError, ValidationHarnessError
 from .generation_commands import record_progress
-from .jsonio import atomic_write_json, inside, read_json, relative_posix
+from .jsonio import atomic_write_json, inside, read_json, relative_posix, windows_io_path
 from .models import JobRecord
 from .settings import HarnessSettings
 
@@ -418,7 +418,12 @@ class JobStore:
         return relative_posix(destination, self.job_dir(job_id))
 
     def resolve_job_path(self, job_id: str, relative: str) -> Path:
-        return inside(self.job_dir(job_id), self.job_dir(job_id) / Path(relative))
+        root = self.job_dir(job_id)
+        target = root / Path(relative)
+        # Long inherited filenames must still resolve junctions and pass containment checks.
+        if os.name == "nt" and len(str(target)) >= 248:
+            return inside(windows_io_path(root), windows_io_path(target))
+        return inside(root, target)
 
     def job_summary(self, job_id: str) -> dict[str, Any]:
         directory = self.job_dir(job_id)

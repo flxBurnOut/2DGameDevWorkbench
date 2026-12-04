@@ -22,7 +22,7 @@ from .errors import (
     NotFoundError,
     ValidationHarnessError,
 )
-from .jsonio import atomic_write_json, read_json, relative_posix, sha256_file
+from .jsonio import atomic_write_json, read_json, relative_posix, sha256_file, windows_io_path
 from .candidate_artifacts import CandidateArtifacts, QA_ALGORITHM_VERSION
 from .credential_store import CredentialStore
 from .job_execution import NativeJobExecution
@@ -1026,8 +1026,9 @@ class SpritePipelineService:
 
     @staticmethod
     def _atomic_write_bytes(path: Path, payload: bytes) -> None:
+        path = windows_io_path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        descriptor, temp_name = tempfile.mkstemp(prefix=".w-", suffix=".tmp", dir=path.parent)
         try:
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(payload)

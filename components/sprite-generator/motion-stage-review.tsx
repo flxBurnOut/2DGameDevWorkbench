@@ -8,8 +8,8 @@ import { MotionVisualReview } from './motion-visual-review';
 import { MotionAdjustment } from './motion-adjustment';
 import { MotionTemporalStructure } from './motion-temporal-structure';
 import { MotionPanel } from './motion-panel';
-import { MotionFrameEditor } from '@/components/sprite-generator/motion-frame-editor';
 import { MotionInteractionPreview } from './motion-interaction-preview';
+import { ImageEditWorkspace } from '../image-edit/lazy-image-edit-workspace';
 import type { ReactNode } from 'react';
 
 type Evidence = {
@@ -100,8 +100,8 @@ export function MotionStageReview({work, candidate, stage, readOnly, onSaved, ex
     <input aria-label="当前片段逐帧查看" type="range" min={0} max={data.frames.length-1} value={frame} disabled={playing} onChange={e=>setFrame(Number(e.target.value))} />
     </MotionInteractionPreview>
     <button disabled={readOnly||!loaded||playing||frame===0||data.state_checkpoint?.frame===frame||(frame===data.frames.length-1&&(data.definition.last_frame==='original'||work.end_targets?.some(t=>t.stage===stage)))} onClick={()=>setPixelFrame(frame)}>局部调整当前帧</button>
-    {pixelFrame!==null&&<MotionFrameEditor work={work} target={{kind:'motion-frame',workId:work.id,workRevision:work.revision,candidateIndex:candidate,stageIndex:stage,frameIndex:pixelFrame}}
-      onClose={()=>setPixelFrame(null)} onAdopt={value=>{setReviewSeconds('');setPixelFrame(null);setLocalVersion(v=>v+1);onSaved(value);}}/>}
+    {pixelFrame!==null&&<ImageEditWorkspace target={{kind:'motion-frame',workId:work.id,workRevision:work.revision,candidateIndex:candidate,stageIndex:stage,frameIndex:pixelFrame}}
+      onClose={()=>setPixelFrame(null)} onAdopt={async()=>{setReviewSeconds('');setPixelFrame(null);setLocalVersion(v=>v+1);onSaved(await motionRequest<MotionWork>('open-motion/'+work.id));}}/>}
     <MotionVisualReview report={data.review} compact />
     <div className="motion-secondary-actions">
     <MotionPanel title="检查详情">

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp } from 'node:fs/promises';
 import net from 'node:net';
@@ -101,6 +101,11 @@ const examples = start('examples', python, [
 ]);
 for await (const line of createInterface({ input: examples.stdout })) {
   const ids = JSON.parse(line);
+  execFileSync(
+    process.execPath,
+    ['tests/motion-workflow/seed-preview-object.mjs', path.join(directory, 'examples')],
+    { cwd: root, env, windowsHide: true, stdio: 'inherit' },
+  );
   start('bridge', process.execPath, ['scripts/workbench-http.mjs']);
   start('web', process.execPath, [
     'node_modules/vinext/dist/cli.js',
@@ -115,6 +120,6 @@ for await (const line of createInterface({ input: examples.stdout })) {
   console.log(
     '交互物  ' + home + '/tools/interactable-motion?work=' + ids.interactable,
   );
-  console.log('启动完成后打开链接。可检查、手工改帧和导出。按 Ctrl+C 结束。');
+  console.log('在角色检查页选择「联合效果」，从资产库导入「验收信号灯」。可检查、手工改帧和导出。按 Ctrl+C 结束。');
   break;
 }

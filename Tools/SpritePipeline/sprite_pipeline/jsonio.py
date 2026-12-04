@@ -9,6 +9,18 @@ from pathlib import Path
 from typing import Any
 
 
+def windows_io_path(path: Path) -> Path:
+    """Address the same file through Win32's extended namespace; never serialize this path."""
+    if os.name != "nt":
+        return path
+    absolute = Path(os.path.abspath(path)).as_posix()
+    if absolute.startswith("//?/"):
+        return path
+    if absolute.startswith("//"):
+        return Path("//?/UNC/" + absolute[2:])
+    return Path("//?/" + absolute)
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -32,7 +44,8 @@ def replace_with_retry(source: str | Path, destination: Path) -> None:
 def atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    descriptor, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    # Receipts can use full SHA-256 filenames. Keep the atomic sibling short on Windows.
+    descriptor, temp_name = tempfile.mkstemp(prefix=".w-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(payload)
@@ -53,7 +66,7 @@ def read_json(path: Path) -> Any:
 
 
 def relative_posix(path: Path, root: Path) -> str:
-    return path.resolve().relative_to(root.resolve()).as_posix()
+    return windows_io_path(path).resolve().relative_to(windows_io_path(root).resolve()).as_posix()
 
 
 def inside(root: Path, path: Path) -> Path:

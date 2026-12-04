@@ -57,6 +57,10 @@ ids = {
                                     TaskSpec(object_type="interactable", object_id="lamp", provider="fixture",
                                              description="将信号灯分两步点亮并保持，底座固定。"), trim_first=True),
 }
+# Reuse diagnostic frames as a two-state object for the isolated asset picker.
+demo_frames = ArchiveProvider().archive
+for filename, content in (('lamp-off.png', demo_frames[0]), ('lamp-mid.png', demo_frames[1]), ('lamp-on.png', demo_frames[-1])):
+    (root / filename).write_bytes(content)
 app = create_api(service=service)
 
 @app.middleware("http")
@@ -66,7 +70,7 @@ async def local_preview(request, call_next):
     parts = request.url.path.split("/")
     if request.method not in {"GET", "HEAD"}:
         if not ("open-motion" in parts and any(w in parts for w in ids.values())
-                and (parts[-1] in {"review", "export", "local-frame-edits"}
+                and (parts[-1] in {"review", "export", "local-frame-edits", "interaction"}
                      or ("adjustments" in parts and parts[-1] == "decision"))):
             return JSONResponse({"error": "离线样例可逐帧编辑、采用和导出。新绘图请使用正式工作区。"}, status_code=409)
     return await call_next(request)

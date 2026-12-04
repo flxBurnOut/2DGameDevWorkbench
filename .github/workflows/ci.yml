@@ -23,6 +23,19 @@ jobs:
           cache: npm
       - run: npm run check:public
       - run: npm ci
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: Tools/SpritePipeline/requirements.lock
+      - run: python -m venv Tools/SpritePipeline/.venv
+      - run: Tools/SpritePipeline/.venv/bin/python -m pip install -c Tools/SpritePipeline/requirements.lock -e Tools/PixelProp -e 'Tools/SpritePipeline[api,dev]'
+      - run: npm run test:image-assets
+      - run: npm run test:image-edit
+      - run: npm run test:editor-documents
+      - run: npm run test:asset-packages
+      - run: npm run test:asset-navigation
+      - run: npm run test:pixel-prop
       - run: npm run workbench -- doctor --json
       - run: npm run test:game-export
       - run: npm run test:asset-import

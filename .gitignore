@@ -127,3 +127,4 @@ logs/
 !/docs/scene-composer.md
 !/docs/sprite-generator.md
 !/docs/workbench-interface.md
+!/docs/论文大纲-事件驱动交互动画生成.md

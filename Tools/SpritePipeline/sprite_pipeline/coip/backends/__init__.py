@@ -155,13 +155,13 @@ class _ResponseTooLarge(ValueError):
 
 
 def _http(method: str, url: str, *, transport: httpx.BaseTransport | None, limit: int,
-          key: str | None = None, payload: dict | None = None) -> bytes:
+          key: str | None = None, payload: dict | None = None, timeout: float = 120) -> bytes:
     """One bounded exchange. CDN downloads use a fresh client without credentials or cookies."""
     headers = {"Accept-Encoding": "identity"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     try:
-        with httpx.Client(transport=transport, timeout=120, trust_env=False, follow_redirects=False) as client:
+        with httpx.Client(transport=transport, timeout=timeout, trust_env=False, follow_redirects=False) as client:
             with client.stream(method, url, headers=headers, json=payload) as response:
                 if method == "POST" and response.status_code in (400, 401, 403, 404, 405, 413, 415, 422, 429):
                     raise SubmissionRejected(f"provider declined submission ({response.status_code})")
@@ -217,15 +217,15 @@ class _RecordedBackend(MotionBackend):
         else:
             return existing
         self._ready()
-        refs, size = self._inputs(compiled.request)
         try:
+            refs, size = self._inputs(compiled.request)
             for ref in set(refs):
                 data, _ = _upload_bytes(self.root, ref)
                 width, height = size or (8192, 8192)
                 image = _still(data, max_width=width, max_height=height, max_pixels=16_777_216)
                 if size and (image.width, image.height) != size:
                     raise ImagePayloadError("reference must already be on the requested grid")
-        except (OSError, ValueError):
+        except (OSError, ValueError, Image.DecompressionBombError):
             receipt, owner = ledger.reserve(compiled, allow_new=True)
             return ledger.failed(compiled.request.request_id, "invalid_input") if owner else receipt
         # M0 takes the exclusive paid reservation. The wire encoder reads the

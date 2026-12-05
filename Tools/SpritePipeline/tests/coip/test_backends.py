@@ -286,13 +286,16 @@ def test_tokenhub_reference_visibility_and_faithful_conditions(tmp_path, arm, tr
     req = request(plan, arm=arm, track=track)
     def handler(r):
         assert r.method == "POST" and r.url.host == "tokenhub.tencentmaas.com"
-        assert r.url.path == "/v1/wand/hidream/generation" and r.headers["authorization"] == "Bearer unit-key"
+        assert r.url.path == "/v1/wand/si-image/generation" and r.headers["authorization"] == "Bearer unit-key"
         body = json.loads(r.content)
-        assert body["model"] == "hidream-image-o1-1.5-edit" and "seed" not in body
+        assert body["model"] == "seedream-image-v5.5" and "seed" not in body
+        assert (body["size"], body["background"], body["output_format"], body["response_format"]) == (
+            "2K", "transparent", "png", "b64_json")
+        assert len(body["prompt"]) <= 600
         assert len(body["images"]) == len(expected_roles)
         for i, (role, data) in enumerate(zip(expected_roles, body["images"], strict=True), 1):
             raw = base64.b64decode(data.split(",", 1)[1], validate=True)
-            assert f"Reference {i}: {role}" in body["prompt"]
+            assert f"Ref{i}={role}" in body["prompt"]
             assert hashlib.sha256(raw).hexdigest() in rows[role].applied
         if arm.startswith("coupled"):
             assert rows["prop_target"].applied in body["prompt"] and rows["prop_target"].status == "approximated"
@@ -309,6 +312,60 @@ def test_tokenhub_reference_visibility_and_faithful_conditions(tmp_path, arm, tr
     result = ledger.result("trial")
     assert (len(result.raw_frames), result.width, result.height, result.cost_usd) == (1, 96, 96, 0.1)
     assert result.raw_frames[0].read_bytes(tmp_path) == png(55, 96)
+
+
+def test_cli_can_pin_and_resume_m1_hidream_keyframe(tmp_path):
+    from sprite_pipeline.coip.cli import BackendConfig
+
+    plan = make_plan(tmp_path, side=256)
+    ledger, calls = ledger_for(tmp_path, plan), []
+    def handler(r):
+        calls.append(r.url.path)
+        assert json.loads(r.content)["model"] == "hidream-image-o1-1.5-edit"
+        return httpx.Response(200, content=png(7))
+    options = {"transport": httpx.MockTransport(handler), "api_key": "test"}
+    legacy = load_backend("tokenhub_image", tmp_path, model="hidream-image-o1-1.5-edit", **options)
+    old = legacy.compile_request(request(plan))
+    assert old.backend_variant == "tokenhub-wand-v1/hidream-image-o1-1.5-edit/frame-0"
+    assert "Reference 1: actor_image" in conditions(old)["prompt"].applied
+    assert legacy.submit(old, ledger, authorized=True).state == "submitted"
+    pinned = BackendConfig(name="tokenhub_image", model="hidream-image-o1-1.5-edit").load(tmp_path, ())
+    assert pinned.refresh(old, ledger).state == "completed" and ledger.result("trial").width == 128
+    current = load_backend("tokenhub_image", tmp_path, **options)
+    assert BackendConfig(name="tokenhub_image").load(tmp_path, ()).variant == current.variant
+    with pytest.raises(LedgerConflict):
+        current.submit(current.compile_request(request(plan)), ledger, authorized=True)
+    assert calls == ["/v1/wand/hidream-image/images/edits"]
+
+
+def test_seedream_rejects_excess_prompt_before_approval(tmp_path):
+    plan = make_plan(tmp_path)
+    req = request(plan)
+    backend = load_backend("tokenhub_image", tmp_path)
+    extra = 600 - len(conditions(backend.compile_request(req))["prompt"].applied)
+    assert extra >= 0
+    at_limit = req.model_copy(update={"prompt": req.prompt + "推" * extra})
+    assert len(conditions(backend.compile_request(at_limit))["prompt"].applied) == 600
+    with pytest.raises(ValueError, match="601 characters"):
+        backend.compile_request(at_limit.model_copy(update={"prompt": at_limit.prompt + "门"}))
+
+
+@pytest.mark.parametrize("issue", ["dimensions", "body"])
+def test_seedream_invalid_reference_stops_before_post(tmp_path, monkeypatch, issue):
+    from sprite_pipeline.coip.backends import tokenhub_image
+
+    plan = make_plan(tmp_path, keys=False)
+    if issue == "dimensions":
+        # The parameter limits apply to reference pixels, independently of the event stage.
+        data = plan.model_dump()
+        data["spec"]["actor_image"] = file_ref(tmp_path, "small.png", png(2, 14)).model_dump()
+        plan = InteractionEventPlan.model_validate(data)
+    else:
+        monkeypatch.setattr(tokenhub_image, "_SEEDREAM_BODY_LIMIT", 256)
+    backend = load_backend("tokenhub_image", tmp_path, api_key="test",
+                           transport=httpx.MockTransport(lambda _: pytest.fail("invalid input reached HTTP")))
+    ledger, compiled = ledger_for(tmp_path, plan), backend.compile_request(request(plan))
+    assert backend.submit(compiled, ledger, authorized=True).reason == "invalid_input"
 
 
 @pytest.mark.parametrize("locator", [

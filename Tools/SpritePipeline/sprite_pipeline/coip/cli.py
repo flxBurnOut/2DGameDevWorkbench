@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from ..jsonio import inside
 from .backends import _blob, _publish, load_backend
 from .backends.pixellab import assemble_interpolation
+from .backends.tokenhub_image import ImageModel
 from .contracts import (Arm, Contract, Count, FileRef, Hash, Id, InteractionEventPlan, InteractionEventSpec, Track)
 from .evaluator import (Case, Clip, FrameEvidence, FrameOrigin, Landmark, Policy, Scorecard, attach_tracking,
                         case_from_receipts, evaluate)
@@ -33,6 +34,7 @@ from .vlm import TokenHubVLM
 
 class BackendConfig(Contract):
     name: Literal["fixture","offline_video","pixellab","tokenhub_image","tokenhub_video"]
+    model: ImageModel | None = None
     route: str | None = None
     span: tuple[int,int] | None = None
     frame_index: Count | None = None
@@ -41,6 +43,8 @@ class BackendConfig(Contract):
     download_hosts: tuple[str,...] = ()
 
     def load(self, root, hosts):
+        if self.model is not None and self.name != "tokenhub_image":
+            raise ValueError("only tokenhub_image accepts a keyframe model")
         options = self.model_dump(exclude={"name","download_hosts"}, exclude_none=True)
         if self.name in ("tokenhub_image","tokenhub_video","offline_video"):
             options["download_hosts"] = (*self.download_hosts,*hosts)

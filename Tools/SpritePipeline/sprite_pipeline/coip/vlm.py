@@ -26,8 +26,8 @@ from .ledger import LedgerConflict
 
 
 T = TypeVar("T", bound=BaseModel)
-_DEFAULT_MODEL = "kimi-k3.1-pro"
-_KNOWN_IMAGE_MODELS = {_DEFAULT_MODEL, "kimi-k2.8-preview", "glm-5.3-flash", "glm-5.3-flashx",
+_DEFAULT_MODEL = "minimax-m4"
+_KNOWN_IMAGE_MODELS = {_DEFAULT_MODEL, "kimi-k3.1-pro", "kimi-k2.8-preview", "glm-5.3-flash", "glm-5.3-flashx",
                       "hy-vision-2.0-instruct"}
 _ENDPOINT = PROVIDERS["hunyuan"]["endpoint"]
 _MAX_RESPONSE = 4 * 1024 * 1024
@@ -143,6 +143,11 @@ class TokenHubVLM:
             raise ValueError("expected an image-capable TokenHub model")
         if selected.model not in _KNOWN_IMAGE_MODELS and raw.get("supports_images") is not True:
             raise ValueError("a custom profile must explicitly declare supports_images=true")
+        if selected.model == "minimax-m4":
+            if selected.token_parameter == "max_completion_tokens":
+                raise ValueError("minimax-m4 uses max_tokens")
+            if selected.reasoning_effort != "auto":
+                raise ValueError("the TokenHub minimax-m4 profile uses adaptive reasoning; select auto")
         self._profile = selected
         self._settings, self._key, self._transport = settings, api_key, transport
 
@@ -168,8 +173,13 @@ class TokenHubVLM:
         if token_parameter == "auto":
             token_parameter = "max_completion_tokens" if profile.model.startswith("kimi-k3") else "max_tokens"
         body = {"model": profile.model, "stream": False, token_parameter: profile.max_output_tokens,
-                "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": content}],
-                "response_format": {"type": "json_object"}}
+                "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": content}]}
+        if profile.model == "minimax-m4":
+            # M4 always thinks. TokenHub advises against combining this with JSON mode.
+            # Keep its reasoning separate and validate only the final answer against the schema.
+            body["reasoning_split"] = True
+        else:
+            body["response_format"] = {"type": "json_object"}
         if profile.reasoning_effort != "auto":
             body["reasoning_effort"] = profile.reasoning_effort
         if profile.model == "hy-vision-2.0-instruct":

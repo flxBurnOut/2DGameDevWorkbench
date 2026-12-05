@@ -115,8 +115,9 @@ def test_plan_reads_both_actual_images_and_changes_with_target_height(tmp_path, 
     def handler(r):
         assert r.url == "https://tokenhub.tencentmaas.com/v1/chat/completions"
         body = json.loads(r.content)
-        assert body["model"] == "kimi-k3.1-pro" and body["max_completion_tokens"] == 8000
-        assert body["response_format"] == {"type": "json_object"} and not body["stream"]
+        assert body["model"] == "minimax-m4" and body["max_tokens"] == 8000
+        assert body["reasoning_split"] is True and not body["stream"]
+        assert {"max_completion_tokens", "response_format", "reasoning_effort"}.isdisjoint(body)
         contents = body["messages"][1]["content"]
         assert [contents[i]["text"] for i in (1, 3)] == ["Actor reference", "Object reference"]
         images = [base64.b64decode(contents[i]["image_url"]["url"].split(",", 1)[1]) for i in (2, 4)]
@@ -126,7 +127,9 @@ def test_plan_reads_both_actual_images_and_changes_with_target_height(tmp_path, 
         assert spec.prompt == json.loads(contents[0]["text"])["prompt"]
         assert b"actor.png" not in r.content and b"object-" not in r.content
         observed.append(y)
-        return httpx.Response(200, json=chat_reply(draft(spec, y)))
+        reply = chat_reply(draft(spec, y))
+        reply["choices"][0]["message"]["reasoning_content"] = "Intermediate reasoning, not a JSON answer."
+        return httpx.Response(200, json=reply)
     vlm = TokenHubVLM(transport=httpx.MockTransport(handler))
     for handle in (5, 20):
         spec = spec_for(tmp_path, y=handle, kind=kind)
@@ -148,9 +151,29 @@ def test_plan_reads_both_actual_images_and_changes_with_target_height(tmp_path, 
             assert im.getbbox() == (33, handle, 34, handle+1)
         controls.append([ref.sha256 for ref in ledger.result(control.request_id).raw_frames])
         receipt = vlm.receipt(tmp_path, key)
+        assert receipt.model == "minimax-m4"
         assert (receipt.state, receipt.source, receipt.cost_usd, receipt.completion_tokens) == ("completed", "mock", 0.02, 281)
         assert receipt.provider_id == "offline-answer-1" and receipt.output_sha256
     assert observed == [5, 20] and controls[0] == controls[1]
+
+
+def test_explicit_kimi_replays_original_plan_without_spending_on_new_default(tmp_path):
+    spec = spec_for(tmp_path)
+    ledger = ExperimentLedger(tmp_path / "motion.db")
+    calls = []
+    def provider(req):
+        body = json.loads(req.content)
+        calls.append(body["model"])
+        assert body["max_completion_tokens"] == 8000 and "reasoning_split" not in body
+        assert body["response_format"] == {"type": "json_object"}
+        return httpx.Response(200, json=chat_reply(draft(spec)))
+    transport = httpx.MockTransport(provider)
+    original = TokenHubVLM({"model": "kimi-k3.1-pro"}, transport=transport)
+    saved = plan_event(tmp_path, spec, original, ledger, request_id="m1", authorized=True)
+    with pytest.raises(LedgerConflict):
+        plan_event(tmp_path, spec, TokenHubVLM(transport=transport), ledger, request_id="m1", authorized=True)
+    assert plan_event(tmp_path, spec, original, ledger, request_id="m1") == saved
+    assert calls == ["kimi-k3.1-pro"]
 
 
 def test_inherit_workbench_coordinator_custom_model_and_options(tmp_path):
@@ -178,6 +201,8 @@ def test_inherit_workbench_coordinator_custom_model_and_options(tmp_path):
     {"provider": "openai", "model": "custom", "supports_images": True},
     {"model": "glm-5.3-flash", "reasoning_effort": "medium"},
     {"model": "kimi-k3.1-pro", "token_parameter": "max_tokens"},
+    {"model": "minimax-m4", "token_parameter": "max_completion_tokens"},
+    {"model": "minimax-m4", "reasoning_effort": "low"},
 ])
 def test_reject_unverified_or_incompatible_profile(profile):
     with pytest.raises(ValueError):

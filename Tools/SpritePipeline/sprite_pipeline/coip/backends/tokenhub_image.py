@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
+from PIL import Image
 
 from ...credential_store import CredentialStore
 from ...jsonio import inside
@@ -21,8 +23,15 @@ from . import (
 from .base import PollResult
 
 
-_MODEL = "hidream-image-o1-1.5-edit"
-_ENDPOINT = "https://tokenhub.tencentmaas.com/v1/wand/hidream/generation"
+ImageModel = Literal["seedream-image-v5.5", "hidream-image-o1-1.5-edit"]
+_SEEDREAM = "seedream-image-v5.5"
+_ENDPOINTS = {
+    _SEEDREAM: "https://tokenhub.tencentmaas.com/v1/wand/si-image/generation",
+    "hidream-image-o1-1.5-edit": "https://tokenhub.tencentmaas.com/v1/wand/hidream-image/images/edits",
+}
+_SEEDREAM_OPTIONS = {"size": "2K", "output_format": "png", "background": "transparent",
+                     "response_format": "b64_json"}
+_SEEDREAM_BODY_LIMIT = 20 * 1024 * 1024
 _IMAGE_LIMITS = dict(max_width=8192, max_height=8192, max_pixels=16_777_216)
 
 
@@ -74,8 +83,12 @@ def _one_image(body: dict) -> tuple[str, str]:
 
 class TokenHubImageBackend(_RecordedBackend):
     def __init__(self, root: Path, *, frame_index: int = 0, api_key: str | None = None,
+                 model: ImageModel = _SEEDREAM,
                  download_hosts: tuple[str, ...] = (), transport: httpx.BaseTransport | None = None):
         super().__init__(root)
+        if model not in _ENDPOINTS:
+            raise ValueError("unsupported TokenHub keyframe model")
+        self.model = model
         if type(frame_index) is not int or frame_index < 0:
             raise ValueError("frame_index must be a nonnegative integer")
         self.frame_index = frame_index
@@ -84,24 +97,39 @@ class TokenHubImageBackend(_RecordedBackend):
 
     @property
     def variant(self) -> str:
-        return f"tokenhub-wand-v1/{_MODEL}/frame-{self.frame_index}"
+        return f"tokenhub-wand-v1/{self.model}/frame-{self.frame_index}"
 
     def capabilities(self) -> BackendCapabilities:
+        seedream = self.model == _SEEDREAM
         return BackendCapabilities(name="tokenhub_image", max_frames=1, supports_start_end_frames=False,
-                                   outputs_transparent_alpha=False, billable=True)
+                                   outputs_transparent_alpha=seedream, prompt_char_limit=600 if seedream else 5000,
+                                   billable=True)
 
     def _instructions(self, req: BackendRequest):
         if self.frame_index >= req.target_frames:
             raise ValueError("keyframe lies outside the event")
         refs = {name: getattr(req, name) for name in ("actor_image", "prop_image") if getattr(req, name)}
-        details = {"canvas": f"Stage grid {req.target_width}x{req.target_height}",
-                   "frames": f"Draw one {req.track} keyframe at frame {self.frame_index} of {req.target_frames}"}
+        compact = self.model == _SEEDREAM
+        if compact:
+            layer = {"actor": "actor only", "prop": "object only", "merged": "actor and object"}[req.track]
+            details = {"canvas": f"Grid {req.target_width}x{req.target_height}px",
+                       "frames": f"Frame {self.frame_index}/{req.target_frames}, draw {layer}"}
+        else:
+            details = {"canvas": f"Stage grid {req.target_width}x{req.target_height}",
+                       "frames": f"Draw one {req.track} keyframe at frame {self.frame_index} of {req.target_frames}"}
         c = req.choreography
         if c:
-            details["stage"] = f"Actor rect {c.stage.actor_rect}, object rect {c.stage.prop_rect}, ground y={c.stage.ground_y}"
-            details["contact_window"] = f"Contact starts {c.contact_frame}; release {c.release_frame}"
             phase = next(p for p in c.phases if p.start_frame <= self.frame_index < p.end_frame)
-            details["phases"] = f"Current phase {phase.label}: actor {phase.actor_motion}, object {phase.prop_motion}"
+            if compact:
+                details["stage"] = f"Rects xywh: actor{c.stage.actor_rect} object{c.stage.prop_rect} floor={c.stage.ground_y}"
+                release = "held at end" if c.release_frame is None else str(c.release_frame)
+                details["contact_window"] = f"Contact starts {c.contact_frame}, release {release}"
+                current_phase = f"{phase.label}: {phase.actor_motion} / {phase.prop_motion}"
+                details["phases"] = f"Now {phase.label}" if current_phase in req.prompt else f"Now {current_phase}"
+            else:
+                details["stage"] = f"Actor rect {c.stage.actor_rect}, object rect {c.stage.prop_rect}, ground y={c.stage.ground_y}"
+                details["contact_window"] = f"Contact starts {c.contact_frame}; release {c.release_frame}"
+                details["phases"] = f"Current phase {phase.label}: actor {phase.actor_motion}, object {phase.prop_motion}"
             for name in ("actor_effector", "prop_target", "prop_pivot"):
                 part = getattr(c, name)
                 if part:
@@ -115,13 +143,15 @@ class TokenHubImageBackend(_RecordedBackend):
                             if isinstance(value, FileRef):
                                 refs[name] = value
                             else:
-                                details[name] = f"{field} at frame {k.frame}: {value}"
-        prompt = "\n".join([req.prompt, *details.values(),
-                            *(f"Reference {i}: {name}" for i, name in enumerate(refs, 1))])
+                                details[name] = f"{field}={value}" if compact else f"{field} at frame {k.frame}: {value}"
+        labels = [f"Ref{i}={name}" if compact else f"Reference {i}: {name}" for i, name in enumerate(refs, 1)]
+        prompt = "\n".join([req.prompt, *details.values(), *labels])
         return prompt, refs, details
 
     def compile_request(self, request: BackendRequest) -> CompiledRequest:
         prompt, refs, details = self._instructions(request)
+        if self.model == _SEEDREAM and len(prompt) > 600:
+            raise ValueError(f"Seedream keyframe prompt is {len(prompt)} characters (limit 600); shorten the event or phase descriptions")
         native = {name: f"reference {i}: {ref.sha256}" for i, (name, ref) in enumerate(refs.items(), 1)}
         approx = {name: (value, "expressed in still-image edit text") for name, value in details.items()}
         approx["prompt"] = (prompt, "registered instruction plus frame, layer and reference roles")
@@ -139,15 +169,40 @@ class TokenHubImageBackend(_RecordedBackend):
     def _ready(self) -> None:
         self._key()
 
+    def _payload(self, prompt: str, images: list[str]) -> dict:
+        payload = {"model": self.model, "prompt": prompt, "images": images}
+        if self.model == _SEEDREAM:
+            payload.update(_SEEDREAM_OPTIONS)
+        return payload
+
     def _inputs(self, request: BackendRequest) -> tuple[tuple[FileRef, ...], None]:
-        _, refs, _ = self._instructions(request)
+        prompt, refs, _ = self._instructions(request)
+        seedream = self.model == _SEEDREAM
+        if not 1 <= len(refs) <= (10 if seedream else 6) or (not seedream and len(prompt) > 5000):
+            raise ImagePayloadError("unsupported number of references or prompt length")
+        # Count the exact compact JSON body, including repeated references and base64 expansion.
+        envelope = json.dumps(self._payload(prompt, [""] * len(refs)), ensure_ascii=False, separators=(",", ":"))
+        wire_bytes = len(envelope.encode("utf-8"))
+        for ref in refs.values():
+            path = inside(self.root, self.root / ref.path)
+            with Image.open(path) as image:
+                w, h = image.size
+                fmt = image.format.lower()
+            if seedream:
+                if min(w, h) <= 14 or max(w, h) > 16 * min(w, h):
+                    raise ImagePayloadError("Seedream reference dimensions are outside the input limits")
+                wire_bytes += len(f"data:image/{fmt};base64,") + 4 * ((path.stat().st_size + 2) // 3)
+            elif not (16384 < w * h < 16777216 and max(w, h) < 4 * min(w, h)):
+                raise ImagePayloadError("HiDream reference dimensions are outside the input limits")
+        if seedream and wire_bytes > _SEEDREAM_BODY_LIMIT:
+            raise ImagePayloadError("Seedream request body exceeds 20 MiB")
         return tuple(refs.values()), None
 
     def _submit(self, compiled: CompiledRequest) -> str:
         prompt, refs, _ = self._instructions(compiled.request)
         images = [_encoded_image(self.root, ref) for ref in refs.values()]
-        data = _http("POST", _ENDPOINT, transport=self.transport, key=self._key(), limit=32 << 20,
-                     payload={"model": _MODEL, "prompt": prompt, "images": images})
+        data = _http("POST", _ENDPOINTS[self.model], transport=self.transport, key=self._key(), limit=32 << 20,
+                     timeout=300, payload=self._payload(prompt, images))
         # The synchronous API does not necessarily issue a pollable job ID.
         # A local receipt is created only after the actual response arrives.
         digest = compiled.fingerprint()

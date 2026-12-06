@@ -18,6 +18,7 @@ from ...providers.pixellab import poll_identity_mismatch
 from ..contracts import BackendCapabilities, BackendRequest, BackendResult, CompiledRequest, FailureEvidence, FileRef
 from ..frame_ops import select_effective_frames
 from ..ledger import ExperimentLedger, LedgerConflict
+from ..prompt_compiler import MotionProgram, PhaseCue, phase_cue
 from . import (
     _RecordedBackend, _blob, _compiled, _cost, _endpoints, _image_bytes, _job_id,
     _json_response, _publish, _still, _upload_bytes,
@@ -40,9 +41,11 @@ class _Segment:
     last: FileRef | None
     last_condition: str
     action: str
+    cue: PhaseCue | None = None
 
 
-def _segment(request: BackendRequest, route: str, span: tuple[int, int] | None) -> _Segment:
+def _segment(request: BackendRequest, route: str, span: tuple[int, int] | None,
+             program: MotionProgram | None = None, *, receipt_action: str | None = None) -> _Segment:
     start, stop = span if span is not None else (0, request.target_frames)
     if type(start) is not int or type(stop) is not int or not 0 <= start < stop <= request.target_frames:
         raise ValueError("expected a zero-based half-open span within the event")
@@ -62,7 +65,16 @@ def _segment(request: BackendRequest, route: str, span: tuple[int, int] | None) 
         raise ValueError("interpolation requires a materialized end image for this track")
 
     action = request.prompt
-    if c:
+    cue = None
+    if receipt_action is not None:
+        action = receipt_action
+    elif program is not None:
+        # Interpolation consumes two already drawn anchors. A shared boundary
+        # image must not import the neighbouring phase's action into the inbetweens.
+        active = (start+1,stop-1) if route == INTERPOLATE else (start,stop)
+        cue = phase_cue(request, program, *active)
+        action = cue.text
+    elif c:
         if span is not None:
             timeline = "\n".join(f"[{p.start_frame},{p.end_frame}) {p.label}: {p.actor_motion} / {p.prop_motion}"
                                  for p in c.phases)
@@ -76,22 +88,25 @@ def _segment(request: BackendRequest, route: str, span: tuple[int, int] | None) 
                                   "merged": "both subjects together."}[request.track]
     if len(action) > 1000:
         raise ValueError("compiled PixelLab action exceeds 1000 characters")
-    return _Segment(start, stop, first, first_name, last, last_name, action)
+    return _Segment(start, stop, first, first_name, last, last_name, action, cue)
 
 
 class PixelLabBackend(_RecordedBackend):
     def __init__(self, root: Path, *, route: str = ANIMATE, span: tuple[int, int] | None = None,
-                 api_key: str | None = None, transport: httpx.BaseTransport | None = None):
+                 api_key: str | None = None, transport: httpx.BaseTransport | None = None,
+                 motion_program: MotionProgram | None = None):
         super().__init__(root)
         if route not in (ANIMATE, INTERPOLATE):
             raise ValueError("unsupported PixelLab route")
         self.route, self.span = route, span
+        self.motion_program = motion_program
         self._api_key, self.transport = api_key, transport
 
     @property
     def variant(self) -> str:
         interval = "event" if self.span is None else f"{self.span[0]}-{self.span[1]}"
-        return f"pixellab-v1/{self.route}/{interval}"
+        variant = f"pixellab-v1/{self.route}/{interval}"
+        return f"{variant}/g3-{self.motion_program.fingerprint()}" if self.motion_program is not None else variant
 
     def capabilities(self) -> BackendCapabilities:
         return BackendCapabilities(name="pixellab", supported_canvas_sizes=_SIZES, min_frames=4,
@@ -101,7 +116,7 @@ class PixelLabBackend(_RecordedBackend):
                                    prompt_char_limit=500 if self.route == INTERPOLATE else 1000, billable=True)
 
     def compile_request(self, request: BackendRequest) -> CompiledRequest:
-        s = _segment(request, self.route, self.span)
+        s = _segment(request, self.route, self.span, self.motion_program)
         if self.route == INTERPOLATE and len(s.action) > 500:
             raise ValueError("compiled PixelLab interpolation action exceeds 500 characters")
         n = s.stop - s.start
@@ -113,7 +128,10 @@ class PixelLabBackend(_RecordedBackend):
             approx["prompt"] = (s.action, "action scoped to the rendered layer and interval")
         if s.last is not None:
             native[s.last_condition] = s.last.sha256
-        if request.choreography:
+        if s.cue is not None:
+            approx.update({k:(v,"qualitative condition in this phase; no numeric trajectory sent")
+                           for k,v in s.cue.expressed.items()})
+        elif request.choreography:
             approx["phases"] = (s.action, "timing expressed in the action text")
         if self.route == ANIMATE:
             if request.seed is not None:
@@ -141,13 +159,13 @@ class PixelLabBackend(_RecordedBackend):
         self._key()
 
     def _inputs(self, request: BackendRequest) -> tuple[tuple[FileRef, ...], tuple[int, int]]:
-        s = _segment(request, self.route, self.span)
+        s = _segment(request, self.route, self.span, self.motion_program)
         refs = (s.first,) if s.last is None else (s.first, s.last)
         return refs, (request.target_width, request.target_height)
 
     def _submit(self, compiled: CompiledRequest) -> str:
         req = compiled.request
-        s = _segment(req, self.route, self.span)
+        s = _segment(req, self.route, self.span, self.motion_program)
 
         def image(ref: FileRef) -> dict:
             data, fmt = _upload_bytes(self.root, ref)
@@ -197,7 +215,7 @@ class PixelLabBackend(_RecordedBackend):
     def _images(self, job_id: str, compiled: CompiledRequest, values: object, cost: float | None, *,
                 failed: bool, fps: float) -> PollResult:
         req = compiled.request
-        s = _segment(req, self.route, self.span)
+        s = _segment(req, self.route, self.span, self.motion_program)
         size = (req.target_width, req.target_height)
         refs, frames, slots = [], [], []
         issues = ["provider_failed"] if failed else []
@@ -255,13 +273,15 @@ def assemble_interpolation(root: Path, ledger: ExperimentLedger, request_ids: tu
     previous = None
     for key in request_ids:
         compiled, result = ledger.request(key), ledger.result(key)
-        match = re.fullmatch(r"pixellab-v1/interpolation-v2/(event|[0-9]+-[0-9]+)", compiled.backend_variant)
+        match = re.fullmatch(r"pixellab-v1/interpolation-v2/(event|[0-9]+-[0-9]+)(/g3-[0-9a-f]{64})?",
+                             compiled.backend_variant)
         if not match or compiled.condition_report.backend_name != "pixellab" or result is None:
             raise ValueError("a completed PixelLab interpolation request is required")
         span = None if match[1] == "event" else tuple(map(int, match[1].split("-")))
         req = compiled.request
-        s = _segment(req, INTERPOLATE, span)
-        identity = (req.plan_sha256, req.arm, req.track, req.seed, result.width, result.height, result.fps)
+        action = next(c.applied for c in compiled.condition_report.conditions if c.name == "prompt")
+        s = _segment(req, INTERPOLATE, span, receipt_action=action)
+        identity = (req.plan_sha256, req.arm, req.track, req.seed, result.width, result.height, result.fps, match[2])
         if previous is not None and previous != (identity, s.start, s.first.sha256):
             raise ValueError("segments must share the event, track, timing and boundary anchor")
         if len(result.raw_frames) != s.stop - s.start - 2:

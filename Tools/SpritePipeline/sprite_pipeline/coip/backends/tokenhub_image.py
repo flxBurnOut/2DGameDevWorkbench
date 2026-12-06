@@ -16,6 +16,7 @@ from ...credential_store import CredentialStore
 from ...jsonio import inside
 from ...providers.base import DEFAULT_MAX_IMAGE_BYTES, ImagePayloadError
 from ..contracts import BackendCapabilities, BackendRequest, BackendResult, CompiledRequest, FailureEvidence, FileRef
+from ..prompt_compiler import MotionProgram, phase_cue
 from . import (
     _RecordedBackend, _ResponseTooLarge, _blob, _compiled, _cost, _http, _image_bytes,
     _job_id, _publish, _still, _upload_bytes,
@@ -106,7 +107,8 @@ def _one_image(body: dict) -> tuple[str, str]:
 class TokenHubImageBackend(_RecordedBackend):
     def __init__(self, root: Path, *, frame_index: int = 0, api_key: str | None = None,
                  model: ImageModel = _SEEDREAM,
-                 download_hosts: tuple[str, ...] = (), transport: httpx.BaseTransport | None = None):
+                 download_hosts: tuple[str, ...] = (), transport: httpx.BaseTransport | None = None,
+                 motion_program: MotionProgram | None = None):
         super().__init__(root)
         if model not in _ENDPOINTS:
             raise ValueError("unsupported TokenHub keyframe model")
@@ -114,13 +116,15 @@ class TokenHubImageBackend(_RecordedBackend):
         if type(frame_index) is not int or frame_index < 0:
             raise ValueError("frame_index must be a nonnegative integer")
         self.frame_index = frame_index
+        self.motion_program = motion_program
         self._api_key, self.transport = api_key, transport
         self.download_hosts = tuple(host.lower() for host in download_hosts)
 
     @property
     def variant(self) -> str:
         version = "v2" if self.model == _SEEDREAM else "v1"
-        return f"tokenhub-wand-{version}/{self.model}/frame-{self.frame_index}"
+        variant = f"tokenhub-wand-{version}/{self.model}/frame-{self.frame_index}"
+        return f"{variant}/g3-{self.motion_program.fingerprint()}" if self.motion_program is not None else variant
 
     def capabilities(self) -> BackendCapabilities:
         seedream = self.model == _SEEDREAM
@@ -128,9 +132,37 @@ class TokenHubImageBackend(_RecordedBackend):
                                    outputs_transparent_alpha=seedream, prompt_char_limit=600 if seedream else 5000,
                                    billable=True)
 
+    def _phase_edit(self, req: BackendRequest):
+        frame = self.frame_index
+        cue = phase_cue(req,self.motion_program,frame,frame+1)
+        # Prefer a composed anchor to duplicating its subjects. Never read a future frame.
+        roles = ("actor","prop","merged") if req.track == "merged" else (req.track,)
+        latest = {}
+        for role in roles:
+            field = role+"_image"
+            ref = getattr(req,field,None)
+            if ref is not None:
+                latest[role] = (-1,field,ref)
+            for k in req.choreography.keyframe_specs:
+                anchor = getattr(k,field)
+                if k.frame <= frame and anchor is not None:
+                    latest[role] = (k.frame,f"keyframe:{k.frame}:{field}",anchor)
+        if "merged" in latest:
+            if latest["merged"][0] >= max(latest[r][0] for r in ("actor","prop")):
+                latest = {"merged":latest["merged"]}
+            else:
+                del latest["merged"]
+        refs = {name:ref for _,name,ref in latest.values()}
+        layer = {"merged":"both subjects together","actor":"only the actor","prop":"only the object"}[req.track]
+        still = f"Draw one still of {layer}."
+        labels = " Actor reference first, object reference second." if len(refs) == 2 else ""
+        return f"{cue.text} {still}{labels}", refs, {**cue.expressed,"frames":still}
+
     def _instructions(self, req: BackendRequest):
         if self.frame_index >= req.target_frames:
             raise ValueError("keyframe lies outside the event")
+        if self.motion_program is not None:
+            return self._phase_edit(req)
         refs = {name: getattr(req, name) for name in ("actor_image", "prop_image") if getattr(req, name)}
         compact = self.model == _SEEDREAM
         brief = req.prompt

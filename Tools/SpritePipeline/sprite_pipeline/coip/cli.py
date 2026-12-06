@@ -25,7 +25,9 @@ from .contracts import (Arm, Contract, Count, FileRef, Hash, Id, InteractionEven
 from .evaluator import (Case, Clip, FrameEvidence, FrameOrigin, Landmark, Policy, Scorecard, attach_tracking,
                         case_from_receipts, evaluate)
 from .ledger import ExperimentLedger, LedgerConflict, OriginalSubmission
-from .planner import plan_event
+from .planner import PartGuide, plan_event, plan_structured_event
+from .gates import GateCase
+from .prompt_compiler import MotionProgram
 from .report import export_dashboard
 from .runner import ExperimentRunner, RunStep
 from .sam_bridge import Prompt, SamBridge, split_visible
@@ -41,11 +43,16 @@ class BackendConfig(Contract):
     response_delay_frames: int | None = None
     drift_x_px: int | None = None
     download_hosts: tuple[str,...] = ()
+    motion_program: FileRef | None = None
 
     def load(self, root, hosts):
         if self.model is not None and self.name != "tokenhub_image":
             raise ValueError("only tokenhub_image accepts a keyframe model")
-        options = self.model_dump(exclude={"name","download_hosts"}, exclude_none=True)
+        options = self.model_dump(exclude={"name","download_hosts","motion_program"}, exclude_none=True)
+        if self.motion_program is not None:
+            if self.name not in ("pixellab","tokenhub_image"):
+                raise ValueError("this backend does not accept a structured motion program")
+            options["motion_program"] = MotionProgram.model_validate_json(self.motion_program.read_bytes(root))
         if self.name in ("tokenhub_image","tokenhub_video","offline_video"):
             options["download_hosts"] = (*self.download_hosts,*hosts)
         if self.name == "offline_video":
@@ -85,11 +92,11 @@ def _read(root, path, model):
 def _save(root, path, data):
     dest = inside(root,root/path)
     value = data.model_dump(mode="json") if isinstance(data,Contract) else data
+    payload = json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2,allow_nan=False)+"\n"
     if dest.exists():
-        if json.loads(dest.read_bytes()) != value:
+        if json.loads(dest.read_bytes()) != json.loads(payload):
             raise LedgerConflict("destination contains different evidence; choose a fresh output name")
     else:
-        payload = json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2,allow_nan=False)+"\n"
         _publish(root,dest.relative_to(root).as_posix(),payload.encode())
     return dest
 
@@ -434,6 +441,10 @@ def main(argv=None) -> int:
     plan.add_argument("--reply",type=Path,help="local mock choreography JSON")
     plan.add_argument("--profile",type=Path,help="public TokenHub model profile JSON")
     plan.add_argument("--authorize-plan",action="store_true")
+    plan.add_argument("--program-out",type=Path,help="also freeze per-phase pixel motion for G3 backends")
+    plan.add_argument("--expert-mode",choices=("single","appearance_motion"),default="single")
+    plan.add_argument("--part-guides",type=Path,help="registered native mask and swatch references by part")
+    plan.add_argument("--authorize-expert",action="append",default=[],metavar="REQUEST_ID")
     run = sub.add_parser("run",help="preview or advance a frozen trial once")
     run.add_argument("trial",type=Path)
     run.add_argument("--preview",action="store_true")
@@ -453,6 +464,9 @@ def main(argv=None) -> int:
     ev.add_argument("--repair-case",type=Path)
     ev.add_argument("--policy",type=Path)
     ev.add_argument("--out",type=Path,required=True)
+    gate = sub.add_parser("gate",help="measure one native frame offline; exit 3 if rejected")
+    gate.add_argument("case",type=Path)
+    gate.add_argument("--out",type=Path,required=True)
     for name in ("report","compare"):
         p = sub.add_parser(name,help="publish checked scorecards" if name=="report" else "compare high/low scorecard pairs in order")
         p.add_argument("scorecards",nargs="+",type=Path)
@@ -464,18 +478,46 @@ def main(argv=None) -> int:
     root = args.root.resolve()
     try:
         root.mkdir(parents=True,exist_ok=True)
+        if args.command == "gate":
+            result = _read(root,args.case,GateCase).evaluate(root)
+            _save(root,args.out,result)
+            print(json.dumps(result,allow_nan=False))
+            return 0 if result["accepted"] else 3
         ledger = ExperimentLedger(inside(root,root/"ledger.db"))
         if args.command == "plan":
             profile = json.loads(inside(root,root/args.profile).read_bytes()) if args.profile else None
             transport = None
             if args.reply:
                 result = json.loads(inside(root,root/args.reply).read_bytes())
-                transport = httpx.MockTransport(lambda _:httpx.Response(200,json={"choices":[{"finish_reason":"stop",
-                           "message":{"content":json.dumps(result)}}]}))
+                def local_reply(request):
+                    answer = result
+                    if args.expert_mode == "appearance_motion":
+                        instructions = json.loads(request.content)["messages"][0]["content"]
+                        answer = result["appearance" if instructions.startswith("Identify stage placement") else "motion"]
+                    return httpx.Response(200,json={"choices":[{"finish_reason":"stop","message":{"content":json.dumps(answer)}}]})
+                transport = httpx.MockTransport(local_reply)
             client = TokenHubVLM(profile,transport=transport)
-            value = plan_event(root,_read(root,args.spec,InteractionEventSpec),client,ledger,request_id=args.id,
-                               authorized=args.authorize_plan or args.reply is not None)
-            output = {"plan_sha256":value.fingerprint(),"receipt":client.receipt(root,args.id).model_dump(mode="json")}
+            spec = _read(root,args.spec,InteractionEventSpec)
+            if args.program_out:
+                ids = [args.id] if args.expert_mode=="single" else [args.id+".appearance",args.id+".motion"]
+                authorized = set(args.authorize_expert)
+                if args.reply:
+                    authorized.update(ids)
+                if args.authorize_plan and args.expert_mode=="single":
+                    authorized.add(args.id)
+                raw = json.loads(inside(root,root/args.part_guides).read_bytes()) if args.part_guides else {}
+                guides = {name:PartGuide.model_validate(g) for name,g in raw.items()}
+                value, program = plan_structured_event(root,spec,client,ledger,request_id=args.id,
+                                     mode=args.expert_mode,guides=guides,authorized_ids=authorized)
+                path = _save(root,args.program_out,program)
+                output = {"plan_sha256":value.fingerprint(),"motion_program":FileRef.capture(root,path).model_dump(),
+                          "receipts":[client.receipt(root,key).model_dump(mode="json") for key in ids]}
+            else:
+                if args.part_guides or args.expert_mode!="single" or args.authorize_expert:
+                    raise ValueError("expert planning options require --program-out")
+                value = plan_event(root,spec,client,ledger,request_id=args.id,
+                                   authorized=args.authorize_plan or args.reply is not None)
+                output = {"plan_sha256":value.fingerprint(),"receipt":client.receipt(root,args.id).model_dump(mode="json")}
         elif args.command == "run":
             if args.preview and args.approve:
                 raise ValueError("preview accepts no submission approvals")

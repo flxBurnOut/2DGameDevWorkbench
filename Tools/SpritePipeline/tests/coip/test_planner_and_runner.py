@@ -1,6 +1,7 @@
 """Track D acceptance: in-memory TokenHub, real projected requests, SQLite receipts and local pixels."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from io import BytesIO
 import json
 import socket
@@ -174,6 +175,66 @@ def test_explicit_kimi_replays_original_plan_without_spending_on_new_default(tmp
         plan_event(tmp_path, spec, TokenHubVLM(transport=transport), ledger, request_id="m1", authorized=True)
     assert plan_event(tmp_path, spec, original, ledger, request_id="m1") == saved
     assert calls == ["kimi-k3.1-pro"]
+
+
+@pytest.mark.parametrize("tag,newline", [("json", "\n"), ("JSON", "\r\n"), ("", "\n")])
+def test_minimax_single_json_fence_replays_exact_original_answer(tmp_path, tag, newline):
+    spec = spec_for(tmp_path)
+    ledger = ExperimentLedger(tmp_path / "motion.db")
+    payload = draft(spec)
+    payload["phases"][0]["label"] = "用户原文包含 ``` 标点"
+    content = newline.join(["", f"```{tag}", json.dumps(payload, ensure_ascii=False, indent=2), "```", " "])
+    calls = []
+    def handler(req):
+        calls.append(req.method)
+        reply = chat_reply(None)
+        reply["choices"][0]["message"].update(content=content, reasoning_content="private reasoning")
+        return httpx.Response(200, json=reply)
+    def client():
+        return TokenHubVLM(transport=httpx.MockTransport(handler))
+    plan = plan_event(tmp_path, spec, client(), ledger, request_id="fenced", authorized=True)
+    assert plan.choreography.phases[0].label == payload["phases"][0]["label"]
+    assert plan_event(tmp_path, spec, client(), ledger, request_id="fenced") == plan
+    assert calls == ["POST"]
+    receipt = client().receipt(tmp_path, "fenced")
+    assert receipt.state == "completed" and receipt.output_sha256 == hashlib.sha256(content.encode()).hexdigest()
+    with sqlite3.connect(tmp_path / "coip-vlm.sqlite3") as db:
+        assert db.execute("SELECT output FROM outcomes WHERE id='fenced'").fetchone() == (content,)
+
+
+@pytest.mark.parametrize("case", [
+    "prefix", "suffix", "inside-prose", "two-blocks", "nested", "unterminated", "other-tag",
+    "nested-duplicate", "non-json-number", "invalid-schema", "kimi-json-mode",
+])
+def test_json_fence_never_repairs_invalid_answers_or_retries(tmp_path, case):
+    spec = spec_for(tmp_path)
+    payload = draft(spec)
+    if case == "invalid-schema":
+        payload["contact_frame"] = str(payload["contact_frame"])
+    raw = json.dumps(payload)
+    if case == "nested-duplicate":
+        raw = raw.replace('"stage": {', '"stage": {"width": 1,', 1)
+    if case == "non-json-number":
+        raw = raw.replace('"xy": [4, 6]', '"xy": [NaN, 6]', 1)
+    block = f"```json\n{raw}\n```"
+    content = {"prefix": "Here it is.\n" + block, "suffix": block + "\nDone.",
+               "inside-prose": f"```json\nResult: {raw}\n```", "two-blocks": block + "\n" + block,
+               "nested": f"```json\n{block}\n```", "unterminated": f"```json\n{raw}",
+               "other-tag": f"```python\n{raw}\n```"}.get(case, block)
+    calls = []
+    def handler(req):
+        calls.append(req.method)
+        reply = chat_reply(None)
+        reply["choices"][0]["message"]["content"] = content
+        return httpx.Response(200, json=reply)
+    profile = {"model": "kimi-k3.1-pro"} if case == "kimi-json-mode" else None
+    vlm = TokenHubVLM(profile, transport=httpx.MockTransport(handler))
+    ledger = ExperimentLedger(tmp_path / "motion.db")
+    for _ in range(2):
+        with pytest.raises(VLMCallError) as exc:
+            plan_event(tmp_path, spec, vlm, ledger, request_id="bad-fence", authorized=True)
+        assert (exc.value.receipt.state, exc.value.receipt.reason) == ("failed", "invalid_structured_output")
+    assert calls == ["POST"]
 
 
 def test_inherit_workbench_coordinator_custom_model_and_options(tmp_path):

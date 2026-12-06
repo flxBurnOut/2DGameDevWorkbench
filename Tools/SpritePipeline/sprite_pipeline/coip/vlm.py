@@ -94,6 +94,22 @@ def _answer(reply: dict) -> str:
     return message["content"]
 
 
+def _invalid_constant(token: str) -> None:
+    raise ValueError(f"invalid JSON number: {token}")
+
+
+def _validate_answer(output: str, model: str, response_type: type[T], context: dict | None) -> T:
+    if model == "minimax-m4":
+        # M4 has no response_format. Only remove one pair of complete outer fence lines.
+        first, _, rest = output.strip(" \t\r\n").partition("\n")
+        if first.rstrip(" \t\r").lower() in ("```json", "```"):
+            body, newline, last = rest.rpartition("\n")
+            if newline and last.strip(" \t\r") == "```":
+                output = body
+    json.loads(output, object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
+    return response_type.model_validate_json(output, strict=True, context=context)
+
+
 def _metadata(reply: dict) -> dict:
     """Keep only documented scalar receipt fields, never provider diagnostics or image data."""
     result = {}
@@ -222,8 +238,7 @@ class TokenHubVLM:
             output = _answer(reply)
             meta["output_sha256"] = hashlib.sha256(output.encode()).hexdigest()
             reason = "invalid_structured_output"
-            json.loads(output, object_pairs_hook=_unique_keys)
-            result = response_type.model_validate_json(output, strict=True, context=context)
+            result = _validate_answer(output, reservation.model, response_type, context)
         except (ValueError, TypeError, RecursionError):
             return reservation.model_copy(update={**meta, "state": "failed", "reason": reason}), None, None
         return reservation.model_copy(update={**meta, "state": "completed"}), output, result
@@ -269,7 +284,7 @@ class TokenHubVLM:
                     raise VLMCallError(receipt)
                 if not isinstance(row[1], str) or hashlib.sha256(row[1].encode()).hexdigest() != receipt.output_sha256:
                     raise LedgerConflict("saved VLM answer differs from the original receipt")
-                return response_type.model_validate_json(row[1], strict=True, context=context)
+                return _validate_answer(row[1], receipt.model, response_type, context)
 
             # The reservation is durable before this sole POST. A crash leaves it for inspection.
             receipt, output, result = self._outcome(reservation, body, key, response_type, context)

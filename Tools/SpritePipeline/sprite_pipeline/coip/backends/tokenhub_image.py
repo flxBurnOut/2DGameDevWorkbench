@@ -33,6 +33,28 @@ _SEEDREAM_OPTIONS = {"size": "2K", "output_format": "png", "background": "transp
                      "response_format": "b64_json"}
 _SEEDREAM_BODY_LIMIT = 20 * 1024 * 1024
 _IMAGE_LIMITS = dict(max_width=8192, max_height=8192, max_pixels=16_777_216)
+_PHASE_HEADER = re.compile(r"\n\[([0-9]+),([0-9]+)\) ")
+
+
+def _text_only_keyframe(prompt: str, frame: int, total: int) -> str:
+    """Select from for_track's trailing text schedule without access to choreography or the other image."""
+    end, stop = total, len(prompt)
+    current = ""
+    for header in reversed(list(_PHASE_HEADER.finditer(prompt))):
+        start, until = map(int, header.groups())
+        if until != end or start >= until:
+            continue
+        if start <= frame < end:
+            current = prompt[header.start() + 1:stop]
+        if start == 0:
+            # Walk back only to the start of the tiled schedule. Earlier lines belong to the user.
+            return prompt[:header.start()] + "\n" + current
+        end, stop = start, header.start()
+    return prompt  # A standalone instruction has no complete projected schedule.
+
+
+def _coords(values: tuple[int | float, ...]) -> str:
+    return "(" + ",".join(str(v).removesuffix(".0") for v in values) + ")"
 
 
 def _media_host(value: str) -> str:
@@ -97,7 +119,8 @@ class TokenHubImageBackend(_RecordedBackend):
 
     @property
     def variant(self) -> str:
-        return f"tokenhub-wand-v1/{self.model}/frame-{self.frame_index}"
+        version = "v2" if self.model == _SEEDREAM else "v1"
+        return f"tokenhub-wand-{version}/{self.model}/frame-{self.frame_index}"
 
     def capabilities(self) -> BackendCapabilities:
         seedream = self.model == _SEEDREAM
@@ -110,7 +133,10 @@ class TokenHubImageBackend(_RecordedBackend):
             raise ValueError("keyframe lies outside the event")
         refs = {name: getattr(req, name) for name in ("actor_image", "prop_image") if getattr(req, name)}
         compact = self.model == _SEEDREAM
+        brief = req.prompt
         if compact:
+            if req.arm == "text_only":
+                brief = _text_only_keyframe(brief, self.frame_index, req.target_frames)
             layer = {"actor": "actor only", "prop": "object only", "merged": "actor and object"}[req.track]
             details = {"canvas": f"Grid {req.target_width}x{req.target_height}px",
                        "frames": f"Frame {self.frame_index}/{req.target_frames}, draw {layer}"}
@@ -121,11 +147,16 @@ class TokenHubImageBackend(_RecordedBackend):
         if c:
             phase = next(p for p in c.phases if p.start_frame <= self.frame_index < p.end_frame)
             if compact:
-                details["stage"] = f"Rects xywh: actor{c.stage.actor_rect} object{c.stage.prop_rect} floor={c.stage.ground_y}"
+                # Remove only the exact suffix added by for_track; preserve even a multiline event brief.
+                timeline = {p.phase_id: f"[{p.start_frame},{p.end_frame}) {p.label}: {p.actor_motion} / {p.prop_motion}"
+                            for p in c.phases}
+                brief = brief.removesuffix("\n" + "\n".join(timeline.values()))
+                details["phases"] = timeline[phase.phase_id]
+                details["stage"] = (f"xywh actor{_coords(c.stage.actor_rect)} object{_coords(c.stage.prop_rect)} "
+                                    f"ground={c.stage.ground_y}")
                 release = "held at end" if c.release_frame is None else str(c.release_frame)
-                details["contact_window"] = f"Contact starts {c.contact_frame}, release {release}"
-                current_phase = f"{phase.label}: {phase.actor_motion} / {phase.prop_motion}"
-                details["phases"] = f"Now {phase.label}" if current_phase in req.prompt else f"Now {current_phase}"
+                contact = "on" if phase.contact_active else "off"
+                details["contact_window"] = f"Contact {contact}; first={c.contact_frame} release={release}"
             else:
                 details["stage"] = f"Actor rect {c.stage.actor_rect}, object rect {c.stage.prop_rect}, ground y={c.stage.ground_y}"
                 details["contact_window"] = f"Contact starts {c.contact_frame}; release {c.release_frame}"
@@ -133,7 +164,10 @@ class TokenHubImageBackend(_RecordedBackend):
             for name in ("actor_effector", "prop_target", "prop_pivot"):
                 part = getattr(c, name)
                 if part:
-                    details[name] = f"{name}: {part.name} at {part.xy} ({part.source})"
+                    if compact:
+                        details[name] = f"{name}={part.name}{_coords(part.xy)} {part.source}"
+                    else:
+                        details[name] = f"{name}: {part.name} at {part.xy} ({part.source})"
             for k in c.keyframe_specs:
                 if k.frame == self.frame_index:
                     for field in ("actor_image", "prop_image", "merged_image", "actor_xy", "prop_xy"):
@@ -143,9 +177,10 @@ class TokenHubImageBackend(_RecordedBackend):
                             if isinstance(value, FileRef):
                                 refs[name] = value
                             else:
-                                details[name] = f"{field}={value}" if compact else f"{field} at frame {k.frame}: {value}"
+                                details[name] = (f"{field}={_coords(value)}" if compact
+                                                 else f"{field} at frame {k.frame}: {value}")
         labels = [f"Ref{i}={name}" if compact else f"Reference {i}: {name}" for i, name in enumerate(refs, 1)]
-        prompt = "\n".join([req.prompt, *details.values(), *labels])
+        prompt = "\n".join([brief, *details.values(), *labels])
         return prompt, refs, details
 
     def compile_request(self, request: BackendRequest) -> CompiledRequest:
@@ -155,6 +190,8 @@ class TokenHubImageBackend(_RecordedBackend):
         native = {name: f"reference {i}: {ref.sha256}" for i, (name, ref) in enumerate(refs.items(), 1)}
         approx = {name: (value, "expressed in still-image edit text") for name, value in details.items()}
         approx["prompt"] = (prompt, "registered instruction plus frame, layer and reference roles")
+        if self.model == _SEEDREAM and "phases" in details:
+            approx["phases"] = (details["phases"], "only the phase at the requested frame is expressed in text")
         return _compiled(self, request, native, approx)
 
     def _key(self) -> str:

@@ -338,16 +338,135 @@ def test_cli_can_pin_and_resume_m1_hidream_keyframe(tmp_path):
     assert calls == ["/v1/wand/hidream-image/images/edits"]
 
 
-def test_seedream_rejects_excess_prompt_before_approval(tmp_path):
-    plan = make_plan(tmp_path)
-    req = request(plan)
+def door_keyframe_plan(root, handle_y=38):
+    data = make_plan(root, length=16, handle_y=handle_y).model_dump()
+    data["spec"]["prompt"] = "侧视角色用右手推开木门。\n保持原像素画风和脚底位置。"
+    data["spec"]["interaction_kind"] = "push_open"
+    motions = [
+        ("reach", "伸手", "The actor extends the right forearm toward the iron handle", "The wooden door stays shut"),
+        ("engage", "握住", "Fingers close firmly around the handle with the elbow bent", "The latch yields slightly"),
+        ("push", "推开", "The shoulder follows the palm along the opening arc", "The door leaf rotates on its hinge"),
+        ("release", "松手", "The wrist draws back and the character settles upright", "The open door comes to rest"),
+    ]
+    c = data["choreography"]
+    c["stage"].update(actor_rect=(8, 26, 62, 80), prop_rect=(74, 10, 25, 96), ground_y=106)
+    c["actor_effector"].update(name="right palm", xy=(59, 60))
+    c["prop_target"].update(name="iron handle", xy=(81.1, handle_y))
+    c["prop_pivot"].update(name="door hinge", xy=(92, 55))
+    start, finish = c["keyframe_specs"]
+    c["keyframe_specs"] = [start, dict(frame=4, actor_xy=(81.1, handle_y), prop_xy=(81.1, handle_y)),
+                           {**finish, "actor_xy": (72, handle_y + 4), "prop_xy": (88.5, handle_y)}]
+    c["phases"] = [dict(phase_id=key, label=label, start_frame=i*4, end_frame=(i+1)*4,
+                        actor_motion=actor, prop_motion=prop, contact_active=i in (1, 2))
+                   for i, (key, label, actor, prop) in enumerate(motions)]
+    c.update(contact_frame=4, release_frame=12)
+    return InteractionEventPlan.model_validate(data)
+
+
+@pytest.mark.parametrize(("arm", "track"), [
+    ("isolated", "actor"), ("isolated", "prop"), ("text_only", "actor"), ("text_only", "prop"),
+    ("coupled_dual_track", "actor"), ("coupled_dual_track", "prop"), ("coupled_merged", "merged"),
+])
+def test_seedream_four_phase_keyframes_respect_each_arm_on_wire(tmp_path, arm, track):
+    plan = door_keyframe_plan(tmp_path)
+    ledger = ledger_for(tmp_path, plan)
+    coupled = arm.startswith("coupled")
+    for frame in (0, 4, 8, 15):
+        sent = []
+        def capture(req):
+            sent.append(json.loads(req.content))
+            return httpx.Response(200, content=png(55))
+        backend = load_backend("tokenhub_image", tmp_path, frame_index=frame, api_key="test",
+                               transport=httpx.MockTransport(capture))
+        req = request(plan, f"still-{frame}", arm, track)
+        compiled = backend.compile_request(req)
+        rows = conditions(compiled)
+        assert backend.submit(compiled, ledger, authorized=True).state == "submitted"
+        assert backend.refresh(compiled, ledger).state == "completed"
+        body, = sent
+        prompt = body["prompt"]
+        assert prompt == rows["prompt"].applied and len(prompt) <= 600
+        assert plan.spec.prompt in prompt
+        for p in plan.choreography.phases:
+            expected = int(arm != "isolated" and p.start_frame <= frame < p.end_frame)
+            assert prompt.count(p.actor_motion) == prompt.count(p.prop_motion) == expected
+
+        refs = {name: getattr(req, name) for name in ("actor_image", "prop_image") if getattr(req, name)}
+        if coupled:
+            for k in plan.choreography.keyframe_specs:
+                if k.frame == frame:
+                    refs.update({f"keyframe:{frame}:{name}": getattr(k, name)
+                                 for name in ("actor_image", "prop_image", "merged_image") if getattr(k, name)})
+            for name in ("stage", "phases", "actor_effector", "prop_target", "prop_pivot", "contact_window"):
+                assert rows[name].status == "approximated" and rows[name].applied in prompt
+            for name, row in rows.items():
+                if name.startswith("keyframe:"):
+                    assert (row.status == "dropped") == (name.split(":")[1] != str(frame))
+                    if row.status == "approximated":
+                        assert row.applied in prompt
+        else:
+            assert set(rows).isdisjoint({"stage", "phases", "actor_effector", "prop_target", "prop_pivot", "contact_window"})
+            assert len(refs) == 1 and "keyframe:" not in prompt
+        assert [base64.b64decode(image.split(",")[1]) for image in body["images"]] == [
+            ref.read_bytes(tmp_path) for ref in refs.values()]
+        for i, name in enumerate(refs, 1):
+            assert f"Ref{i}={name}" in prompt
+
+
+def test_seedream_moves_the_target_only_in_coupled_arms(tmp_path):
+    high, low = (door_keyframe_plan(tmp_path, y) for y in (38, 82))
+    backend = load_backend("tokenhub_image", tmp_path, frame_index=15)
+    for arm, track in (("isolated", "actor"), ("text_only", "actor"), ("coupled_dual_track", "actor"),
+                       ("coupled_merged", "merged")):
+        original, changed = (conditions(backend.compile_request(request(p, arm=arm, track=track))) for p in (high, low))
+        if arm.startswith("coupled"):
+            for name in ("prop_target", "keyframe:15:actor_xy", "keyframe:15:prop_xy"):
+                assert original[name].applied != changed[name].applied
+                assert changed[name].applied in changed["prompt"].applied
+        else:
+            assert original == changed
+
+
+def test_seedream_preserves_multiline_user_and_current_phase_text(tmp_path):
+    data = door_keyframe_plan(tmp_path).model_dump()
+    data["spec"]["prompt"] += "\n[0,16) User note: preserve the paint / keep the scratches"
+    data["choreography"]["phases"][1]["actor_motion"] += "\nKeep fingers curled."
+    plan = InteractionEventPlan.model_validate(data)
+    for arm in ("isolated", "text_only", "coupled_dual_track"):
+        req = request(plan, arm=arm)
+        backend = load_backend("tokenhub_image", tmp_path, frame_index=4)
+        prompt = conditions(backend.compile_request(req))["prompt"].applied
+        assert plan.spec.prompt in prompt
+        assert ("Keep fingers curled." in prompt) == (arm != "isolated")
+        assert plan.choreography.phases[-1].prop_motion not in prompt
+
+
+@pytest.mark.parametrize("arm", ["isolated", "text_only", "coupled_dual_track"])
+def test_seedream_rejects_excess_prompt_before_approval(tmp_path, arm):
+    data = make_plan(tmp_path).model_dump()
     backend = load_backend("tokenhub_image", tmp_path)
-    extra = 600 - len(conditions(backend.compile_request(req))["prompt"].applied)
+    def compile_prompt():
+        req = request(InteractionEventPlan.model_validate(data), arm=arm)
+        return conditions(backend.compile_request(req))["prompt"].applied
+    extra = 600 - len(compile_prompt())
     assert extra >= 0
-    at_limit = req.model_copy(update={"prompt": req.prompt + "推" * extra})
-    assert len(conditions(backend.compile_request(at_limit))["prompt"].applied) == 600
+    data["spec"]["prompt"] += "推" * extra
+    assert len(compile_prompt()) == 600
+    data["spec"]["prompt"] += "门"
     with pytest.raises(ValueError, match="601 characters"):
-        backend.compile_request(at_limit.model_copy(update={"prompt": at_limit.prompt + "门"}))
+        compile_prompt()
+
+
+@pytest.mark.parametrize("arm", ["text_only", "coupled_dual_track"])
+def test_seedream_long_stage_only_affects_its_own_keyframes(tmp_path, arm):
+    data = door_keyframe_plan(tmp_path).model_dump()
+    motion = "手指张开" * 160
+    data["choreography"]["phases"][-1]["actor_motion"] = motion
+    req = request(InteractionEventPlan.model_validate(data), arm=arm)
+    early = load_backend("tokenhub_image", tmp_path, frame_index=11).compile_request(req)
+    assert motion not in conditions(early)["prompt"].applied
+    with pytest.raises(ValueError, match="limit 600"):
+        load_backend("tokenhub_image", tmp_path, frame_index=12).compile_request(req)
 
 
 @pytest.mark.parametrize("issue", ["dimensions", "body"])

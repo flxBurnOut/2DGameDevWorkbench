@@ -465,10 +465,10 @@ def test_generating_two_keys_then_two_segments_has_four_scoped_approvals_and_rec
         assert r.url.path.endswith("/interpolation-v2")
         body = json.loads(r.content)
         if len(posts) == 3:
-            assert base64.b64decode(body["end_image"]["base64"]) == images[0]
+            assert base64.b64decode(body["end_image"]["image"]["base64"]) == images[0]
             return httpx.Response(200, json={"background_job_id": "first"})
-        assert base64.b64decode(body["start_image"]["base64"]) == images[0]
-        assert base64.b64decode(body["end_image"]["base64"]) == images[1]
+        assert base64.b64decode(body["start_image"]["image"]["base64"]) == images[0]
+        assert base64.b64decode(body["end_image"]["image"]["base64"]) == images[1]
         raise httpx.ReadTimeout("mock lost the second acknowledgement", request=r)
     transport = httpx.MockTransport(provider)
 

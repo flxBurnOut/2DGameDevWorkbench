@@ -98,10 +98,12 @@ class PixelLabBackend(_RecordedBackend):
                                    max_frames=16, requires_even_frames=True,
                                    supported_frame_counts=(4, 16) if self.route == INTERPOLATE else None,
                                    supports_start_end_frames=True, outputs_transparent_alpha=True,
-                                   prompt_char_limit=1000, billable=True)
+                                   prompt_char_limit=500 if self.route == INTERPOLATE else 1000, billable=True)
 
     def compile_request(self, request: BackendRequest) -> CompiledRequest:
         s = _segment(request, self.route, self.span)
+        if self.route == INTERPOLATE and len(s.action) > 500:
+            raise ValueError("compiled PixelLab interpolation action exceeds 500 characters")
         n = s.stop - s.start
         native = {"canvas": f"{request.target_width}x{request.target_height}", s.first_condition: s.first.sha256}
         approx = {"fps": (str(request.fps), "local playback rate; no provider fps control")}
@@ -152,7 +154,10 @@ class PixelLabBackend(_RecordedBackend):
             return {"type": "base64", "format": fmt, "base64": base64.b64encode(data).decode("ascii")}
 
         if self.route == INTERPOLATE:
-            body = {"start_image": image(s.first), "end_image": image(s.last), "action": s.action}
+            size = {"width": req.target_width, "height": req.target_height}
+            body = {"start_image": {"image": image(s.first), "size": size},
+                    "end_image": {"image": image(s.last), "size": size},
+                    "image_size": size, "action": s.action}
         else:
             body = {"first_frame": image(s.first), "action": s.action, "frame_count": s.stop - s.start,
                     "no_background": True}

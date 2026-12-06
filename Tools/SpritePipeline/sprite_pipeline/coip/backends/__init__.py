@@ -265,7 +265,9 @@ class _RecordedBackend(MotionBackend):
 
     def _job_cost(self, compiled: CompiledRequest, reply: dict) -> float | None:
         cost = _cost(reply)
-        if cost is not None:
+        usage = reply.get("usage")
+        # A terminal charge in generations supersedes provisional USD quotes from processing polls.
+        if cost is not None or (isinstance(usage, dict) and usage.get("type") == "generations"):
             return cost
         folder = inside(self.root, self.root / "coip-usage" / compiled.fingerprint())
         quotes = {_cost(json.loads(inside(self.root, path).read_bytes())) for path in folder.glob("*.json")}

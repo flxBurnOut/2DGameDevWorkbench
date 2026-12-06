@@ -190,9 +190,11 @@ def test_interpolation_native_intermediates_and_assembled_provenance(tmp_path, s
     def handler(r):
         assert r.method == "POST" and r.url.path == "/v2/interpolation-v2"
         body = json.loads(r.content)
-        assert set(body) == {"start_image", "end_image", "action"}
-        assert base64.b64decode(body["start_image"]["base64"]) == png(3, side)
-        assert base64.b64decode(body["end_image"]["base64"]) == png(94, side)
+        assert set(body) == {"start_image", "end_image", "action", "image_size"}
+        assert body["image_size"] == {"width": side, "height": side}
+        for name, value in (("start_image", 3), ("end_image", 94)):
+            assert body[name] == {"size": body["image_size"],
+                                  "image": {"type": "base64", "format": "png", "base64": b64(png(value, side))}}
         return httpx.Response(200, json={"images": [b64(im) for im in mids]})
     backend = load_backend("pixellab", tmp_path, route=INTERPOLATE, transport=httpx.MockTransport(handler), api_key="test")
     compiled, ledger = backend.compile_request(req), ledger_for(tmp_path, plan)
@@ -205,6 +207,19 @@ def test_interpolation_native_intermediates_and_assembled_provenance(tmp_path, s
     assert [f.ref.read_bytes(tmp_path) for f in playback] == [png(3, side), *mids, png(94, side)]
     assert [f.raw_index for f in playback] == [None, *range(count - 2), None]
     assert playback[0].origin == playback[-1].origin == "input_anchor"
+
+
+def test_interpolation_limits_the_compiled_action_before_reserving(tmp_path):
+    backend = load_backend("pixellab", tmp_path, route=INTERPOLATE)
+    plan = make_plan(tmp_path)
+    req = request(plan)
+    suffix = "\nRender the actor layer only."
+    at_limit = req.model_copy(update={"prompt": "a" * (500 - len(suffix))})
+    assert backend.capabilities().prompt_char_limit == 500
+    assert len(conditions(backend.compile_request(at_limit))["prompt"].applied) == 500
+    with pytest.raises(ValueError, match="500 characters"):
+        backend.compile_request(at_limit.model_copy(update={"prompt": at_limit.prompt + "a"}))
+    assert ledger_for(tmp_path, plan).history(req.request_id) == ()
 
 
 @pytest.mark.parametrize(("side", "count", "route", "error"), [
@@ -554,11 +569,11 @@ def test_two_keyframes_and_two_segments_have_independent_receipts_and_resume(tmp
                 return httpx.Response(200, json={"request_id": f"image-{i}", "data": [{"b64_json": b64(png(i + 60))}]})
             body = json.loads(r.content)
             if len(posts) == 3:
-                assert base64.b64decode(body["start_image"]["base64"]) == png(3)
-                assert base64.b64decode(body["end_image"]["base64"]) == png(61)
+                assert base64.b64decode(body["start_image"]["image"]["base64"]) == png(3)
+                assert base64.b64decode(body["end_image"]["image"]["base64"]) == png(61)
                 return httpx.Response(200, json={"background_job_id": "segment-1"})
-            assert base64.b64decode(body["start_image"]["base64"]) == png(61)
-            assert base64.b64decode(body["end_image"]["base64"]) == png(62)
+            assert base64.b64decode(body["start_image"]["image"]["base64"]) == png(61)
+            assert base64.b64decode(body["end_image"]["image"]["base64"]) == png(62)
             raise httpx.ReadTimeout("second segment may have been accepted", request=r)
         job = r.url.path.split("/")[-1]
         gets.append(job)
@@ -684,6 +699,21 @@ def test_pending_quotes_are_not_double_counted_or_guessed(tmp_path, later_quote,
     assert backend.refresh(compiled, ledger).state == backend.refresh(compiled, ledger).state == "submitted"
     failed = backend.refresh(compiled, ledger)
     assert failed.state == "failed" and failed.failure_evidence.cost_usd == expected
+
+
+def test_final_generation_units_supersede_pending_zero_dollar_quote(tmp_path):
+    plan = make_plan(tmp_path)
+    replies = [{"background_job_id": "generation-billed"},
+               {"status": "processing", "usage": {"type": "usd", "usd": 0.0}},
+               {"status": "completed", "usage": {"type": "generations", "generations": 10.0},
+                "last_response": {"images": [b64(png(1)), b64(png(2))]}}]
+    backend = load_backend("pixellab", tmp_path, route=INTERPOLATE, api_key="offline",
+                           transport=httpx.MockTransport(lambda r: httpx.Response(200, json=replies.pop(0))))
+    compiled, ledger = backend.compile_request(request(plan)), ledger_for(tmp_path, plan)
+    assert backend.submit(compiled, ledger, authorized=True).state == "submitted"
+    assert backend.refresh(compiled, ledger).state == "submitted"
+    assert backend.refresh(compiled, ledger).state == "completed"
+    assert ledger.result("trial").cost_usd is None
 
 
 @pytest.mark.parametrize("reply", [

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterable
 from html import escape
 import json
 from pathlib import Path
@@ -63,6 +64,22 @@ def _deliver(package, target, data):
             raise LedgerConflict("export destination exists or is unavailable; choose a fresh directory") from None
 
 
+def write_sprite_files(package: Path, png_frames: Iterable[bytes], fps: float) -> dict:
+    """Write one playback in a fresh staging directory, with hashes relative to that directory."""
+    (package/"frames").mkdir(parents=True)
+    files = []
+    for i, data in enumerate(png_frames, 1):
+        path = package/"frames"/f"{i:04}.png"
+        path.write_bytes(data)
+        files.append(path)
+    sheet, preview = package/"spritesheet.png", package/"preview.gif"
+    build_sprite_sheet(files,sheet,columns=len(files),rows=1,clean_hidden_rgb=False)
+    gif = build_gif(files,preview,fps=fps)
+    return dict(frames=[FileRef.capture(package,f).model_dump() for f in files],
+                spritesheet=FileRef.capture(package,sheet).model_dump(), preview=FileRef.capture(package,preview).model_dump(),
+                gif_duration_ms=gif["duration_ms"])
+
+
 def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="uniform", palette=None, masks=None):
     compiled, result = ExperimentLedger.read_completed(inside(root,root/"ledger.db"),key)
     if (compiled.request.request_id!=key or result.request_id!=key or compiled.condition_report.backend_name!="tokenhub_video"
@@ -96,16 +113,7 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
         else:
             native.source.verify(root)
         package = scratch/"package"
-        (package/"frames").mkdir(parents=True)
-        files = []
-        for i, ref in enumerate(sprites.frames):
-            path = package/"frames"/f"{i+1:04}.png"
-            path.write_bytes(ref.read_bytes(frame_root))
-            files.append(path)
-        sheet = package/"spritesheet.png"
-        preview = package/"preview.gif"
-        build_sprite_sheet(files,sheet,columns=len(files),rows=1,clean_hidden_rgb=False)
-        gif = build_gif(files,preview,fps=sprites.fps)
+        files = write_sprite_files(package,(ref.read_bytes(frame_root) for ref in sprites.frames),sprites.fps)
         recs = list(sprites.processing.sam_recommended_indices) if sprites.processing else []
         data = dict(format="coip-vidu-sprites-v1",request_id=key,backend=compiled.backend_variant,
                     compiled_sha256=compiled.fingerprint(),native_sha256=native.source.sha256,
@@ -115,11 +123,9 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
                     processing=sprites.processing.model_dump(mode="json") if sprites.processing else None,
                     sam_recommended_indices=recs,palette=list(sprites.palette) if sprites.palette else None,
                     foreground_mask_sha256=[r.sha256 if r else None for r in refs] if refs is not None else None,
-                    frames=[FileRef.capture(package,f).model_dump() for f in files],
-                    spritesheet=FileRef.capture(package,sheet).model_dump(),preview=FileRef.capture(package,preview).model_dump(),
-                    gif_duration_ms=gif["duration_ms"])
+                    **files)
         _deliver(package,output,data)
-    return {"request_id":key,"directory":str(output),"manifest":str(output/"manifest.json"),"frames":len(files),
+    return {"request_id":key,"directory":str(output),"manifest":str(output/"manifest.json"),"frames":len(sprites.frames),
             "sprite_sha256":data["sprite_sha256"],"sam_assessed":sprites.processing is not None,"sam_recommended_indices":recs}
 
 

@@ -15,15 +15,16 @@ from uuid import uuid4
 
 import httpx
 from PIL import Image, ImageDraw
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from ..jsonio import inside
 from .backends import _blob, _publish, load_backend
 from .backends.pixellab import assemble_interpolation
 from .backends.tokenhub_image import ImageModel
-from .contracts import (Arm, Contract, Count, FileRef, Hash, Id, InteractionEventPlan, InteractionEventSpec, Track)
+from .contracts import (Arm, Contract, Count, FileRef, Hash, Id, InteractionEventPlan, InteractionEventSpec, Size, Track)
+from .contact import ContactAnchor
 from .evaluator import (Case, Clip, FrameEvidence, FrameOrigin, Landmark, Policy, Scorecard, attach_tracking,
-                        case_from_receipts, evaluate)
+                        case_from_receipts, compare_contact_windows, evaluate)
 from .ledger import ExperimentLedger, LedgerConflict, OriginalSubmission
 from .planner import PartGuide, plan_event, plan_structured_event
 from .gates import GateCase
@@ -44,8 +45,11 @@ class BackendConfig(Contract):
     drift_x_px: int | None = None
     download_hosts: tuple[str,...] = ()
     motion_program: FileRef | None = None
+    max_in_flight: Size | None = None
 
     def load(self, root, hosts):
+        if self.max_in_flight is not None and self.name != "pixellab":
+            raise ValueError("max_in_flight is configurable for the PixelLab queue")
         if self.model is not None and self.name != "tokenhub_image":
             raise ValueError("only tokenhub_image accepts a keyframe model")
         options = self.model_dump(exclude={"name","download_hosts","motion_program"}, exclude_none=True)
@@ -109,6 +113,8 @@ def run_status(runner: ExperimentRunner, *, preview=False, approvals=()) -> dict
         hint = None
         if row.state == "authorization_required":
             hint = "核对本笔条件后，用 --approve 加本笔 approval_token 授权。"
+        elif row.state == "waiting_for_capacity":
+            hint = "在途作业已满，本笔尚未提交。先查询已受理作业；有空位后可用本笔原授权指纹提交。"
         elif row.state in ("reserved","unknown"):
             hint = "核对原服务的作业记录。取得原始确认凭证后使用 recover 对账；没有凭证时保留当前回执。"
         elif row.detail == "poll_interrupted":
@@ -444,6 +450,7 @@ def main(argv=None) -> int:
     plan.add_argument("--program-out",type=Path,help="also freeze per-phase pixel motion for G3 backends")
     plan.add_argument("--expert-mode",choices=("single","appearance_motion"),default="single")
     plan.add_argument("--part-guides",type=Path,help="registered native mask and swatch references by part")
+    plan.add_argument("--contact-anchors",type=Path,help="registered contact sites and optional pose image hashes by frame")
     plan.add_argument("--authorize-expert",action="append",default=[],metavar="REQUEST_ID")
     run = sub.add_parser("run",help="preview or advance a frozen trial once")
     run.add_argument("trial",type=Path)
@@ -467,6 +474,10 @@ def main(argv=None) -> int:
     gate = sub.add_parser("gate",help="measure one native frame offline; exit 3 if rejected")
     gate.add_argument("case",type=Path)
     gate.add_argument("--out",type=Path,required=True)
+    paired = sub.add_parser("compare-contact",help="compare complete shared hold windows of two saved scorecards offline")
+    paired.add_argument("left",type=Path)
+    paired.add_argument("right",type=Path)
+    paired.add_argument("--out",type=Path,required=True)
     for name in ("report","compare"):
         p = sub.add_parser(name,help="publish checked scorecards" if name=="report" else "compare high/low scorecard pairs in order")
         p.add_argument("scorecards",nargs="+",type=Path)
@@ -483,6 +494,12 @@ def main(argv=None) -> int:
             _save(root,args.out,result)
             print(json.dumps(result,allow_nan=False))
             return 0 if result["accepted"] else 3
+        if args.command == "compare-contact":
+            left, right = (_read(root, path, Scorecard) for path in (args.left, args.right))
+            output = {p: compare_contact_windows(left, right, calibration=p) for p in ("pre","post")}
+            _save(root,args.out,output)
+            print(json.dumps(output,allow_nan=False))
+            return 0
         ledger = ExperimentLedger(inside(root,root/"ledger.db"))
         if args.command == "plan":
             profile = json.loads(inside(root,root/args.profile).read_bytes()) if args.profile else None
@@ -507,13 +524,15 @@ def main(argv=None) -> int:
                     authorized.add(args.id)
                 raw = json.loads(inside(root,root/args.part_guides).read_bytes()) if args.part_guides else {}
                 guides = {name:PartGuide.model_validate(g) for name,g in raw.items()}
+                anchors = (TypeAdapter(tuple[ContactAnchor, ...]).validate_json(inside(root,root/args.contact_anchors).read_bytes())
+                           if args.contact_anchors else ())
                 value, program = plan_structured_event(root,spec,client,ledger,request_id=args.id,
-                                     mode=args.expert_mode,guides=guides,authorized_ids=authorized)
+                                     mode=args.expert_mode,guides=guides,authorized_ids=authorized,contact_anchors=anchors)
                 path = _save(root,args.program_out,program)
                 output = {"plan_sha256":value.fingerprint(),"motion_program":FileRef.capture(root,path).model_dump(),
                           "receipts":[client.receipt(root,key).model_dump(mode="json") for key in ids]}
             else:
-                if args.part_guides or args.expert_mode!="single" or args.authorize_expert:
+                if args.part_guides or args.contact_anchors or args.expert_mode!="single" or args.authorize_expert:
                     raise ValueError("expert planning options require --program-out")
                 value = plan_event(root,spec,client,ledger,request_id=args.id,
                                    authorized=args.authorize_plan or args.reply is not None)

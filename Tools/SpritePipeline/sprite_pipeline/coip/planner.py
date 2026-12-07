@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping
 from io import BytesIO
-from math import dist, isfinite
+from math import dist, floor, isfinite
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, StrictInt, ValidationInfo, model_validator
 from PIL import Image
 
+from .contact import ContactAnchor, validate_contact_anchors
 from .contracts import (Choreography, Contract, Count, FileRef, InteractionEventPlan, InteractionEventSpec,
                         InteractionPhase, PartPoint, Point, SharedStage)
 from .gates import color_mask, components, palette
@@ -93,15 +94,23 @@ class PartGuide(Contract):
 
 def snap_part(part: PartPoint, image: Image.Image, mask: Image.Image, *, offset: tuple[int,int],
               max_distance_px: float, swatch: Image.Image | None = None, rgb_tolerance: float = 0) -> PartPoint:
-    """Snap to the nearest visible component boundary. A tie between components is inconclusive."""
+    """Retain a supported subpixel landmark; project an outside point to the nearest eligible boundary."""
     if min(max_distance_px,rgb_tolerance) < 0 or not all(map(isfinite,(max_distance_px,rgb_tolerance))):
         raise ValueError("invalid snapping tolerance")
     if any(type(v) is not int for v in offset):
         raise ValueError("source placement must use integer offsets")
-    visible = part_mask(mask,visible_mask(image.convert("RGBA")))
-    if swatch is not None:
-        visible = color_mask(image,visible,palette(image,swatch),rgb_tolerance)
+    region = part_mask(mask,visible_mask(image.convert("RGBA")))
+    visible = region if swatch is None else color_mask(image,region,palette(image,swatch),rgb_tolerance)
     native = (part.xy[0]-offset[0],part.xy[1]-offset[1])
+    cell = tuple(floor(v) for v in native)  # same containing pixel as evaluator._seen
+    if 0 <= cell[0] < region.width and 0 <= cell[1] < region.height and region.getpixel(cell):
+        if visible.getpixel(cell):
+            return part
+        # A multicoloured part may have a different colour at its centroid. The swatch
+        # identifies the connected native part; it need not be the colour of that point.
+        component = next(group for group in components(region) if cell in group)
+        if any(visible.getpixel(xy) for xy in component):
+            return part
     candidates = []
     for group in components(visible):
         edge = ((x,y) for x,y in group if any(q not in group for q in ((x-1,y),(x+1,y),(x,y-1),(x,y+1))))
@@ -148,7 +157,7 @@ class _Motion(Contract):
     def covers_event(self, info: ValidationInfo):
         context = info.context or {}
         if "appearance" in context:
-            _bind_geometry(context["spec"],context["appearance"],self)
+            _bind_geometry(context["spec"],context["appearance"],self,context.get("contact_anchors", ()))
         return self
 
 
@@ -158,7 +167,7 @@ class _StructuredAnswer(Contract):
 
     @model_validator(mode="after")
     def covers_event(self, info: ValidationInfo):
-        _bind_geometry(info.context["spec"],self.appearance,self.motion)
+        _bind_geometry(info.context["spec"],self.appearance,self.motion,info.context.get("contact_anchors", ()))
         return self
 
 
@@ -168,7 +177,13 @@ is down. Tile the event with consecutive half-open phases. Plan paired points at
 record final release or null for sustained contact. Translate uses the starting and ending point; hinge_swing uses the fixed pivot, hinge
 axis and the final free-edge point; rotate_2d uses a pivot and clockwise-positive signed degrees
 or two radial points; in_place has no coordinates. Use the actor's body or its effector according
-to the requested action. Keep appearance observations separate from inferred motion."""
+to the requested action. Keep appearance observations separate from inferred motion.
+The object's free-edge endpoint describes the material outline. A keyframe's prop_xy is the moving
+receiving part's contact site; track its attachment through the transform. Do not substitute the
+outline endpoint for that site. During a hold, the effector ends at the receiving site. Supply
+paired actor_xy and prop_xy at the last frame of each manipulation. Use registered contact anchors
+where supplied. If the terminal pose withdraws the limb, end the hold at release_frame and plan a
+separate inactive release/withdrawal phase. A sustained hold ends with paired contact sites."""
 
 
 def _snap_appearance(root, spec, appearance, guides):
@@ -186,10 +201,15 @@ def _snap_appearance(root, spec, appearance, guides):
     return _Appearance.model_validate(appearance.model_dump() | updates,context={"spec":spec})
 
 
-def _bind_geometry(spec, appearance, motion):
+def _bind_geometry(spec, appearance, motion, contact_anchors=()):
     fields = appearance.model_dump() | motion.model_dump(exclude={"primitives"})
     plan = _ChoreographyReply.model_validate(fields,context={"spec":spec}).bind(spec)
-    return plan, MotionProgram.bind(plan,motion.primitives)
+    if plan.choreography.release_frame is None and not any(
+        k.frame == spec.total_frames - 1 and k.actor_xy is not None and k.prop_xy is not None
+        for k in plan.choreography.keyframe_specs
+    ):
+        raise ValueError("plan paired terminal contact sites for a sustained hold")
+    return plan, MotionProgram.bind(plan,motion.primitives,contact_anchors=contact_anchors)
 
 
 def _resnap_motion(motion, before, after):
@@ -212,7 +232,9 @@ def _resnap_motion(motion, before, after):
     for phase in data["primitives"]:
         for name,points in (("actor",actor),("prop",obj)):
             cue = phase[name]
-            for field in ("start","end","pivot"):
+            # A hinge's free edge is not a reference contact landmark, even if the coordinates coincide.
+            fields = ("pivot",) if cue["kind"] == "hinge_swing" else ("start","end","pivot")
+            for field in fields:
                 cue[field] = points.get(cue[field],cue[field])
     return _Motion.model_validate(data)
 
@@ -220,17 +242,22 @@ def _resnap_motion(motion, before, after):
 def plan_structured_event(root: Path, spec: InteractionEventSpec, vlm: TokenHubVLM, ledger: ExperimentLedger,
                           *, request_id: str, mode: Literal["single","appearance_motion"] = "single",
                           guides: Mapping[str,PartGuide] | None = None, authorized_ids: Collection[str] = (),
-                          motion_vlm: TokenHubVLM | None = None) -> tuple[InteractionEventPlan, MotionProgram]:
+                          motion_vlm: TokenHubVLM | None = None,
+                          contact_anchors: tuple[ContactAnchor, ...] = ()) -> tuple[InteractionEventPlan, MotionProgram]:
     """Create an ordinary v1 plan plus its geometry companion, with one receipt per expert invocation."""
     spec = InteractionEventSpec.model_validate(spec)
     guides = guides or {}
+    validate_contact_anchors(contact_anchors, frames=spec.total_frames, width=spec.stage_width, height=spec.stage_height)
     brief = {"event":spec.model_dump(mode="json",exclude={"actor_image","prop_image"}),
              "guides":{k:v.model_dump(mode="json") for k,v in guides.items()}}
+    if contact_anchors:
+        brief["registered_contact_anchors"] = [a.model_dump(exclude={"pose_hashes"}) for a in contact_anchors]
     images = (("Actor reference",spec.actor_image),("Object reference",spec.prop_image))
     def call(client, key, instructions, prompt, schema, **context):
         return client.complete(root,request_id=key,instructions=instructions,
                                text=json.dumps(prompt,sort_keys=True,ensure_ascii=False),images=images,
-                               response_type=schema,context={"spec":spec,**context},authorized=key in authorized_ids)
+                               response_type=schema,context={"spec":spec,"contact_anchors":contact_anchors,**context},
+                               authorized=key in authorized_ids)
     if mode == "single":
         answer = call(vlm,request_id,_GEOMETRY,brief,_StructuredAnswer)
         appearance = _snap_appearance(root,spec,answer.appearance,guides)
@@ -243,6 +270,6 @@ def plan_structured_event(root: Path, spec: InteractionEventSpec, vlm: TokenHubV
                       {**brief,"registered_appearance":appearance.model_dump(mode="json")},_Motion,appearance=appearance)
     else:
         raise ValueError("unsupported structured planning mode")
-    plan, program = _bind_geometry(spec,appearance,motion)
+    plan, program = _bind_geometry(spec,appearance,motion,contact_anchors)
     ledger.record_plan(plan,root)
     return plan, program

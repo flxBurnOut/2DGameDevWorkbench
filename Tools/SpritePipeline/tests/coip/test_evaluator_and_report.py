@@ -52,7 +52,8 @@ def measured(x,y):
     return Landmark(state="visible",xy=(x,y))
 
 
-def specimen(root, *, y=6, actor_rate=10., prop_rate=10., actor_n=6, prop_n=6, onset=1, first_contact=2):
+def specimen(root, *, y=6, actor_rate=10., prop_rate=10., actor_n=6, prop_n=6, onset=1, first_contact=2,
+             sustained=False):
     """Hand at x=10, target at x=13. Ground y=15; actor is two pixels above it on frame 3."""
     white = (240,240,240,255)
     prefix = f"g{y}"
@@ -60,7 +61,7 @@ def specimen(root, *, y=6, actor_rate=10., prop_rate=10., actor_n=6, prop_n=6, o
     p = image(root,prefix+"-object",{(13,y):(220,100,35,255)})
     stage = dict(width=26,height=18,ground_y=15,actor_rect=(0,0,12,18),prop_rect=(12,0,14,18))
     phases = []
-    for label,lo,hi,active in (("reach",0,first_contact,False),("touch",first_contact,5,True),("end",5,6,False)):
+    for label,lo,hi,active in (("reach",0,first_contact,False),("touch",first_contact,5,True),("end",5,6,sustained)):
         if hi > lo:
             phases.append(dict(phase_id=label,label=label,start_frame=lo,end_frame=hi,contact_active=active,
                                actor_motion="move",prop_motion="respond"))
@@ -68,7 +69,7 @@ def specimen(root, *, y=6, actor_rate=10., prop_rate=10., actor_n=6, prop_n=6, o
                   prop_image=p,stage_width=26,stage_height=18,fps=10.,total_frames=6,interaction_kind="touch"),
                   "choreography":dict(stage=stage,actor_effector=dict(name="hand",xy=(10,6),source="visible"),
                   prop_target=dict(name="target",xy=(13,y),source="visible"),phases=phases,
-                  contact_frame=first_contact,release_frame=5,keyframe_specs=[])})
+                  contact_frame=first_contact,release_frame=None if sustained else 5,keyframe_specs=[])})
     ledger = ExperimentLedger(root/"ledger.db")
     ledger.record_plan(plan,root)
     backend = load_backend("fixture",root)
@@ -108,6 +109,38 @@ def edited(case, track, at, **values):
             c = Clip.model_validate({**c.model_dump(),"frames":frames})
         clips.append(c)
     return case.model_copy(update={"clips":tuple(clips)})
+
+
+@pytest.mark.parametrize("observable",[True, False])
+def test_contact_comparison_uses_all_shared_hold_ticks_and_keeps_unknowns(tmp_path,observable):
+    from sprite_pipeline.coip.evaluator import compare_contact_windows
+    cards=[]
+    for name,first,held in (("held",1,True),("released",2,False)):
+        folder=tmp_path/name
+        folder.mkdir()
+        plan,ledger,case=specimen(folder,first_contact=first,sustained=held)
+        if not observable:
+            for tick in range(first,5):
+                case=edited(case,"actor",tick,effector=Landmark(state="unknown"))
+        # The pose on the final frame is independently visible and moves away from the receiving point.
+        case=edited(case,"actor",5,effector=measured(5,15))
+        card=evaluate(folder,ledger,case,Policy(actor_height_px=12))
+        assert card.pre.metrics.planned_contact_frames==(5 if held else 3)
+        if observable and held:
+            assert card.pre.metrics.cpe > 3/12
+        elif observable:
+            assert card.pre.metrics.cpe == 3/12
+        cards.append(card)
+    for calibration in ("pre","post"):
+        paired=compare_contact_windows(*cards,calibration=calibration)
+        assert paired["common_offsets"]==[0,1,2]
+        assert paired["unknown_pairs"]==(0 if observable else 3)
+        assert paired["paired_visible_offsets"]==([0,1,2] if observable else [])
+        assert paired["right_mean_px"]==(3 if observable else None)
+    for name,card in zip(("left","right"),cards):
+        (tmp_path/(name+".json")).write_text(card.model_dump_json(),encoding="utf-8")
+    assert cli.main(["--root",str(tmp_path),"compare-contact","left.json","right.json","--out","paired.json"])==0
+    assert json.loads((tmp_path/"paired.json").read_bytes())["pre"]["left_hold_windows"]==[[1,6]]
 
 
 def test_hand_calculated_metrics_and_independent_denominators(tmp_path):

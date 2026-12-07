@@ -19,6 +19,7 @@ from .contracts import (Arm, Contract, Count, EvaluationMetrics, EvaluationRepor
 from .frame_ops import L1Budget, align_l1, detect_static_changes, fit_l1
 from .ledger import ExperimentLedger, LedgerConflict
 from .pixelize import pixelize_frames
+from .contact import DEFAULT_CONTACT_TOLERANCE_PX, contact_windows
 from .sam_bridge import Tracking
 from .backends import _blob, load_backend
 
@@ -216,7 +217,7 @@ def case_from_receipts(ledger: ExperimentLedger, request_ids: tuple[str | tuple[
 
 class Policy(Contract):
     actor_height_px: Rate  # independently measured reference height on the shared pixel grid
-    contact_tolerance_px: Annotated[float, Field(ge=0)] = 2
+    contact_tolerance_px: Annotated[float, Field(ge=0)] = DEFAULT_CONTACT_TOLERANCE_PX
     movement_threshold_px: Annotated[float, Field(gt=0)] = 1
     max_shift_px: Count = 0
     max_timing_frames: Count = 0
@@ -411,23 +412,59 @@ def _ratio(samples, attr):
     return fsum(c[0]*duration for c, duration in counts)/denominator if denominator else None
 
 
-def _metrics(plan: InteractionEventPlan, policy: Policy, samples: list[Sample]):
-    c, n = plan.choreography, plan.spec.total_frames
-    ticks = [[] for _ in range(n)]
+def _contact_distance(group: list[Sample]) -> tuple[float, float] | None:
+    """Mean and maximum distance within one event tick; incomplete visibility has no score."""
+    if not group or any(s.effector is None or s.target is None for s in group):
+        return None
+    distances = [hypot(s.effector[0]-s.target[0], s.effector[1]-s.target[1]) for s in group]
+    duration = group[-1].end-group[0].start
+    return fsum(d*(s.end-s.start) for d,s in zip(distances,group))/duration, max(distances)
+
+
+def _samples_by_tick(plan: InteractionEventPlan, samples: tuple[Sample, ...] | list[Sample]) -> list[list[Sample]]:
+    ticks = [[] for _ in range(plan.spec.total_frames)]
     for sample in samples:
         ticks[sample.tick].append(sample)
-    contact = [i for p in c.phases if p.contact_active for i in range(p.start_frame, p.end_frame)]
+    return ticks
+
+
+def compare_contact_windows(left: Scorecard, right: Scorecard, *, calibration: Literal["pre","post"] = "pre") -> dict:
+    """Compare the complete common hold on a shared event rate, aligned at registered first contact."""
+    if left.plan.spec.fps != right.plan.spec.fps or calibration not in ("pre","post"):
+        raise ValueError("paired contact comparison requires a common event FPS and a pre/post pass")
+    def by_offset(card):
+        c = card.plan.choreography
+        ticks = _samples_by_tick(card.plan, getattr(card, calibration).samples)
+        return {i-c.contact_frame: _contact_distance(ticks[i]) for start,stop in contact_windows(c)
+                for i in range(start,stop)}
+    a, b = by_offset(left), by_offset(right)
+    shared = sorted(a.keys() & b.keys())
+    visible = [t for t in shared if a[t] is not None and b[t] is not None]
+    def average(ticks):
+        return fsum(ticks[t][0] for t in visible)/len(visible) if visible else None
+    return {"calibration": calibration, "fps": left.plan.spec.fps, "alignment": "relative_to_first_planned_contact",
+            "left_plan_sha256": left.plan.fingerprint(), "right_plan_sha256": right.plan.fingerprint(),
+            "left_hold_windows": contact_windows(left.plan.choreography),
+            "right_hold_windows": contact_windows(right.plan.choreography),
+            "common_offsets": shared, "paired_visible_offsets": visible, "unknown_pairs": len(shared)-len(visible),
+            "left_mean_px": average(a), "right_mean_px": average(b)}
+
+
+def _metrics(plan: InteractionEventPlan, policy: Policy, samples: list[Sample]):
+    c, n = plan.choreography, plan.spec.total_frames
+    ticks = _samples_by_tick(plan, samples)
+    contact = [i for start, stop in contact_windows(c) for i in range(start, stop)]
     distances, generated, detached = [], [], 0
-    for t in contact:
-        group = ticks[t]
-        if any(s.effector is None or s.target is None for s in group):
+    for i in contact:
+        group = ticks[i]
+        distance = _contact_distance(group)
+        if distance is None:
             continue
-        d = [hypot(s.effector[0]-s.target[0], s.effector[1]-s.target[1]) for s in group]
-        duration = group[-1].end-group[0].start
-        distances.append(fsum(x*(s.end-s.start) for x,s in zip(d, group))/duration)
+        mean, peak = distance
+        distances.append(mean)
         if all(s.actor_origin == s.prop_origin == "generated" for s in group):
             generated.append(distances[-1])
-        detached += max(d) > policy.contact_tolerance_px
+        detached += peak > policy.contact_tolerance_px
     early = ticks[:c.contact_frame]
     early_states = [True if any(s.responded is True for s in group)
                     else None if any(s.responded is None for s in group) else False for group in early]

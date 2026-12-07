@@ -216,6 +216,8 @@ class _RecordedBackend(MotionBackend):
                 raise
         else:
             return existing
+        if self.compile_request(compiled.request) != compiled:
+            raise LedgerConflict("condition report differs from the conditions compiled for this operation")
         self._ready()
         try:
             refs, size = self._inputs(compiled.request)
@@ -226,16 +228,11 @@ class _RecordedBackend(MotionBackend):
                 if size and (image.width, image.height) != size:
                     raise ImagePayloadError("reference must already be on the requested grid")
         except (OSError, ValueError, Image.DecompressionBombError):
-            receipt, owner = ledger.reserve(compiled, allow_new=True)
+            receipt, owner = ledger.reserve(compiled, allow_new=True, max_in_flight=self.max_in_flight)
             return ledger.failed(compiled.request.request_id, "invalid_input") if owner else receipt
         # M0 takes the exclusive paid reservation. The wire encoder reads the
         # same content-addressed bytes again, so a changed file cannot be sent.
         return super().submit(compiled, ledger, authorized=True)
-
-    def _check_backend(self, compiled: CompiledRequest) -> None:
-        super()._check_backend(compiled)
-        if self.compile_request(compiled.request) != compiled:
-            raise LedgerConflict("condition report differs from the conditions compiled for this operation")
 
     def _job_path(self, job_id: str) -> str:
         key = self.capabilities().name + "/" + _job_id(job_id)

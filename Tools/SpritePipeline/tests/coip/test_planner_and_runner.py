@@ -16,7 +16,7 @@ import pytest
 from sprite_pipeline.coip.backends import load_backend
 from sprite_pipeline.coip.backends.pixellab import assemble_interpolation
 from sprite_pipeline.coip.contracts import FileRef, InteractionEventPlan, InteractionEventSpec
-from sprite_pipeline.coip.ledger import ExperimentLedger, LedgerConflict, OriginalSubmission
+from sprite_pipeline.coip.ledger import ExperimentLedger, LedgerConflict, OriginalSubmission, SubmissionDeferred
 from sprite_pipeline.coip.planner import plan_event
 from sprite_pipeline.coip.runner import ExperimentRunner, RunStep
 from sprite_pipeline.coip.vlm import TokenHubVLM, VLMCallError
@@ -106,6 +106,80 @@ def states(rows):
 
 def grants(rows):
     return {row.approval_token for row in rows if row.state == "authorization_required"}
+
+
+def test_pixellab_queue_resumes_only_never_sent_slots_and_reuses_frozen_receipts(tmp_path,monkeypatch):
+    plan,ledger=plan_and_ledger(tmp_path,spec_for(tmp_path,size=(128,128),frames=8))
+    jobs=[]
+    finish=set()
+    frames=[base64.b64encode(raster((128,128),(i+1,9),(100,90,80))).decode() for i in range(8)]
+    def provider(request):
+        if request.method=="POST":
+            jobs.append(f"job-{len(jobs)}")
+            return httpx.Response(200,json={"background_job_id":jobs[-1]})
+        job=request.url.path.split("/")[-1]
+        return httpx.Response(200,json={"id":job,"status":"completed" if job in finish else "processing",
+                                        "last_response":{"images":frames}})
+    def reopen():
+        backend=load_backend("pixellab",tmp_path,api_key="mock",transport=httpx.MockTransport(provider))
+        return ExperimentRunner(tmp_path,ExperimentLedger(ledger.file),plan,backend,trial_id="tier",
+                                max_billable_calls_per_arm=5,
+                                steps=[RunStep(f"s{i}","isolated" if i%2 else "text_only","actor" if i%2 else "prop")
+                                       for i in range(10)])
+    study=reopen()
+    rows=study.advance(approvals=grants(study.preview()))
+    assert [r.state for r in rows]==["submitted"]*8+["waiting_for_capacity"]*2
+    assert len(jobs)==8 and not any(ledger.history(r.request_id) for r in rows[8:])
+    assert sum(a.reserved_slots for a in study.usage().values())==8
+    # Read-only polling when full, across a reopen. A freed slot alone cannot authorize a POST.
+    finish.add(jobs[0])
+    assert reopen().advance()[0].state=="completed" and len(jobs)==8
+    rows=reopen().advance(approvals={rows[8].approval_token,rows[9].approval_token})
+    assert [r.state for r in rows[8:]]==["submitted","waiting_for_capacity"] and len(jobs)==9
+    finish.update(jobs)
+    restart=reopen()
+    rows=restart.advance(approvals={rows[9].approval_token})
+    assert len(jobs)==10 and rows[-1].state=="submitted"
+    # Once registered, even an updated compiler cannot change the original conditions during GET recovery.
+    monkeypatch.setattr(type(restart._steps["s0"].backend),"compile_request",lambda *_:pytest.fail("recompiled sent job"))
+    finish.update(jobs)
+    assert all(r.state=="completed" for r in restart.advance()) and len(jobs)==10
+
+
+def test_atomic_provider_capacity_counts_reserved_and_unknown_across_connections_and_routes(tmp_path):
+    plan,ledger=plan_and_ledger(tmp_path,spec_for(tmp_path,size=(128,128),frames=8))
+    started,finish=Event(),Event()
+    sends=[]
+    def service(request):
+        sends.append(request.method)
+        started.set()
+        assert finish.wait(5)
+        raise httpx.ReadTimeout("ambiguous",request=request)
+    def adapter(span):
+        return load_backend("pixellab",tmp_path,span=span,api_key="mock",max_in_flight=1,
+                            transport=httpx.MockTransport(service))
+    first,second=adapter((0,4)),adapter((0,8))
+    def request(key,be):
+        return be.compile_request(plan.for_track(request_id=key,arm="isolated",track="actor"))
+    one,two=request("one",first),request("two",second)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending=pool.submit(first.submit,one,ledger,authorized=True)
+        try:
+            assert started.wait(5) and ledger.history("one")[-1].state=="reserved"
+            with pytest.raises(SubmissionDeferred):
+                second.submit(two,ExperimentLedger(ledger.file),authorized=True)
+        finally:
+            finish.set()
+        assert pending.result().state=="unknown"
+    assert first.submit(one,ledger,authorized=True).state=="unknown"
+    with pytest.raises(SubmissionDeferred):
+        second.submit(two,ledger,authorized=True)
+    assert not ledger.history("two") and sends==["POST"]
+    ledger.failed("one","provider_rejected")
+    assert first.submit(one,ledger,authorized=True).state=="failed"
+    with pytest.raises(PermissionError):
+        second.submit(two,ledger)
+    assert second.submit(two,ledger,authorized=True).state=="unknown" and sends==["POST","POST"]
 
 
 @pytest.mark.parametrize("kind, phases", [("release", 3), ("sustain", 2)])

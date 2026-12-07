@@ -1,6 +1,7 @@
 """Measurements on the native stage and a separate, conservative SAM repair copy."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import deque
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -12,6 +13,7 @@ from statistics import median
 from typing import Literal
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+from pydantic import Field, model_serializer
 
 from .contracts import Contract, Count, FileRef, Size
 from .frame_ops import visible_rgba_equal
@@ -110,6 +112,41 @@ def _pair(reference: Image.Image, observed: Image.Image):
     if not a.getbbox():
         raise ValueError("reference witness has no visible pixels")
     return a, b
+
+
+def check_contact(effector: Image.Image | None, target: Image.Image | None, *, max_distance_px: float) -> GateResult:
+    """Minimum Euclidean distance between visible part pixel centres on the same native grid."""
+    _nonnegative(max_distance_px)
+    size = next((m.size for m in (effector, target) if m is not None), None)
+    masks = [_binary(m, size) if m is not None else None for m in (effector, target)]
+    missing = [name for name, m in zip(("effector", "target"), masks) if m is None or not m.getbbox()]
+    data = {"max_distance_px": max_distance_px, "distance_px": None, "closest_pair": None,
+            "unobserved": missing}
+    if missing:
+        return GateResult(("CONTACT_UNOBSERVABLE",), data)
+    a, b = masks
+    overlap = ImageChops.darker(a, b)
+    if overlap.getbbox():
+        xy = next(_points(overlap))
+        pair = (xy, xy)
+    else:
+        # _points yields rows in increasing x order. Only the two neighbours of x
+        # in each target row can minimize the distance; no image-size-squared matrix.
+        rows = [(y, [p[0] for p in points]) for y, points in groupby(_points(b), key=lambda p: p[1])]
+        best_sq = inf
+        for x, y in _points(a):
+            for ty, xs in rows:
+                dy_sq = (ty-y)**2
+                if dy_sq >= best_sq:
+                    continue
+                i = bisect_left(xs, x)
+                for tx in xs[max(0, i-1):i+1]:
+                    sq = dy_sq + (tx-x)**2
+                    if sq < best_sq:
+                        best_sq, pair = sq, ((x, y), (tx, ty))
+    distance = dist(*pair)
+    data.update(distance_px=distance, closest_pair=pair)
+    return GateResult(("CONTACT_TOO_FAR",) if distance > max_distance_px else (), data)
 
 
 def _supports(mask: Image.Image, depth: int) -> list[Point]:
@@ -290,6 +327,13 @@ def check_feature(reference: Image.Image, feature: Image.Image, observed: Image.
     return GateResult(tuple(codes),data)
 
 
+class ContactObservation(Contract):
+    """Actual visible parts of the frame being tested; empty or unavailable parts are unknown."""
+    effector: FileRef | None = None
+    target: FileRef | None = None
+    max_distance_px: float = Field(ge=0)
+
+
 class GateCase(Contract):
     """A replayable frame decision. All masks and reference images are native-stage FileRefs."""
     reference_actor: FileRef
@@ -315,6 +359,14 @@ class GateCase(Contract):
     rgb_tolerance: float
     min_feature_area: Size
     max_feature_gap: Count = 0
+    contact: ContactObservation | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if self.contact is None:
+            data.pop("contact", None)  # preserve archived four-check case fingerprints
+        return data
 
     def evaluate(self, root: Path) -> dict:
         def load(ref):
@@ -338,6 +390,12 @@ class GateCase(Contract):
                                     min_area=self.min_feature_area,max_gap=self.max_feature_gap,
                                     rgb_tolerance=self.rgb_tolerance,other_subject=actor),
         }
+        if self.contact is not None:
+            foreground = visible_mask(frame)
+            def observed(ref):
+                return part_mask(load(ref), foreground) if ref is not None else None
+            checks["contact"] = check_contact(observed(self.contact.effector), observed(self.contact.target),
+                                              max_distance_px=self.contact.max_distance_px)
         return {"accepted":all(c.passed for c in checks.values()),"case_sha256":self.fingerprint(),
                 "checks":{k:{"passed":c.passed,**asdict(c)} for k,c in checks.items()}}
 

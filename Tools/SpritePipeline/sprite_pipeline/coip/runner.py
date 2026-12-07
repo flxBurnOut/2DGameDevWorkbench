@@ -16,7 +16,7 @@ from pydantic import TypeAdapter
 from ..jsonio import inside
 from .backends.base import MotionBackend
 from .contracts import Arm, CompiledRequest, FileRef, Id, InteractionEventPlan, Track
-from .ledger import ExperimentLedger, LedgerConflict, Receipt
+from .ledger import ExperimentLedger, LedgerConflict, Receipt, SubmissionDeferred
 
 
 @dataclass(frozen=True)
@@ -197,7 +197,10 @@ class ExperimentRunner:
             try:
                 plan = self._with_anchors(step)
                 req = plan.for_track(request_id=key, arm=step.arm, track=step.track, seed=self._seed)
-                compiled = CompiledRequest.model_validate(step.backend.compile_request(req))
+                history = self.ledger.history(key)
+                # Only unsubmitted work uses today's compiler. Recovery and polling use the actual wire conditions.
+                compiled = (self.ledger.request(key) if history else
+                            CompiledRequest.model_validate(step.backend.compile_request(req)))
             except LedgerConflict:
                 raise
             except (ValueError, OSError) as exc:
@@ -206,9 +209,6 @@ class ExperimentRunner:
             if (compiled.request != req or (compiled.condition_report.backend_name, compiled.backend_variant)
                     != self._identities[name][:2]):
                 raise LedgerConflict("adapter changed its arm projection or compiled for another backend")
-            history = self.ledger.history(key)
-            if history and self.ledger.request(key) != compiled:
-                raise LedgerConflict("saved request differs from the trial's compiled operation")
             receipt = history[-1] if history else None
             state = receipt.state if receipt else ("authorization_required" if self._identities[name][2] else "ready")
             statuses[name] = StepStatus(name, key, state, compiled, receipt)
@@ -225,7 +225,11 @@ class ExperimentRunner:
             backend = self._steps[row.step_id].backend
             approved = row.approval_token in tokens
             if row.state == "ready" or (row.state == "authorization_required" and approved):
-                receipt = backend.submit(row.compiled, self.ledger, authorized=approved)
+                try:
+                    receipt = backend.submit(row.compiled, self.ledger, authorized=approved)
+                except SubmissionDeferred as exc:
+                    updated.append(replace(row, state="waiting_for_capacity", detail=str(exc)))
+                    continue
                 row = replace(row, state=receipt.state, receipt=receipt)
             if row.state == "submitted":
                 try:

@@ -4,10 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from math import dist, isfinite
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import model_serializer, model_validator
 
+from .contact import DEFAULT_CONTACT_TOLERANCE_PX, ContactAnchor, contact_windows, validate_contact_anchors
 from .contracts import BackendRequest, Contract, Hash, Id, InteractionEventPlan, Point
 
 
@@ -45,7 +47,9 @@ class Primitive(Contract):
         px,py = self.pivot
         return (self.start[0]-px)*(self.end[1]-py) - (self.start[1]-py)*(self.end[0]-px)
 
-    def sentence(self, subject: str) -> str:
+    def sentence(self, subject: str, *, deadzone_px: float = 2.0) -> str:
+        if not isfinite(deadzone_px) or deadzone_px < 0:
+            raise ValueError("expected a finite nonnegative directional dead zone")
         if self.kind == "in_place":
             return f"{subject} holds its pose."
         if self.kind == "rotate_2d":
@@ -53,10 +57,12 @@ class Primitive(Contract):
             return f"{subject} turns {sense} around its fixed pivot."
         if self.kind == "translate":
             dx,dy = self.end[0]-self.start[0], self.end[1]-self.start[1]
+            # Only suppress a minor component: even a one-pixel diagonal or axial move is meaningful.
+            noise = min(deadzone_px, max(abs(dx), abs(dy)) / 4)
             directions = []
-            if dx:
+            if abs(dx) > noise:
                 directions.append("right" if dx > 0 else "left")
-            if dy:
+            if abs(dy) > noise:
                 directions.append("down" if dy > 0 else "up")
             return f"{subject} moves {' and '.join(directions)}."
         if self.axis == "vertical":
@@ -90,11 +96,20 @@ class MotionProgram(Contract):
     version: Literal[1] = 1
     binding: Hash
     phases: tuple[PhaseMotion, ...]
+    contact_anchors: tuple[ContactAnchor, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if not self.contact_anchors:
+            data.pop("contact_anchors", None)  # retain pre-existing program and adapter identities
+        return data
 
     @classmethod
-    def bind(cls, plan: InteractionEventPlan, phases: tuple[PhaseMotion, ...]) -> Self:
+    def bind(cls, plan: InteractionEventPlan, phases: tuple[PhaseMotion, ...], *,
+             contact_anchors: tuple[ContactAnchor, ...] = ()) -> Self:
         req = plan.for_track(request_id="binding",arm="coupled_merged",track="merged")
-        program = cls(binding=_binding(req), phases=phases)
+        program = cls(binding=_binding(req), phases=phases, contact_anchors=contact_anchors)
         program.check(req)
         return program
 
@@ -103,6 +118,46 @@ class MotionProgram(Contract):
             raise ValueError("motion program belongs to different event conditions")
         if [p.phase_id for p in self.phases] != [p.phase_id for p in req.choreography.phases]:
             raise ValueError("motion primitives must cover exactly the v1 phase order")
+        self._check_contact_geometry(req)
+
+    def _check_contact_geometry(self, req: BackendRequest) -> None:
+        c = req.choreography
+        keys = {k.frame: k for k in c.keyframe_specs}
+        anchors = {a.frame: a for a in self.contact_anchors}
+        validate_contact_anchors(self.contact_anchors, frames=req.target_frames, width=c.stage.width, height=c.stage.height)
+        for phase, motion in zip(c.phases, self.phases, strict=True):
+            end = phase.end_frame - 1
+            if (phase.contact_active and motion.actor_part == "effector"
+                    and motion.actor.kind == "translate" and motion.prop.kind == "hinge_swing"
+                    and dist(motion.actor.end, motion.prop.end) <= DEFAULT_CONTACT_TOLERANCE_PX and end not in anchors):
+                raise ValueError("coincident effector and free-edge endpoints need an independent receiving-part witness")
+            for frame in keys.keys() | anchors.keys():
+                if not phase.start_frame <= frame <= end:
+                    continue
+                key, witness = keys.get(frame), anchors.get(frame)
+                target = key.prop_xy if key else None
+                hand = key.actor_xy if key else None
+                tolerance = witness.tolerance_px if witness else DEFAULT_CONTACT_TOLERANCE_PX
+                if witness:
+                    if target is not None and dist(target, witness.target_xy) > tolerance:
+                        raise ValueError("planned contact part differs from its registered position")
+                    if hand is not None and witness.effector_xy is not None and dist(hand, witness.effector_xy) > tolerance:
+                        raise ValueError("planned effector differs from the registered pose")
+                    target = witness.target_xy
+                    hand = witness.effector_xy if witness.effector_xy is not None else hand
+                if frame == end and motion.actor_part == "effector" and motion.actor.kind == "translate":
+                    if hand is not None and dist(motion.actor.end, hand) > tolerance:
+                        raise ValueError("effector primitive ends away from its planned or observed contact point")
+                    if phase.contact_active and target is not None and dist(motion.actor.end, target) > tolerance:
+                        raise ValueError("held effector must end on the receiving part, not the object's free edge")
+                if phase.contact_active and hand is not None and target is not None and dist(hand, target) > tolerance:
+                    raise ValueError("holding requires coincident contact sites; register a release phase for withdrawal")
+                if key and req.track != "prop":
+                    pose = key.merged_image if req.track == "merged" else key.actor_image
+                    sustained_end = phase.contact_active and frame == req.target_frames - 1
+                    if pose and (sustained_end or (witness and witness.pose_hashes)):
+                        if not witness or pose.sha256 not in witness.pose_hashes:
+                            raise ValueError("contact pose image needs observed contact sites bound to that pose")
 
 
 @dataclass(frozen=True)
@@ -136,8 +191,8 @@ def phase_cue(req: BackendRequest, program: MotionProgram, start: int, stop: int
             if req.track != "prop":
                 if phase.contact_active:
                     contact = "Keep the contact points together." if req.track == "merged" else "Maintain contact."
-                elif phase.start_frame == req.choreography.release_frame:
-                    contact = "Release contact."
+                elif any(end == phase.start_frame for _, end in contact_windows(req.choreography)):
+                    contact = "Release contact." if start == phase.start_frame else "Remain out of contact."
             if contact:
                 text.append(contact)
                 expressed["contact_window"] = text[-1]

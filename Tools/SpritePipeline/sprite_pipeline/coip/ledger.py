@@ -16,6 +16,10 @@ class LedgerConflict(ValueError):
     pass
 
 
+class SubmissionDeferred(RuntimeError):
+    """Capacity is occupied. This new operation has neither a reservation nor a provider call."""
+
+
 class OriginalSubmission(Contract):
     """Sanitized evidence reconstructed from the original provider acknowledgement or lookup."""
     request_id: Id
@@ -125,7 +129,8 @@ class ExperimentLedger:
             row = self._latest(db, request_id)
             return BackendResult.model_validate_json(row["result"]) if row and row["state"] == "completed" else None
 
-    def reserve(self, compiled: CompiledRequest, *, allow_new: bool) -> tuple[Receipt, bool]:
+    def reserve(self, compiled: CompiledRequest, *, allow_new: bool,
+                max_in_flight: int | None = None) -> tuple[Receipt, bool]:
         """Only the first caller owns the submission. Even a crashed reservation is never reissued."""
         key, fingerprint = compiled.request.request_id, compiled.fingerprint()
         with self._transaction() as db:
@@ -140,6 +145,18 @@ class ExperimentLedger:
             plan = self._plan(db, req.plan_sha256)
             if plan.for_track(request_id=key, arm=req.arm, track=req.track, seed=req.seed) != req:
                 raise LedgerConflict("request differs from the registered plan's arm projection")
+            if max_in_flight is not None:
+                if type(max_in_flight) is not int or max_in_flight < 1:
+                    raise ValueError("max_in_flight must be a positive integer")
+                name = compiled.condition_report.backend_name
+                # Same BEGIN IMMEDIATE as the reservation, across arms, routes and runner processes.
+                # Unknowns can be live provider jobs; retain their slots until positively reconciled.
+                active = db.execute("""SELECT COUNT(*) FROM requests r JOIN events e ON e.seq=(
+                    SELECT MAX(seq) FROM events WHERE request_id=r.id)
+                    WHERE json_extract(r.snapshot, '$.condition_report.backend_name')=?
+                    AND e.state IN ('reserved','submitted','unknown')""", (name,)).fetchone()[0]
+                if active >= max_in_flight:
+                    raise SubmissionDeferred(f"{name}: {active}/{max_in_flight} in flight in this ledger")
             db.execute("INSERT INTO requests VALUES(?,?,?,?)", (key, req.plan_sha256, fingerprint, compiled.canonical_json()))
             return self._append(db, key, "reserved"), True
 

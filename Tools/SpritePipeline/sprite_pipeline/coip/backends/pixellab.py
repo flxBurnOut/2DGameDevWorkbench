@@ -94,10 +94,13 @@ def _segment(request: BackendRequest, route: str, span: tuple[int, int] | None,
 class PixelLabBackend(_RecordedBackend):
     def __init__(self, root: Path, *, route: str = ANIMATE, span: tuple[int, int] | None = None,
                  api_key: str | None = None, transport: httpx.BaseTransport | None = None,
-                 motion_program: MotionProgram | None = None):
+                 motion_program: MotionProgram | None = None, max_in_flight: int = 8):
         super().__init__(root)
         if route not in (ANIMATE, INTERPOLATE):
             raise ValueError("unsupported PixelLab route")
+        if type(max_in_flight) is not int or max_in_flight < 1:
+            raise ValueError("max_in_flight must be a positive integer")
+        self.max_in_flight = max_in_flight
         self.route, self.span = route, span
         self.motion_program = motion_program
         self._api_key, self.transport = api_key, transport
@@ -215,7 +218,8 @@ class PixelLabBackend(_RecordedBackend):
     def _images(self, job_id: str, compiled: CompiledRequest, values: object, cost: float | None, *,
                 failed: bool, fps: float) -> PollResult:
         req = compiled.request
-        s = _segment(req, self.route, self.span, self.motion_program)
+        action = next(c.applied for c in compiled.condition_report.conditions if c.name == "prompt")
+        s = _segment(req, self.route, self.span, receipt_action=action)
         size = (req.target_width, req.target_height)
         refs, frames, slots = [], [], []
         issues = ["provider_failed"] if failed else []

@@ -14,10 +14,11 @@ import pytest
 from sprite_pipeline.coip.backends import load_backend
 from sprite_pipeline.coip.backends.pixellab import ANIMATE, INTERPOLATE, assemble_interpolation
 from sprite_pipeline.coip.cli import BackendConfig, main
+from sprite_pipeline.coip.contact import ContactAnchor
 from sprite_pipeline.coip.contracts import FileRef, InteractionEventPlan, PartPoint
-from sprite_pipeline.coip.gates import (GateCase, check_feature, check_ground, check_motion, check_subject,
+from sprite_pipeline.coip.gates import (GateCase, check_contact, check_feature, check_ground, check_motion, check_subject,
                                         clean_unresolved, components)
-from sprite_pipeline.coip.ledger import ExperimentLedger
+from sprite_pipeline.coip.ledger import ExperimentLedger, SubmissionDeferred
 from sprite_pipeline.coip.planner import PartGuide, plan_structured_event, snap_part
 from sprite_pipeline.coip.prompt_compiler import MotionProgram, PhaseMotion, Primitive, compile_phase
 from sprite_pipeline.coip.sam_bridge import split_visible
@@ -547,6 +548,18 @@ def test_offline_gate_command_records_a_replayable_decision(tmp_path,capsys,misp
         if misplaced:
             assert "MOTION_OPPOSITE" in record["checks"]["motion"]["codes"]
     assert not (tmp_path/"ledger.db").exists()
+    assert "contact" not in case.model_dump() and set(record["checks"])=={"subject","ground","motion","feature"}
+    expected_sha=sha256(json.dumps(case.model_dump(mode="json"),sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    assert expected_sha==case.fingerprint()
+    for witness,code in (({"max_distance_px":2},"CONTACT_UNOBSERVABLE"),
+                         ({"effector":case.observed_actor,"target":case.observed_motion,"max_distance_px":1},"CONTACT_TOO_FAR")):
+        observed=GateCase.model_validate(case.model_dump()|{"contact":witness})
+        report=observed.evaluate(tmp_path)
+        assert not report["accepted"] and report["checks"]["contact"]["codes"]==(code,)
+        assert observed.fingerprint()!=case.fingerprint()
+    invalid=GateCase.model_validate(case.model_dump()|{"contact":{"effector":case.feature_search,"max_distance_px":1}})
+    with pytest.raises(ValueError,match="visible"):
+        invalid.evaluate(tmp_path)
     (tmp_path/"f.png").write_bytes(encoded(a))
     assert main(args)==1 and "changed" in capsys.readouterr().err
 
@@ -564,3 +577,158 @@ def test_invalid_first_expert_cannot_start_motion(event,tmp_path):
     with pytest.raises(RuntimeError):
         plan_structured_event(tmp_path,plan.spec,client,ExperimentLedger(tmp_path/"test.db"),**kwargs)
     assert len(calls)==1 and client.receipt(tmp_path,"split.motion") is None
+
+
+@pytest.mark.parametrize("offset,limit,code", [
+    ((0,0),0,()), ((-2,0),2,()), ((0,2),1.99,("CONTACT_TOO_FAR",)),
+    ((3,-4),5,()), ((-3,4),4.999,("CONTACT_TOO_FAR",)),
+])
+def test_contact_uses_observed_part_surfaces_on_the_native_grid(offset,limit,code):
+    # The far end stretches the centroid; the closest visible pixels determine contact.
+    a = pixels((32,24), [(12,10),(2,21)])
+    xy = (12+offset[0],10+offset[1])
+    b = pixels(a.size,[xy]).convert("1")
+    result = check_contact(a,b,max_distance_px=limit)
+    assert result.codes==code and result.measurements["closest_pair"]==((12,10),xy)
+    assert result.measurements["distance_px"]==pytest.approx((offset[0]**2+offset[1]**2)**0.5)
+
+
+def test_contact_missing_observations_are_unknown_and_masks_must_be_registered():
+    empty = Image.new("L",(9,7))
+    valid = pixels(empty.size,[(3,5)])
+    for a,b,missing in ((None,None,["effector","target"]),(empty,valid,["effector"]),(valid,None,["target"])):
+        result = check_contact(a,b,max_distance_px=20)
+        assert result.codes==("CONTACT_UNOBSERVABLE",)
+        assert result.measurements["unobserved"]==missing and result.measurements["distance_px"] is None
+    for wrong in (Image.new("L",(3,2)), Image.new("L",empty.size,100), Image.new("RGBA",empty.size)):
+        with pytest.raises(ValueError):
+            check_contact(valid,wrong,max_distance_px=1)
+    for tolerance in (-1, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            check_contact(valid,valid,max_distance_px=tolerance)
+
+
+@pytest.mark.parametrize("start,end,expected", [
+    ((0,3),(40,1),"right"), ((40,1),(0,3),"left"), ((4,33),(2,1),"up"),
+    ((2,1),(4,33),"down"), ((0,0),(4,2),"right and down"), ((0,0),(1,1),"right and down"),
+    ((5,6),(4,6),"left"), ((0,0),(20,6),"right and down"),
+])
+def test_deadzone_only_removes_small_orthogonal_jitter(start,end,expected):
+    cue=Primitive(kind="translate",start=start,end=end)
+    assert cue.sentence("It")==f"It moves {expected}."
+    if start==(0,3):
+        assert cue.sentence("It",deadzone_px=0)=="It moves right and up."
+
+
+def test_snap_keeps_fractional_interior_and_radius_zero_on_a_non_square_grid():
+    im=Image.new("RGBA",(17,9))
+    im.paste("orange",(3,2,11,8))
+    mask=im.getchannel("A")
+    p=PartPoint(name="driver",xy=(9.25,4.875),source="visible")
+    assert snap_part(p,im,mask,offset=(4,1),max_distance_px=0,swatch=mask)==p
+    assert snap_part(p.model_copy(update={"xy":(17.5,4)}),im,mask,offset=(4,1),max_distance_px=4).xy==(14,4)
+
+
+def test_interior_of_multicolour_part_and_separate_unsampled_component():
+    im=Image.new("RGBA",(22,12))
+    im.paste("blue",(2,2,9,9));im.paste("orange",(2,2,9,3));im.paste("blue",(15,3,20,8))
+    swatch=pixels(im.size,[(4,2)]);region=im.getchannel("A")
+    point=PartPoint(name="axis",xy=(6.25,6.75),source="visible")
+    assert snap_part(point,im,region,offset=(0,0),swatch=swatch,max_distance_px=0)==point
+    with pytest.raises(ValueError,match="radius"):
+        snap_part(point.model_copy(update={"xy":(16,4)}),im,region,offset=(0,0),swatch=swatch,max_distance_px=1)
+
+
+def test_concurrency_setting_is_shared_by_pixellab_routes_but_not_other_backends(event,tmp_path):
+    _,p,g=event
+    ledger=ExperimentLedger(tmp_path/"routes.db")
+    ledger.record_plan(p,tmp_path)
+    animation=load_backend("pixellab",tmp_path,span=(4,8),motion_program=g)
+    compiled=animation.compile_request(request(p,"actor","drawing"))
+    ledger.reserve(compiled,allow_new=True)
+    def no_submission(r):
+        pytest.fail("full queue should never dispatch")
+    interpolator=load_backend("pixellab",tmp_path,span=(4,8),route=INTERPOLATE,motion_program=g,
+                              api_key="mock",transport=httpx.MockTransport(no_submission),max_in_flight=1)
+    second=interpolator.compile_request(request(p,"prop","pending"))
+    with pytest.raises(SubmissionDeferred):
+        interpolator.submit(second,ledger,authorized=True)
+    assert not ledger.history("pending")
+    other=load_backend("tokenhub_image",tmp_path,frame_index=4,motion_program=g)
+    independent=other.compile_request(request(p,"merged","other"))
+    assert ledger.reserve(independent,allow_new=True,max_in_flight=1)[1]
+    assert BackendConfig(name="pixellab",max_in_flight=3).load(tmp_path,()).max_in_flight==3
+    with pytest.raises(ValueError):
+        BackendConfig(name="pixellab",max_in_flight=0)
+
+
+@pytest.mark.parametrize("mode",["single","appearance_motion"])
+def test_structured_planner_checks_registered_attachment_before_rendering(event,tmp_path,mode):
+    plan,_,legacy=event
+    reply=planning_reply(plan,legacy)
+    motion=reply["motion"];step=motion["primitives"][1]
+    target=(81,49);witness=ContactAnchor(frame=7,target_xy=target,tolerance_px=0)
+    motion["keyframe_specs"].append({"frame":7,"prop_xy":target,"actor_xy":target})
+    step["actor"]["end"]=step["prop"]["end"]  # the model substituted the free edge
+    sent=[]
+    def chat(r):
+        payload=json.loads(r.content);text=json.loads(payload["messages"][1]["content"][0]["text"])
+        assert text["registered_contact_anchors"][0]["target_xy"]==list(target)
+        sent.append(r.method)
+        key="appearance" if payload["messages"][0]["content"].startswith("Identify stage") else "motion"
+        body=reply if mode=="single" else reply[key]
+        return httpx.Response(200,json={"choices":[{"finish_reason":"stop","message":{"content":json.dumps(body)}}]})
+    client=TokenHubVLM(transport=httpx.MockTransport(chat))
+    ledger=ExperimentLedger(tmp_path/"motion.db")
+    def run(name):
+        ids=(name,) if mode=="single" else (name+".appearance",name+".motion")
+        return plan_structured_event(tmp_path,plan.spec,client,ledger,request_id=name,mode=mode,
+                                     contact_anchors=(witness,),authorized_ids=ids)
+    with pytest.raises(RuntimeError):
+        run("edge")
+    billed=len(sent)
+    with pytest.raises(RuntimeError):
+        run("edge")
+    assert len(sent)==billed==(1 if mode=="single" else 2)
+    step["actor"]["end"]=target
+    planned,program=run("attachment")
+    assert program.contact_anchors==(witness,) and planned.choreography.keyframe_specs[-1].prop_xy==target
+
+
+def test_end_pose_free_edge_and_receiving_attachment_have_distinct_roles(event):
+    base,_,legacy=event
+    data=base.model_dump(mode="json")
+    c=data["choreography"];c["release_frame"]=None;c["phases"][-1]["contact_active"]=True
+    end=base.spec.total_frames-1
+    target=(83,50)
+    c["keyframe_specs"].append({"frame":end,"prop_xy":target,"actor_xy":target,"merged_image":base.spec.actor_image})
+    held=InteractionEventPlan.model_validate(data)
+    last=PhaseMotion(phase_id="p2",actor_part="effector",actor=Primitive(kind="translate",start=(63,50),end=target),
+                     prop=Primitive(kind="hinge_swing",axis="vertical",pivot=(70,51),end=(100,50)))
+    phases=(*legacy.phases[:-1],last)
+    witness=ContactAnchor(frame=end,target_xy=target,effector_xy=target,tolerance_px=1,
+                          pose_hashes=(base.spec.actor_image.sha256,))
+    bind=lambda pose,primitives=phases:MotionProgram.bind(held,primitives,contact_anchors=(pose,))
+    good=bind(witness)
+    assert "Keep the contact points together." in compile_phase(request(held,"merged"),good,8,12)
+    assert MotionProgram.model_validate_json(good.model_dump_json())==good
+    assert "contact_anchors" not in legacy.model_dump(mode="json")
+    with pytest.raises(ValueError,match="pose image"):
+        MotionProgram.bind(held,phases)
+    with pytest.raises(ValueError,match="pose image"):
+        bind(witness.model_copy(update={"pose_hashes":(base.spec.prop_image.sha256,)}))
+    with pytest.raises(ValueError,match="registered pose"):
+        bind(witness.model_copy(update={"effector_xy":(40,70)}))
+    with pytest.raises(ValueError,match="registered position"):
+        bind(witness.model_copy(update={"target_xy":last.prop.end}))
+    alias=last.model_copy(update={"actor":Primitive(kind="translate",start=(63,50),end=last.prop.end)})
+    with pytest.raises(ValueError,match="effector"):
+        bind(witness,(*legacy.phases[:-1],alias))
+    # An attachment actually registered on the free edge is a legitimate case.
+    on_edge=last.model_copy(update={"prop":last.prop.model_copy(update={"end":target})})
+    assert bind(witness,(*legacy.phases[:-1],on_edge)).phases[-1].prop.end==target
+    assert "Release contact." in compile_phase(request(base,"actor"),legacy,8,10)
+    assert "Remain out of contact." in compile_phase(request(base,"actor"),legacy,10,12)
+    assert "contact" not in compile_phase(request(base,"prop"),legacy,8,12).lower()
+    with pytest.raises(ValueError,match="boundary"):
+        compile_phase(request(base,"merged"),legacy,6,10)

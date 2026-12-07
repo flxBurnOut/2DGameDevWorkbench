@@ -32,6 +32,8 @@ class SubmissionRejected(Exception):
 
 
 class MotionBackend(ABC):
+    max_in_flight: int | None = None
+
     def __init__(self, root: Path):
         self.root = root.resolve()
 
@@ -61,7 +63,8 @@ class MotionBackend(ABC):
 
     def submit(self, compiled: CompiledRequest, ledger: ExperimentLedger, *, authorized: bool = False) -> Receipt:
         self._check_backend(compiled)
-        receipt, owner = ledger.reserve(compiled, allow_new=not self.capabilities().billable or authorized is True)
+        receipt, owner = ledger.reserve(compiled, allow_new=not self.capabilities().billable or authorized is True,
+                                        max_in_flight=self.max_in_flight)
         if not owner:
             return receipt
         key = compiled.request.request_id

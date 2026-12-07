@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -15,13 +15,16 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+from statistics import median
 import subprocess
 import tempfile
 from typing import Literal
 from uuid import uuid4
 
 import httpx
-from PIL import Image, ImageChops, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
+from pydantic import Field, StrictBool, model_serializer
 from pixel_prop.quantize import oklab, palette_search
 from pixel_prop.recipe import color
 
@@ -128,6 +131,15 @@ class SpriteMatte:
     tolerance: int
 
 
+def _visible_colors(image: Image.Image) -> set[RGB]:
+    return {rgba[:3] for _, rgba in image.convert("RGBA").getcolors(image.width * image.height) if rgba[3]}
+
+
+def _palette_gap(rgb: RGB, palette: Collection[RGB]) -> int:
+    # Same L-infinity RGB metric as the inclusive per-channel flood tolerance.
+    return min(max(abs(x - y) for x, y in zip(rgb, swatch)) for swatch in palette)
+
+
 def sprite_matte(images: Sequence[Image.Image], *, min_short_side: int = 512, key_tolerance: int = 40) -> SpriteMatte:
     """One palette, integer scale and compression tolerance shared by all supplied anchors."""
     if type(min_short_side) is not int or min_short_side < 1 or type(key_tolerance) is not int or not 0 <= key_tolerance <= 255:
@@ -140,9 +152,9 @@ def sprite_matte(images: Sequence[Image.Image], *, min_short_side: int = 512, ke
     scale = max(1, (min_short_side + min(w,h)-1)//min(w,h))
     if w*h*scale**2 > _MAX_PIXELS:
         raise ValueError("video anchor exceeds the upload pixel budget")
-    colours = tuple(sorted({rgba[:3] for im in images for _,rgba in im.convert("RGBA").getcolors(w*h) if rgba[3]}))
+    colours = tuple(sorted(set().union(*(_visible_colors(im) for im in images))))
     background = _contrast_key(colours)
-    separation = min(max(abs(a-b) for a,b in zip(background,swatch)) for swatch in colours)
+    separation = _palette_gap(background, colours)
     if not separation:
         raise ValueError("no distinct background colour exists in the input gamut")
     return SpriteMatte(background, scale, (w,h), colours, min(key_tolerance, separation//2))
@@ -157,6 +169,29 @@ def opaque_anchor(image: Image.Image, matte: SpriteMatte) -> Image.Image:
     return out.resize(tuple(v*matte.scale for v in out.size), Image.Resampling.NEAREST)
 
 
+def _exterior(candidate: Image.Image) -> Image.Image:
+    """Only the four-connected component reachable from outside a binary image."""
+    # The white ring joins every border seed; a black sentinel on either side bounds
+    # each scanline. Visit whole spans rather than enqueueing every HD background pixel.
+    padded = ImageOps.expand(ImageOps.expand(candidate, 1, 255), 1, 0)
+    stride = padded.width
+    data = bytearray(padded.tobytes())
+    runs = re.compile(b"\xff+")
+    stack = [stride + 1]
+    while stack:
+        p = stack.pop()
+        if data[p] != 255:
+            continue
+        row = p // stride * stride
+        left = data.rfind(b"\x00", row, p) + 1
+        right = data.find(b"\x00", p, row + stride)
+        data[left:right] = b"\x80" * (right-left)
+        for offset in (-stride, stride):
+            stack.extend(m.start() for m in runs.finditer(data, left+offset, right+offset))
+    filled = Image.frombytes("L", padded.size, bytes(data)).crop((2, 2, candidate.width+2, candidate.height+2))
+    return filled.point([0]*128 + [255] + [0]*127)
+
+
 def boundary_foreground(frame: Image.Image, background: RGB, tolerance: int) -> Image.Image:
     """4-connected exterior key, using inclusive maximum per-channel sRGB error on decoded pixels."""
     if type(tolerance) is not int or not 0 <= tolerance <= 255:
@@ -166,10 +201,8 @@ def boundary_foreground(frame: Image.Image, background: RGB, tolerance: int) -> 
     r,g,b = delta.split()
     close = ImageChops.lighter(r, ImageChops.lighter(g,b)).point([255]*(tolerance+1) + [0]*(255-tolerance))
     close = ImageChops.lighter(close, rgba.getchannel("A").point([255]+[0]*255))
-    padded = ImageOps.expand(close, border=1, fill=255)
-    ImageDraw.floodfill(padded, (0,0), 128)
     # Unreached key-colour islands enclosed by the sprite retain foreground ownership.
-    return padded.crop((1,1,frame.width+1,frame.height+1)).point([255]*128+[0]+[255]*127)
+    return ImageOps.invert(_exterior(close))
 
 
 def resample_indices(pts_seconds: Sequence[float], count: int) -> tuple[int, ...]:
@@ -188,6 +221,175 @@ def resample_indices(pts_seconds: Sequence[float], count: int) -> tuple[int, ...
     return tuple(indices)
 
 
+class SpritePostprocess(Contract):
+    """Local derivation settings. Sensitivities are fractions of visible sprite area and byte RGB units."""
+    adaptive_key: StrictBool = False
+    despill: float = Field(default=0, ge=0, le=1, strict=True)
+    sampling: Literal["uniform", "active"] = "uniform"
+    motion_fraction: float = Field(default=.015, gt=0, le=1, strict=True)
+    motion_color_delta: int = Field(default=20, ge=0, le=255, strict=True)
+    minimum_hold_steps: int = Field(default=3, ge=1, strict=True)
+
+
+class FrameKey(Contract):
+    border_rgb: RGB | None
+    palette_gap: int | None
+    safe_tolerance: int
+    border_support: float
+    status: Literal["separated", "low_separation", "border_disagreement", "transparent_border"]
+    mask_source: Literal["fixed", "border", "original_alpha", "sam"]
+
+
+class SpriteDerivation(Contract):
+    version: Literal[1] = 1
+    options: SpritePostprocess
+    reference_images: tuple[FileRef, ...]
+    frame_keys: tuple[FrameKey, ...]  # Always indexed by the untrimmed native timeline.
+    sam_recommended_indices: tuple[int, ...]
+    native_span: tuple[int, int]  # Half-open. Slot zero still uses original native frame zero.
+    selection: Literal["uniform", "trimmed", "static", "gradual_motion", "no_stable_ends", "foreground_unobservable"]
+    motion_from_previous: tuple[float | None, ...]  # First or unobservable transitions have no score.
+
+
+def _observe_key(frame: Image.Image, palette: set[RGB], tolerance: int, *, masked: bool,
+                 adaptive: bool) -> FrameKey:
+    # Equal weight to all four sides, even on a panorama. Sample actual visible colours;
+    # if the coordinate-wise median falls between clusters, the support test catches it.
+    w, h = frame.size
+    count = min(96, max(w, h))
+    pixels = frame.load()
+    samples = []
+    for i in range(count):
+        x = (2*i + 1)*w // (2*count)
+        y = (2*i + 1)*h // (2*count)
+        samples.extend((pixels[x, 0], pixels[x, h-1], pixels[0, y], pixels[w-1, y]))
+    visible = [p[:3] for p in samples if p[3] >= 128]
+    rgb, gap, safe, support = None, None, 0, 0.
+    if len(visible) * 2 <= len(samples):
+        status = "transparent_border"
+    else:
+        center = tuple(median(channel) for channel in zip(*visible))
+        rgb = min(visible, key=lambda p: sum((v-c)**2 for v,c in zip(p,center)))
+        gap = _palette_gap(rgb, palette)
+        safe = min(tolerance, gap // 2)
+        support = sum(max(abs(x-y) for x,y in zip(p,rgb)) <= safe for p in visible) / len(visible)
+        # A codec-sized colour error could erase real material connected to the exterior.
+        # With insufficient separation even an exact flood is unsafe. Keep native ownership.
+        if gap <= max(8, tolerance):
+            status = "low_separation"
+        elif support <= .5:
+            status = "border_disagreement"
+        else:
+            status = "separated"
+    source = "sam" if masked else "fixed"
+    if adaptive and not masked:
+        source = "border" if status == "separated" else "original_alpha"
+    return FrameKey(border_rgb=rgb, palette_gap=gap, safe_tolerance=safe, border_support=support,
+                    status=status, mask_source=source)
+
+
+def _despill_edge(frame: Image.Image, mask: Image.Image, background: RGB, palette: set[RGB],
+                  strength: float) -> Image.Image:
+    """Undo only a witnessed mixture toward the backdrop, on the exterior-facing native rim."""
+    owned = ImageChops.multiply(frame.getchannel("A"), mask).point([0]*128 + [255]*128)
+    outside = _exterior(ImageOps.invert(owned))
+    rim = ImageChops.darker(owned, outside.filter(ImageFilter.MaxFilter(3)))
+    inside = ImageChops.subtract(owned, rim).load()
+    source = frame.load()
+    corrected = frame.copy()
+    dest = corrected.load()
+    w, h = frame.size
+    edge = rim.tobytes()
+    at = edge.find(b"\xff")
+    while at >= 0:
+        x, y = at % w, at // w
+        at = edge.find(b"\xff", at + 1)
+        rgb = source[x, y][:3]
+        if rgb in palette:
+            continue
+        # Select an *observed* inward colour, never one propagated from a corrected rim
+        # pixel. Thin features with no inward witness, and unrelated edge hues, stay intact.
+        best = None
+        for yy in range(max(0, y-1), min(h, y+2)):
+            for xx in range(max(0, x-1), min(w, x+2)):
+                if not inside[xx, yy]:
+                    continue
+                witness = source[xx, yy][:3]
+                line = tuple(b-f for b,f in zip(background,witness))
+                shift = tuple(c-f for c,f in zip(rgb,witness))
+                length = sum(v*v for v in line)
+                dot = sum(v*d for v,d in zip(line,shift))
+                if not 0 < dot < length:
+                    continue
+                fraction = dot / length
+                error = sum((d-fraction*v)**2 for d,v in zip(shift,line))
+                if error > .0625 * sum(d*d for d in shift):
+                    continue
+                candidate = (error, fraction, line)
+                if best is None or candidate < best:
+                    best = candidate
+        if best is not None:
+            _, fraction, line = best
+            value = tuple(max(0, min(255, round(c-strength*fraction*v))) for c,v in zip(rgb,line))
+            dest[x, y] = (*value, source[x, y][3])
+    return corrected
+
+
+def _motion_view(frame: Image.Image, mask: Image.Image, size: tuple[int,int], key: FrameKey, colors: set[RGB]):
+    # Premultiplied area resampling prevents hidden/background RGB from entering the signature.
+    rgba = frame.copy()
+    rgba.putalpha(ImageChops.multiply(frame.getchannel("A"), mask))
+    small = rgba.resize(size, Image.Resampling.BOX)
+    visible = small.getchannel("A").point([0]*128 + [255]*128)
+    if key.status == "separated":
+        # A static silhouette can still contain antialiased mixtures of a flashing
+        # background. Remove witnessed rim spill in the analysis copy independently
+        # of whether the caller wants colour correction in the delivered sprite.
+        small = _despill_edge(small, visible, key.border_rgb, colors, 1.)
+    return small.convert("RGB"), visible
+
+
+def _motion_difference(a, b, delta: int) -> float:
+    rgb_a, mask_a = a
+    rgb_b, mask_b = b
+    union_area = ImageChops.lighter(mask_a, mask_b).histogram()[255]
+    if not union_area:
+        return 0.
+    xor = ImageChops.difference(mask_a, mask_b)
+    common = ImageChops.darker(mask_a, mask_b)
+    r, g, blue = ImageChops.difference(rgb_a, rgb_b).split()
+    # Count silhouette changes once. Within common material, a small residual above
+    # codec noise contributes proportionally, not as much as a completely different pixel.
+    contrast = ImageChops.lighter(r, ImageChops.lighter(g, blue))
+    weights = contrast.point([0 if d <= delta else round(255*(d-delta)/(255-delta)) for d in range(256)])
+    histogram = ImageChops.darker(common, weights).histogram()
+    changed_area = xor.histogram()[255] + sum(level*n for level, n in enumerate(histogram)) / 255
+    return changed_area / union_area
+
+
+def _active_span(previous, from_first, from_last, options: SpritePostprocess):
+    """Trim only supported boundary plateaus; keep all interior holds and separate motion bursts."""
+    n = len(previous)
+    full = (0, n)
+    if any(v is None for v in from_first) or any(v is None for v in from_last):
+        return full, "foreground_unobservable"
+    quiet = options.motion_fraction
+    if not any(v > quiet for v in previous[1:]):
+        return full, "static" if max(from_first) <= quiet else "gradual_motion"
+    start, end = 0, n-1
+    while start < n-1 and max(previous[start+1], from_first[start+1]) <= quiet:
+        start += 1
+    while end > 0 and max(previous[end], from_last[end-1]) <= quiet:
+        end -= 1
+    if start < options.minimum_hold_steps:
+        start = 0
+    if n-1-end < options.minimum_hold_steps:
+        end = n-1
+    if start >= end or (start, end+1) == full:
+        return full, "no_stable_ends"
+    return (start, end+1), "trimmed"
+
+
 class SpriteVideo(Contract):
     """Delivery copy on the event clock; all frames trace back to an unchanged native decode."""
     native_manifest: FileRef
@@ -201,6 +403,14 @@ class SpriteVideo(Contract):
     key_tolerance: int
     palette: tuple[str, ...] | None
     foreground_masks: tuple[FileRef | None, ...] | None
+    processing: SpriteDerivation | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if self.processing is None:
+            data.pop("processing", None)  # Preserve the original manifest bytes and fingerprints.
+        return data
 
 
 def _png(image: Image.Image) -> bytes:
@@ -211,8 +421,14 @@ def _png(image: Image.Image) -> bytes:
 
 def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int], span: tuple[int,int],
                    fps: float, background: RGB, key_tolerance: int, palette: Sequence[str] | None = None,
-                   foreground_masks: Sequence[FileRef | None] | None = None) -> SpriteVideo:
-    """Offline derivation. Optional binary SAM masks index the native PTS slots, including repeated images."""
+                   foreground_masks: Sequence[FileRef | None] | None = None,
+                   postprocess: SpritePostprocess | None = None,
+                   reference_images: Sequence[FileRef] = ()) -> SpriteVideo:
+    """Derive a local copy. Masks index native PTS slots; references are the original upload anchors.
+
+    Adaptive separation uses visible anchor colours independently of the output palette. Request
+    palette="source" to also lock delivery colours. Without new options the v1 result is byte-identical.
+    """
     native = VideoFrames.model_validate_json(native_manifest.read_bytes(root))
     native.source.verify(root)
     start,stop = span
@@ -231,31 +447,107 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
             or math.prod(grid) > _MAX_PIXELS):
         raise ValueError("invalid sprite delivery grid")
     indices = resample_indices(native.pts_seconds, stop-start)
+    options = SpritePostprocess.model_validate(postprocess) if postprocess is not None else SpritePostprocess()
+    enhanced = options.adaptive_key or options.despill > 0 or options.sampling == "active"
+    colors = set()
+    refs = tuple(dict.fromkeys(reference_images))
+    if enhanced or palette == "source":
+        for ref in refs:
+            with Image.open(BytesIO(ref.read_bytes(root))) as anchor:
+                if anchor.width * anchor.height > _MAX_PIXELS or getattr(anchor, "n_frames", 1) != 1:
+                    raise ValueError("expected a bounded single reference image")
+                colors.update(_visible_colors(anchor))
+        if not colors:
+            raise ValueError("visible source reference colours are required for sprite postprocessing")
+    if palette == "source":
+        palette = tuple("#%02x%02x%02x" % c for c in sorted(colors))
+
     def read_mask(ref: FileRef) -> Image.Image:
         with Image.open(BytesIO(ref.read_bytes(root))) as source:
             return _binary(source, native_size)
-    if foreground_masks is not None:
+
+    def read_frame(i: int) -> Image.Image:
+        with Image.open(BytesIO(native.frames[i].read_bytes(root))) as decoded:
+            if decoded.size != native_size:
+                raise ValueError("decoded frame differs from the registered native grid")
+            return decoded.convert("RGBA")
+
+    def ownership(i, frame, method, key):
+        if method == "sam":
+            return read_mask(foreground_masks[i])
+        if method == "border":
+            return boundary_foreground(frame, key.border_rgb, key.safe_tolerance)
+        if method == "original_alpha":
+            # Leave existing alpha intact when pixelize_frames multiplies it by this mask.
+            return frame.getchannel("A").point([0] + [255]*255)
+        return boundary_foreground(frame, background, key_tolerance)
+
+    processing = None
+    if enhanced:
+        active = options.sampling == "active"
+        scale = min(1., 128 / max(grid))
+        view_size = tuple(min(limit, max(1, round(v*scale))) for v, limit in zip(grid, native_size))
+
+        def observe(i):
+            frame = read_frame(i)
+            masked = foreground_masks is not None and foreground_masks[i] is not None
+            key = _observe_key(frame, colors, key_tolerance, masked=masked, adaptive=options.adaptive_key)
+            view = None
+            if active and (masked or key.status in ("separated", "transparent_border")):
+                method = "sam" if masked else ("border" if key.status == "separated" else "original_alpha")
+                view = _motion_view(frame, ownership(i, frame, method, key), view_size, key, colors)
+            return key, view
+
+        def difference(a, b):
+            return None if a is None or b is None else _motion_difference(a, b, options.motion_color_delta)
+
+        end_index = len(native.frames) - 1
+        final = observe(end_index) if active else None
+        first_view = previous_view = None
+        keys, movement, from_first, from_last = [], [], [], []
+        for i in range(len(native.frames)):
+            key, view = final if active and i == end_index else observe(i)
+            keys.append(key)
+            if active:
+                if i == 0:
+                    first_view = view
+                movement.append(difference(previous_view, view))
+                from_first.append(difference(first_view, view))
+                from_last.append(difference(view, final[1]))
+                previous_view = view
+        bounds, selection = (0, len(native.frames)), "uniform"
+        if active:
+            bounds, selection = _active_span(movement, from_first, from_last, options)
+            lo, hi = bounds
+            offsets = resample_indices(native.pts_seconds[lo:hi], stop-start)
+            # Keep the actual first PNG even when its long leading hold is skipped.
+            indices = (0, *(lo + j for j in offsets[1:]))
+        needs_mask = tuple(i for i, key in enumerate(keys) if key.mask_source != "sam"
+                           and key.status in ("low_separation", "border_disagreement"))
+        processing = SpriteDerivation(options=options, reference_images=refs, frame_keys=keys,
+                                      sam_recommended_indices=needs_mask, native_span=bounds,
+                                      selection=selection, motion_from_previous=movement)
+
+    if foreground_masks is not None and options.sampling != "active":
         # The manifest records every supplied mask, including timestamps skipped in delivery.
         for i in set(range(len(native.frames))).difference(indices):
             if foreground_masks[i] is not None:
                 read_mask(foreground_masks[i])
     rendered = {}
     for i in dict.fromkeys(indices):
-        with Image.open(BytesIO(native.frames[i].read_bytes(root))) as decoded:
-            if decoded.size != (native.width,native.height):
-                raise ValueError("decoded frame differs from the registered native grid")
-            frame = decoded.convert("RGBA")
-        mask_ref = foreground_masks[i] if foreground_masks is not None else None
-        if mask_ref is None:
-            mask = boundary_foreground(frame, background, key_tolerance)
-        else:
-            mask = read_mask(mask_ref)
+        frame = read_frame(i)
+        key = processing.frame_keys[i] if processing else None
+        method = key.mask_source if key else ("sam" if foreground_masks is not None and foreground_masks[i] else "fixed")
+        mask = ownership(i, frame, method, key)
+        if key is not None and options.despill and key.status == "separated":
+            frame = _despill_edge(frame, mask, key.border_rgb, colors, options.despill)
         sprite, = pixelize_frames((frame,), grid, foreground_masks=(mask,), palette=palette)
         rendered[i] = _blob(root, _png(sprite), "png")
     return SpriteVideo(native_manifest=native_manifest, width=grid[0], height=grid[1], fps=fps, span=span,
                        frames=tuple(rendered[i] for i in indices), source_indices=indices, background=background,
                        key_tolerance=key_tolerance, palette=tuple(palette) if palette is not None else None,
-                       foreground_masks=tuple(foreground_masks) if foreground_masks is not None else None)
+                       foreground_masks=tuple(foreground_masks) if foreground_masks is not None else None,
+                       processing=processing)
 
 
 def _run(args: list[str], folder: Path) -> bytes:
@@ -764,12 +1056,17 @@ class TokenHubVideoBackend(_RecordedBackend):
         """Fixed-grid delivery frames. Native BackendResult, VideoFrames and timestamps remain original."""
         return FileRef.capture(self.root, Path("coip-vidu") / compiled.fingerprint() / "sprites.json")
 
-    def sprite_copy(self, compiled: CompiledRequest, *, foreground_masks: Sequence[FileRef | None],
-                    palette: Sequence[str] | None = None) -> FileRef:
-        """Apply native SAM ownership locally on an independent copy. Keep the original delivery palette by default."""
+    def sprite_copy(self, compiled: CompiledRequest, *, foreground_masks: Sequence[FileRef | None] | None = None,
+                    palette: Sequence[str] | None = None, postprocess: SpritePostprocess | None = None) -> FileRef:
+        """Reprocess the saved clip locally. Preserve the original output and its palette by default."""
         saved = SpriteVideo.model_validate_json(self.sprite_manifest(compiled).read_bytes(self.root))
+        refs = ()
+        if postprocess is not None or palette == "source":
+            self._check_backend(compiled)
+            refs, _ = self._inputs(compiled.request)
         copy = pixelize_video(self.root,saved.native_manifest,grid=(saved.width,saved.height),
                               span=saved.span,fps=saved.fps,background=saved.background,key_tolerance=saved.key_tolerance,
-                              palette=saved.palette if palette is None else palette,foreground_masks=foreground_masks)
+                              palette=saved.palette if palette is None else palette,foreground_masks=foreground_masks,
+                              postprocess=postprocess,reference_images=refs)
         return _publish(self.root, f"coip-vidu/{compiled.fingerprint()}/copies/{copy.fingerprint()}.json",
                         copy.canonical_json().encode())

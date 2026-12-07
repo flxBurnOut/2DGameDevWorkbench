@@ -1425,3 +1425,270 @@ def test_vidu_palette_lock_is_optional_for_local_copies(tmp_path, compressed_spr
         assert {c[:3] for _,c in one.getcolors() if c[3]} == {(16, 76, 135)}
         assert len({c[:3] for _,c in raw.getcolors(1024) if c[3]}) > 1
     assert unlocked.native_manifest == locked.native_manifest == manifest
+
+
+# These fixtures start at the losslessly decoded PNG/PTS boundary. The H.264 test below
+# also exercises that boundary through a real local encoder/decoder and a saved backend job.
+def postprocess_clip(root, frames, references, pts=None):
+    pts = tuple(float(i) for i in range(len(frames))) if pts is None else pts
+    source = file_ref(root, "unit-native-source", b"unit fixture for presented PNGs")
+    refs = [file_ref(root, f"native-{i}.png", png_bytes(im)) for i, im in enumerate(frames)]
+    native = VideoFrames(source=source, width=frames[0].width, height=frames[0].height, fps=10.,
+                         frames=refs, pts_seconds=pts)
+    manifest = file_ref(root, "native.json", native.canonical_json().encode())
+    anchors = tuple(file_ref(root, f"anchor-{i}.png", png_bytes(im)) for i, im in enumerate(references))
+    return manifest, anchors
+
+
+def sprite_shape(size=(24, 16), xy=(2, 5), color=(224, 114, 35)):
+    from PIL import ImageDraw
+    im = Image.new("RGBA", size)
+    x, y = xy
+    ImageDraw.Draw(im).rectangle((x, y, x+4, y+4), fill=(*color, 255))
+    return im
+
+
+def on_backdrop(sprite, rgb):
+    base = Image.new("RGBA", sprite.size, (*rgb, 255))
+    return Image.alpha_composite(base, sprite)
+
+
+def test_vidu_adaptive_perimeter_uses_both_visible_palettes_and_four_connectivity(tmp_path):
+    original, shifted = (10, 88, 224), (62, 104, 217)
+    a = sprite_shape((24, 16), (8, 4))
+    # Touch one side. The remaining perimeter, including the other three sides, still owns the key.
+    a.paste((226, 80, 30, 255), (0, 0, 17, 1))
+    b = a.copy()
+    b.putpixel((12, 6), (122, 104, 217, 255))  # visible only in the second reference, gap = 60
+    b.putpixel((20, 3), (*shifted, 0))
+    frame = on_backdrop(a, shifted)
+    frame.putpixel((10, 6), (*shifted, 255))  # an enclosed same-colour island
+    native, anchors = postprocess_clip(tmp_path, [on_backdrop(a, original), frame], [a, b])
+    args = dict(grid=a.size, span=(2, 4), fps=10., background=original, key_tolerance=40)
+    old = video.pixelize_video(tmp_path, native, **args)
+    new = video.pixelize_video(tmp_path, native, **args, reference_images=anchors,
+                               postprocess=video.SpritePostprocess(adaptive_key=True))
+    assert new.processing.reference_images == anchors
+    obs = new.processing.frame_keys[1]
+    assert (obs.status, obs.mask_source, obs.border_rgb, obs.palette_gap, obs.safe_tolerance) == (
+        "separated", "border", shifted, 60, 30)
+    assert .5 < obs.border_support < 1
+    with Image.open(BytesIO(new.frames[1].read_bytes(tmp_path))) as im:
+        assert im.getpixel((23,15))[3] == 0
+        assert im.getpixel((10,6)) == (*shifted, 255)
+        assert im.getpixel((3,0))[3] == 255
+    with Image.open(BytesIO(old.frames[1].read_bytes(tmp_path))) as im:
+        assert im.getpixel((23,15))[3] == 255
+    assert old.processing is None and b'"processing"' not in old.canonical_json().encode()
+    assert video.SpriteVideo.model_validate_json(new.canonical_json()) == new
+
+
+@pytest.mark.parametrize("collision", [(0, 0, 0), (34, 182, 126)])
+def test_vidu_low_separation_keeps_every_outline_pixel_and_recommends_a_mask(tmp_path, collision):
+    from PIL import ImageDraw
+    uploaded = (250, 32, 210)
+    a = sprite_shape(color=(141, 88, 35))
+    stroke = tuple(c+3 for c in collision)
+    ImageDraw.Draw(a).rectangle((2,5,6,9), outline=(*stroke,255))
+    frame = on_backdrop(a, collision)
+    frame.putpixel((2,7), (*collision, 255))  # compressed outline indistinguishable from the exterior
+    manifest, anchors = postprocess_clip(tmp_path, [on_backdrop(a,uploaded), frame], [a])
+    args = dict(grid=a.size, span=(0,2), fps=4., background=uploaded, key_tolerance=32,
+                reference_images=anchors, postprocess=video.SpritePostprocess(adaptive_key=True, despill=1, sampling="active"))
+    saved = video.pixelize_video(tmp_path, manifest, **args)
+    key = saved.processing.frame_keys[1]
+    assert (key.status, key.mask_source, key.palette_gap, key.safe_tolerance) == ("low_separation", "original_alpha", 3, 1)
+    assert saved.processing.selection == "foreground_unobservable" and saved.processing.native_span == (0,2)
+    assert saved.processing.sam_recommended_indices == (1,)
+    with Image.open(BytesIO(saved.frames[1].read_bytes(tmp_path))) as im:
+        assert im.tobytes() == frame.tobytes()
+    mask = file_ref(tmp_path, "ownership.png", png_bytes(a.getchannel("A")))
+    fixed = video.pixelize_video(tmp_path, manifest, **args, foreground_masks=(None, mask))
+    assert fixed.processing.sam_recommended_indices == ()
+    assert fixed.processing.frame_keys[1].status == "low_separation" and fixed.processing.frame_keys[1].mask_source == "sam"
+    with Image.open(BytesIO(fixed.frames[1].read_bytes(tmp_path))) as im:
+        assert im.getpixel((2,7)) == (*collision,255) and im.getpixel((0,0))[3] == 0
+
+
+def test_vidu_split_or_transparent_perimeter_does_not_guess_material_ownership(tmp_path):
+    base = sprite_shape()
+    opaque = Image.new("RGBA",base.size,(185,30,190,255))
+    opaque.paste((15,110,205,255),(12,0,24,16))
+    manifest, refs = postprocess_clip(tmp_path,[opaque,base],[base])
+    derived = video.pixelize_video(tmp_path,manifest,grid=base.size,span=(0,2),fps=5.,background=(0,15,255),
+                                  key_tolerance=30,reference_images=refs,postprocess=video.SpritePostprocess(adaptive_key=True))
+    assert [k.status for k in derived.processing.frame_keys] == ["border_disagreement","transparent_border"]
+    for ref, expected in zip(derived.frames,(opaque,base),strict=True):
+        with Image.open(BytesIO(ref.read_bytes(tmp_path))) as im:
+            assert im.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize(("body","key"), [((180,60,20),(20,160,220)), ((20,160,220),(180,60,20))])
+def test_vidu_despill_changes_only_a_witnessed_exterior_mix_before_palette_lock(tmp_path, body, key):
+    from PIL import ImageDraw, ImageChops
+    a = Image.new("RGBA",(15,15))
+    ImageDraw.Draw(a).rectangle((2,2,12,12),fill=(*body,255))
+    accent=(234,231,40,255)
+    a.putpixel((2,6),accent)
+    mixed=tuple((a+b)//2 for a,b in zip(body,key))
+    frame=on_backdrop(a,key)
+    for xy in ((7,2),(6,6),(8,6)): frame.putpixel(xy,(*mixed,255))
+    # A SAM-declared internal hole must not create a new exterior for despilling.
+    mask=a.getchannel("A")
+    mask.putpixel((7,6),0)
+    ownership=file_ref(tmp_path,"mask.png",png_bytes(mask))
+    manifest, refs=postprocess_clip(tmp_path,[frame],[a])
+    args=dict(grid=a.size,span=(0,1),fps=8.,background=key,key_tolerance=20,reference_images=refs,
+              foreground_masks=(ownership,))
+    def output(amount, **extra):
+        v=video.pixelize_video(tmp_path,manifest,**args,postprocess=video.SpritePostprocess(adaptive_key=True,despill=amount),**extra)
+        with Image.open(BytesIO(v.frames[0].read_bytes(tmp_path))) as im: return im.copy()
+    plain, half, full = output(0),output(.5),output(1)
+    assert plain.getpixel((7,2)) == (*mixed,255) and full.getpixel((7,2)) == (*body,255)
+    assert half.getpixel((7,2))[:3] == tuple(round((x+y)/2) for x,y in zip(mixed,body))
+    assert full.getpixel((2,6))==accent and full.getpixel((6,6))==(*mixed,255) and full.getpixel((8,6))==(*mixed,255)
+    assert ImageChops.difference(plain.getchannel("A"),full.getchannel("A")).getbbox() is None
+    assert {c[:3] for _,c in output(1,palette="source").getcolors() if c[3]} <= {body,accent[:3]}
+    smaller=video.pixelize_video(tmp_path,manifest,**{**args,"grid":(5,5)},postprocess=video.SpritePostprocess(adaptive_key=True,despill=1))
+    from sprite_pipeline.coip.pixelize import pixelize_frames
+    with Image.open(BytesIO(smaller.frames[0].read_bytes(tmp_path))) as im:
+        assert im.tobytes() == pixelize_frames((full,),(5,5))[0].tobytes()
+
+
+def prepared_motion(tmp_path, positions, *, count=5, changing_colors=None, pts=None, **options):
+    frames=[sprite_shape(xy=(x,5),color=changing_colors[i] if changing_colors else (222,119,30)) for i,x in enumerate(positions)]
+    keys=((8,162,235),(65,26,201))
+    opaque=[on_backdrop(f,keys[i%2]) for i,f in enumerate(frames)]
+    manifest,refs=postprocess_clip(tmp_path,opaque,frames[:1],pts)
+    result=video.pixelize_video(tmp_path,manifest,grid=frames[0].size,span=(9,9+count),fps=10.,
+             background=keys[0],key_tolerance=28,reference_images=refs,
+             postprocess=video.SpritePostprocess(sampling="active",**options))
+    assert result.source_indices[0]==0 and result.span==(9,9+count)
+    return result
+
+
+def test_vidu_active_trims_leading_and_trailing_holds_without_losing_original_first_or_vfr(tmp_path):
+    xs=[2]*5+[3,4,5,6,7]+[7]*7
+    pts=(0.,.1,.25,.35,.45,.5,.56,.94,1.2,1.3,1.5,1.6,1.75,2.,2.15,2.2,2.8)
+    result=prepared_motion(tmp_path,xs,pts=pts,adaptive_key=True)
+    s=result.processing
+    assert s.selection=="trimmed" and s.native_span==(4,10)
+    assert result.source_indices==(0,6,7,8,9)
+    assert result.source_indices[-1]==s.native_span[1]-1
+    assert s.motion_from_previous[:5]==(None,0,0,0,0) and s.motion_from_previous[10:]==(0,)*7
+    assert [k.border_rgb for k in s.frame_keys[::2]]==[(8,162,235)]*9
+    old=VideoFrames.model_validate_json(result.native_manifest.read_bytes(tmp_path))
+    assert old.pts_seconds==pts and len(old.frames)==len(xs)
+
+
+@pytest.mark.parametrize(("xs","reason"), [
+    ([2]*12,"static"), ([2,3,4,5,6,7,8,9],"no_stable_ends"), ([2],"static"),
+])
+def test_vidu_active_fallbacks_ignore_background_flicker_even_if_delivery_is_fixed(tmp_path,xs,reason):
+    result=prepared_motion(tmp_path,xs)
+    assert result.processing.selection==reason and result.processing.native_span==(0,len(xs))
+    assert result.source_indices==video.resample_indices(range(len(xs)),5)
+
+
+def test_vidu_active_retains_mid_event_hold_and_measures_color_only_motion(tmp_path):
+    xs=[2,3,4]+[4]*6+[5,6]+[6]*4
+    s=prepared_motion(tmp_path,xs,count=10,adaptive_key=True)
+    assert s.processing.native_span==(0,11) and any(3<=i<=8 for i in s.source_indices)
+    a,b=(214,60,24),(22,190,90)
+    colors=[a]*4+[b]*5
+    s=prepared_motion(tmp_path,[2]*len(colors),changing_colors=colors,adaptive_key=True)
+    assert s.processing.selection=="trimmed" and s.processing.native_span==(3,5)
+
+
+def test_vidu_new_processing_requires_verified_references_and_supports_single_delivery_slot(tmp_path):
+    s=prepared_motion(tmp_path,[2]*4+[3,4,5]+[5]*4,count=1,adaptive_key=True)
+    assert s.source_indices==(0,) and s.processing.native_span==(3,7)
+    settings=dict(grid=(24,16),span=(0,2),fps=4.,background=(2,3,4),key_tolerance=20,
+                  postprocess=video.SpritePostprocess(adaptive_key=True))
+    with pytest.raises(ValueError,match="visible source"):
+        video.pixelize_video(tmp_path,s.native_manifest,**settings)
+    anchors=s.processing.reference_images
+    (tmp_path/anchors[0].path).write_bytes(b"tampered")
+    with pytest.raises(ValueError,match="changed"):
+        video.pixelize_video(tmp_path,s.native_manifest,**settings,reference_images=anchors)
+    for values in ({"despill":1.1},{"despill":-.1},{"motion_fraction":0},{"minimum_hold_steps":0},{"adaptive_key":1}):
+        with pytest.raises(ValueError):video.SpritePostprocess(**values)
+
+
+
+@pytest.mark.parametrize("size", [(1,1), (1,19), (31,1), (47,29)])
+def test_vidu_native_scanline_ownership_matches_four_connected_reference(size):
+    from random import Random
+    from PIL import ImageDraw, ImageOps
+    rng=Random(2026)
+    for density in (0., .2, .5, .8, 1.):
+        mask=Image.frombytes("L",size,bytes(255 if rng.random()<density else 0 for _ in range(size[0]*size[1])))
+        expected=ImageOps.expand(mask,1,255)
+        ImageDraw.floodfill(expected,(0,0),128)
+        expected=expected.crop((1,1,size[0]+1,size[1]+1)).point([0]*128+[255]+[0]*127)
+        assert video._exterior(mask).tobytes()==expected.tobytes()
+
+
+def test_vidu_underresolved_gradual_motion_preserves_entire_timeline(tmp_path):
+    # Every step is small, but the long, cumulative foreground change is real.
+    colors=[(100+4*i,35,45) for i in range(16)]
+    result=prepared_motion(tmp_path,[2]*16,changing_colors=colors,adaptive_key=True)
+    assert result.processing.selection=="gradual_motion" and result.processing.native_span==(0,16)
+    assert result.source_indices==video.resample_indices(range(16),5)
+
+
+def test_vidu_compressed_mp4_local_derivations_do_not_change_or_resubmit_a_saved_job(tmp_path,compressed_sprite):
+    plan,mp4,sources,matte=compressed_sprite
+    calls=[]
+    def serve(req):
+        calls.append(req.method)
+        if req.method=="POST":
+            return httpx.Response(200,json={"task_id":"saved"})
+        if req.url.host=="cdn.test":
+            return httpx.Response(200,content=mp4)
+        return httpx.Response(200,json={"state":"success","video_url":"https://cdn.test/result"})
+    backend=vidu_backend(tmp_path,serve,download_hosts=("cdn.test",),min_short_side=128)
+    comp,ledger=backend.compile_request(request(plan)),ledger_for(tmp_path,plan)
+    backend.submit(comp,ledger,authorized=True)
+    assert backend.refresh(comp,ledger).state=="completed"
+    native=backend.video_manifest(comp)
+    original=backend.sprite_manifest(comp)
+    old=video.SpriteVideo.model_validate_json(original.read_bytes(tmp_path))
+    assert old.canonical_json().encode()==original.read_bytes(tmp_path)
+    reopened=load_backend("tokenhub_video",tmp_path,model=video.VIDU,min_short_side=128,api_key="",
+                          transport=httpx.MockTransport(lambda r:pytest.fail("local reprocessing requested HTTP")))
+    opt=video.SpritePostprocess(adaptive_key=True,despill=1.,sampling="active")
+    ref=reopened.sprite_copy(comp,postprocess=opt,palette="source")
+    assert ref!=original and ref==reopened.sprite_copy(comp,postprocess=opt,palette="source")
+    got=video.SpriteVideo.model_validate_json(ref.read_bytes(tmp_path))
+    assert set(got.palette)=={"#%02x%02x%02x"%c for c in matte.source_palette}
+    assert len(got.processing.frame_keys)==4 and got.processing.selection=="no_stable_ends"
+    assert got.native_manifest==native and len(got.frames)==7
+    assert all(k.status=="separated" and k.safe_tolerance<=k.palette_gap//2 for k in got.processing.frame_keys)
+    for i,frame in zip(got.source_indices,got.frames,strict=True):
+        with Image.open(BytesIO(frame.read_bytes(tmp_path))) as im:
+            assert im.getchannel("A").tobytes()==sources[i].getchannel("A").tobytes()
+    assert reopened.sprite_manifest(comp)==original and reopened.video_manifest(comp)==native
+    assert ledger.result("trial").raw_frames==VideoFrames.model_validate_json(native.read_bytes(tmp_path)).frames
+    assert calls==["POST","GET","GET"]
+
+
+
+def test_vidu_static_pose_with_background_tinted_rim_does_not_become_motion(tmp_path):
+    from PIL import ImageDraw
+    body = (200, 94, 36)
+    keys = ((29, 166, 230), (65, 26, 201))
+    anchor = sprite_shape(color=body)
+    frames = []
+    for i in range(9):
+        key = keys[i%2]
+        im = on_backdrop(anchor, key)
+        mixed = tuple(round(.55*f + .45*b) for f,b in zip(body,key))
+        ImageDraw.Draw(im).rectangle((2,5,6,9),outline=(*mixed,255))
+        frames.append(im)
+    manifest, refs = postprocess_clip(tmp_path,frames,[anchor])
+    result = video.pixelize_video(tmp_path,manifest,grid=anchor.size,span=(0,5),fps=4.,
+               background=keys[0],key_tolerance=20,reference_images=refs,
+               postprocess=video.SpritePostprocess(adaptive_key=True,sampling="active"))
+    assert result.processing.selection=="static" and result.processing.native_span==(0,len(frames))
+    assert max(result.processing.motion_from_previous[1:])<=result.processing.options.motion_fraction

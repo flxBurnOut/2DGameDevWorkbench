@@ -34,6 +34,8 @@ from .report import export_dashboard
 from .runner import ExperimentRunner, RunStep
 from .sam_bridge import Prompt, SamBridge, split_visible
 from .vlm import TokenHubVLM
+from . import vidu_cli
+from .orientation import FacingConflict, check_phases
 
 
 class BackendConfig(Contract):
@@ -116,8 +118,8 @@ def _save(root, path, data):
     return dest
 
 
-def run_status(runner: ExperimentRunner, *, preview=False, approvals=()) -> dict:
-    rows = runner.preview() if preview else runner.advance(approvals=approvals)
+def run_status(runner: ExperimentRunner, *, preview=False, approvals=(), poll=True) -> dict:
+    rows = runner.preview() if preview else runner.advance(approvals=approvals, poll=poll)
     output = []
     for row in rows:
         backend = row.compiled.condition_report.backend_name if row.compiled else None
@@ -148,6 +150,27 @@ def run_status(runner: ExperimentRunner, *, preview=False, approvals=()) -> dict
 def recover(root, ledger, trial, key, path):
     statuses = trial.runner(root,ledger).preview()
     row = next((s for s in statuses if s.request_id == key),None)
+    return recover_step(root,ledger,row,key,path)
+
+
+def _vidu_checks(root, trial, runner, preview, approvals):
+    """Check only eligible, unsubmitted coupled Vidu projections. Original receipts are always pollable."""
+    configs = {s.step_id:s.backend for s in trial.steps or () if s.backend}
+    reports = {}
+    if not any(c.model==VIDU for c in (trial.primary,*configs.values())):
+        return reports
+    for row in runner.preview():
+        cfg = configs.get(row.step_id,trial.primary)
+        if cfg.model!=VIDU or row.receipt or not row.compiled or not (preview or row.approval_token in approvals):
+            continue
+        req = row.compiled.request
+        if req.choreography is not None:
+            program = MotionProgram.model_validate_json(cfg.motion_program.read_bytes(root)) if cfg.motion_program else None
+            reports[row.step_id] = check_phases(runner.ledger.plan(req.plan_sha256),overrides={},program=program,span=cfg.span)
+    return reports
+
+
+def recover_step(root, ledger, row, key, path):
     if not row or row.compiled is None or row.receipt is None:
         raise ValueError("request does not belong to this trial or has no original reservation")
     ref = FileRef.capture(root,root/path)
@@ -452,6 +475,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root",required=True,type=Path,help="experiment directory containing input files and ledger.db")
     sub = parser.add_subparsers(dest="command",required=True)
+    vidu_cli.add_commands(sub)
     plan = sub.add_parser("plan",help="compile and register one paired-reference event")
     plan.add_argument("spec",type=Path)
     plan.add_argument("--id",required=True)
@@ -499,6 +523,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
+        if args.command == "vidu":
+            output = vidu_cli.dispatch(root, args, run_status, recover_step)
+            print(json.dumps(output,ensure_ascii=False,allow_nan=False))
+            return 0
         root.mkdir(parents=True,exist_ok=True)
         if args.command == "gate":
             result = _read(root,args.case,GateCase).evaluate(root)
@@ -551,8 +579,12 @@ def main(argv=None) -> int:
         elif args.command == "run":
             if args.preview and args.approve:
                 raise ValueError("preview accepts no submission approvals")
-            runner = _read(root,args.trial,Trial).runner(root,ledger,args.download_host)
+            trial = _read(root,args.trial,Trial)
+            runner = trial.runner(root,ledger,args.download_host)
+            orientation = _vidu_checks(root,trial,runner,args.preview,args.approve)
             output = run_status(runner,preview=args.preview,approvals=args.approve)
+            if orientation:
+                output["orientation"] = orientation
             if args.out:
                 _save(root,args.out,output)
         elif args.command == "recover":
@@ -579,6 +611,9 @@ def main(argv=None) -> int:
             output = demo(root,ledger,args.out,sam=args.sam)
         print(json.dumps(output,ensure_ascii=False,allow_nan=False))
         return 0
+    except FacingConflict as exc:
+        print(json.dumps({"error":str(exc),"orientation":exc.report}, ensure_ascii=False), file=sys.stderr)
+        return 3
     except ValidationError as exc:
         error = [{"field":v["loc"],"type":v["type"]} for v in exc.errors(include_input=False)]
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:

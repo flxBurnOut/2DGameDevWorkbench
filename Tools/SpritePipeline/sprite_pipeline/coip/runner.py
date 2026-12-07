@@ -214,7 +214,7 @@ class ExperimentRunner:
             statuses[name] = StepStatus(name, key, state, compiled, receipt)
         return tuple(statuses.values())
 
-    def advance(self, *, approvals: Collection[str] = ()) -> tuple[StepStatus, ...]:
+    def advance(self, *, approvals: Collection[str] = (), poll: bool = True) -> tuple[StepStatus, ...]:
         """One pass over currently eligible operations, at most one poll per job. No automatic retry."""
         preview = self.preview()
         tokens = set(approvals)
@@ -231,7 +231,7 @@ class ExperimentRunner:
                     updated.append(replace(row, state="waiting_for_capacity", detail=str(exc)))
                     continue
                 row = replace(row, state=receipt.state, receipt=receipt)
-            if row.state == "submitted":
+            if poll and row.state == "submitted":
                 try:
                     receipt = backend.refresh(row.compiled, self.ledger)
                 except LedgerConflict:

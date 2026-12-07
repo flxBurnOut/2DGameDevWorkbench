@@ -423,7 +423,8 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
                    fps: float, background: RGB, key_tolerance: int, palette: Sequence[str] | None = None,
                    foreground_masks: Sequence[FileRef | None] | None = None,
                    postprocess: SpritePostprocess | None = None,
-                   reference_images: Sequence[FileRef] = ()) -> SpriteVideo:
+                   reference_images: Sequence[FileRef] = (), output_root: Path | None = None,
+                   mask_root: Path | None = None) -> SpriteVideo:
     """Derive a local copy. Masks index native PTS slots; references are the original upload anchors.
 
     Adaptive separation uses visible anchor colours independently of the output palette. Request
@@ -463,7 +464,7 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
         palette = tuple("#%02x%02x%02x" % c for c in sorted(colors))
 
     def read_mask(ref: FileRef) -> Image.Image:
-        with Image.open(BytesIO(ref.read_bytes(root))) as source:
+        with Image.open(BytesIO(ref.read_bytes(mask_root or root))) as source:
             return _binary(source, native_size)
 
     def read_frame(i: int) -> Image.Image:
@@ -542,7 +543,7 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
         if key is not None and options.despill and key.status == "separated":
             frame = _despill_edge(frame, mask, key.border_rgb, colors, options.despill)
         sprite, = pixelize_frames((frame,), grid, foreground_masks=(mask,), palette=palette)
-        rendered[i] = _blob(root, _png(sprite), "png")
+        rendered[i] = _blob(output_root or root, _png(sprite), "png")
     return SpriteVideo(native_manifest=native_manifest, width=grid[0], height=grid[1], fps=fps, span=span,
                        frames=tuple(rendered[i] for i in indices), source_indices=indices, background=background,
                        key_tolerance=key_tolerance, palette=tuple(palette) if palette is not None else None,
@@ -672,7 +673,7 @@ class TokenHubVideoBackend(_RecordedBackend):
                  duration: int = 2, resolution: Literal["540p","720p","1080p"] = "540p", audio: bool = False,
                  span: tuple[int,int] | None = None, motion_program: MotionProgram | None = None,
                  min_short_side: int = 512, key_tolerance: int = 40, palette: Palette = None,
-                 max_in_flight: int | None = None, api_key: str | None = None):
+                 max_in_flight: int | None = None, api_key: str | None = None, literal_prompt: str | None = None):
         super().__init__(root)
         if model not in (None, VIDU):
             raise ValueError("unsupported TokenHub video model")
@@ -694,8 +695,11 @@ class TokenHubVideoBackend(_RecordedBackend):
             palette = tuple(color(v) for v in palette)
         if model is None and (duration!=2 or resolution!="540p" or audio or span is not None or motion_program is not None
                               or min_short_side!=512 or key_tolerance!=40 or palette is not None or max_in_flight is not None
-                              or api_key is not None):
+                              or api_key is not None or literal_prompt is not None):
             raise ValueError("select the Vidu model to configure its video options")
+        if literal_prompt is not None and (not literal_prompt.strip() or motion_program is not None):
+            raise ValueError("a literal Vidu prompt must be nonempty and independent of a compiled motion program")
+        self.literal_prompt = literal_prompt
         self.model, self.duration, self.resolution, self.audio = model, duration, resolution, audio
         self.span, self.motion_program = span, motion_program
         self.min_short_side, self.key_tolerance, self.palette = min_short_side, key_tolerance, palette
@@ -709,6 +713,8 @@ class TokenHubVideoBackend(_RecordedBackend):
             return "tokenhub-video/mock-wire-v1"
         options = (self.duration, self.resolution, self.audio, self.span, self.min_short_side, self.key_tolerance,
                    self.palette, self.motion_program.fingerprint() if self.motion_program else None)
+        if self.literal_prompt is not None:
+            options += (self.literal_prompt,)
         return f"tokenhub-video/vidu-v1/{self.model}/{hashlib.sha256(_json_bytes(options)).hexdigest()}"
 
     def capabilities(self) -> BackendCapabilities:
@@ -753,6 +759,10 @@ class TokenHubVideoBackend(_RecordedBackend):
         refs,_,matte = self._anchors(req)
         cue = phase_cue(req,self.motion_program,start,stop) if self.motion_program and req.choreography else None
         prompt = cue.text if cue else req.prompt
+        if self.literal_prompt is not None:
+            if req.prompt != self.literal_prompt and not req.prompt.startswith(self.literal_prompt + "\n"):
+                raise ValueError("literal prompt differs from the registered event")
+            prompt = self.literal_prompt
         native = {"prompt":prompt}
         if req.seed is not None:
             native["seed"] = str(req.seed)
@@ -766,7 +776,7 @@ class TokenHubVideoBackend(_RecordedBackend):
                   "fps": (str(req.fps), "delivery FPS only; the native video retains its decoded clock")}
         for name,ref in refs:
             approx[name] = (ref.sha256, "verified native reference composited and enlarged for the wire")
-        if req.choreography:
+        if req.choreography and self.literal_prompt is None:
             for name,text in (cue.expressed if cue else {"phases":prompt}).items():
                 approx[name] = (text, "qualitative motion condition in the submitted text")
         return _compiled(self,req,native,approx)
@@ -1059,14 +1069,24 @@ class TokenHubVideoBackend(_RecordedBackend):
     def sprite_copy(self, compiled: CompiledRequest, *, foreground_masks: Sequence[FileRef | None] | None = None,
                     palette: Sequence[str] | None = None, postprocess: SpritePostprocess | None = None) -> FileRef:
         """Reprocess the saved clip locally. Preserve the original output and its palette by default."""
-        saved = SpriteVideo.model_validate_json(self.sprite_manifest(compiled).read_bytes(self.root))
-        refs = ()
         if postprocess is not None or palette == "source":
             self._check_backend(compiled)
-            refs, _ = self._inputs(compiled.request)
-        copy = pixelize_video(self.root,saved.native_manifest,grid=(saved.width,saved.height),
+        return self.copy_from_archive(self.root, compiled, output=self.root, foreground_masks=foreground_masks,
+                                      palette=palette, postprocess=postprocess)
+
+    @staticmethod
+    def copy_from_archive(root: Path, compiled: CompiledRequest, *, output: Path,
+                          foreground_masks: Sequence[FileRef | None] | None = None, mask_root: Path | None = None,
+                          palette: Sequence[str] | None = None, postprocess: SpritePostprocess | None = None) -> FileRef:
+        """Read the registered span and anchors; write only derived blobs and their manifest to output."""
+        folder = f"coip-vidu/{compiled.fingerprint()}"
+        saved = SpriteVideo.model_validate_json(inside(root,root/folder/"sprites.json").read_bytes())
+        refs = ()
+        if postprocess is not None or palette == "source":
+            _, first, _, last = _endpoints(compiled.request, *saved.span)
+            refs = (first,) if last is None else (first,last)
+        copy = pixelize_video(root,saved.native_manifest,grid=(saved.width,saved.height),
                               span=saved.span,fps=saved.fps,background=saved.background,key_tolerance=saved.key_tolerance,
                               palette=saved.palette if palette is None else palette,foreground_masks=foreground_masks,
-                              postprocess=postprocess,reference_images=refs)
-        return _publish(self.root, f"coip-vidu/{compiled.fingerprint()}/copies/{copy.fingerprint()}.json",
-                        copy.canonical_json().encode())
+                              postprocess=postprocess,reference_images=refs,output_root=output,mask_root=mask_root)
+        return _publish(output, f"{folder}/copies/{copy.fingerprint()}.json", copy.canonical_json().encode())

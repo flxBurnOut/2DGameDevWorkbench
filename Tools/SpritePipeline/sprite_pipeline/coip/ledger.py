@@ -113,7 +113,8 @@ class ExperimentLedger:
         with closing(sqlite3.connect(self.file)) as db:
             return self._plan(db, digest)
 
-    def _snapshot(self, db, request_id: str) -> CompiledRequest:
+    @staticmethod
+    def _snapshot(db, request_id: str) -> CompiledRequest:
         row = db.execute("SELECT snapshot FROM requests WHERE id=?", (request_id,)).fetchone()
         if row is None:
             raise KeyError(request_id)
@@ -128,6 +129,17 @@ class ExperimentLedger:
             db.row_factory = sqlite3.Row
             row = self._latest(db, request_id)
             return BackendResult.model_validate_json(row["result"]) if row and row["state"] == "completed" else None
+
+    @classmethod
+    def read_completed(cls, file: Path, request_id: str) -> tuple[CompiledRequest, BackendResult]:
+        """Read one immutable terminal result without initializing or writing an archived ledger."""
+        uri = file.resolve(strict=True).as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            row = cls._latest(db, request_id)
+            if row is None or row["state"] != "completed":
+                raise ValueError("export requires an existing completed request")
+            return cls._snapshot(db, request_id), BackendResult.model_validate_json(row["result"])
 
     def reserve(self, compiled: CompiledRequest, *, allow_new: bool,
                 max_in_flight: int | None = None) -> tuple[Receipt, bool]:

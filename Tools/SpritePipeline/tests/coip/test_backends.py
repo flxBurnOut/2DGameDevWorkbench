@@ -12,10 +12,11 @@ from PIL import Image
 import pytest
 
 from sprite_pipeline.coip.backends import load_backend
+from sprite_pipeline.coip.backends import tokenhub_video as video
 from sprite_pipeline.coip.backends.pixellab import ANIMATE, INTERPOLATE, assemble_interpolation
 from sprite_pipeline.coip.backends.tokenhub_video import VideoFrames, extract_video_frames
 from sprite_pipeline.coip.contracts import FileRef, InteractionEventPlan
-from sprite_pipeline.coip.ledger import ExperimentLedger, LedgerConflict, OriginalSubmission
+from sprite_pipeline.coip.ledger import ExperimentLedger, LedgerConflict, OriginalSubmission, SubmissionDeferred
 
 
 @pytest.fixture(autouse=True)
@@ -857,3 +858,570 @@ def test_bad_video_retains_original_as_failure_evidence(tmp_path):
     receipt = backend.refresh(compiled, ledger)
     assert receipt.state == "failed" and receipt.failure_evidence.cost_usd == 0.25
     assert receipt.failure_evidence.files[0].read_bytes(tmp_path) == b"not video"
+
+
+# Track F uses the same socket/DNS guard above and the actual M0 ledger for every operation.
+
+
+def vidu_backend(root, handler, **options):
+    return load_backend("tokenhub_video", root, model=video.VIDU, api_key="offline-vidu-key",
+                        transport=httpx.MockTransport(handler), **options)
+
+
+@pytest.mark.parametrize(("arm", "path", "count"), [
+    ("isolated", "image-to-video", 1), ("coupled_dual_track", "start-end-to-video", 2),
+])
+def test_vidu_request_evidence_and_native_routes(tmp_path, arm, path, count):
+    plan = make_plan(tmp_path)
+    calls = []
+    raw_reply = b'{ "data": {"task_id": 1729} }\n'
+    def serve(req):
+        calls.append(req)
+        assert str(req.url) == "https://tokenhub.tencentmaas.com/v1/wand/vidu/" + path
+        assert req.headers["Authorization"] == "Bearer offline-vidu-key"
+        return httpx.Response(202, content=raw_reply)
+
+    backend = vidu_backend(tmp_path, serve)
+    compiled = backend.compile_request(request(plan, arm=arm))
+    ledger = ledger_for(tmp_path, plan)
+    with pytest.raises(PermissionError):
+        backend.submit(compiled, ledger)
+    assert ledger.history("trial") == ()
+    assert backend.submit(compiled, ledger, authorized=True).job_id == "1729"
+    assert backend.submit(compiled, ledger, authorized=True).state == "submitted"
+    req, = calls
+    wire = json.loads(req.content)
+    assert {k: v for k, v in wire.items() if k != "images"} == {
+        "model": video.VIDU, "prompt": conditions(compiled)["prompt"].applied,
+        "duration": 2, "resolution": "540p", "audio": False, "seed": 31}
+    folder = tmp_path / "coip-vidu" / compiled.fingerprint()
+    assert (folder / "wire/post/request.json").read_bytes() == req.content
+    ref = FileRef.capture(tmp_path, folder / "wire/post/response.json")
+    assert video.read_vidu_response(tmp_path, ref) == raw_reply
+    matte = json.loads(conditions(compiled)["canvas"].applied)
+    upload = json.loads((folder / "upload.json").read_bytes())
+    expected = ["actor.png", "end.png"][:count]
+    assert [f["path"] for f in upload["inputs"]] == expected
+    assert matte["scale"] == upload["scale"] == 4 and matte["source_size"] == [128, 128]
+    assert len(wire["images"]) == len(upload["opaque_pngs"]) == count
+    assert len(backend.submission_proof(compiled).read_bytes(tmp_path)) > 0
+    for uri, png_ref, original in zip(wire["images"], upload["opaque_pngs"], expected, strict=True):
+        prefix, encoded = uri.split(",", 1)
+        assert prefix == "data:image/png;base64"
+        raw = base64.b64decode(encoded, validate=True)
+        assert FileRef.model_validate(png_ref).read_bytes(tmp_path) == raw
+        with Image.open(BytesIO(raw)) as received, Image.open(tmp_path / original) as native:
+            assert received.format == "PNG" and received.mode == "RGB" and received.size == (512, 512)
+            assert received.getpixel((0, 0)) == tuple(upload["background"]) == tuple(bytes.fromhex(matte["background"][1:]))
+            for sx, sy in ((8, 12), (11, 15)):
+                assert received.getpixel((sx, sy)) == native.getpixel((2, 3))[:3]
+    assert all(b"offline-vidu-key" not in f.read_bytes() for f in folder.rglob("*.json"))
+
+
+@pytest.mark.parametrize("bad", [
+    {"duration": 0}, {"duration": 17}, {"duration": 2.0}, {"duration": True}, {"resolution": "360p"},
+    {"audio": 1}, {"span": (2, 2)}, {"span": (False, 2)}, {"key_tolerance": 256},
+    {"min_short_side": 0}, {"max_in_flight": 0}, {"palette": "fixed"}, {"palette": ()},
+])
+def test_vidu_invalid_options_are_local(tmp_path, bad):
+    with pytest.raises(ValueError):
+        vidu_backend(tmp_path, lambda req: pytest.fail("unexpected HTTP"), **bad)
+
+
+def test_vidu_cli_profile_and_absent_key_before_reservation(tmp_path):
+    from sprite_pipeline.coip.cli import BackendConfig
+    for seconds, resolution in ((1, "720p"), (16, "1080p")):
+        config = BackendConfig(name="tokenhub_video", model=video.VIDU, duration=seconds,
+                               audio=True, resolution=resolution, span=(0, 1), max_in_flight=2,
+                               min_short_side=96, key_tolerance=12, palette="source")
+        backend = config.load(tmp_path, ("cdn.test",))
+        assert (backend.duration, backend.resolution, backend.audio, backend.span) == (seconds, resolution, True, (0, 1))
+        assert (backend.min_short_side, backend.key_tolerance, backend.palette, backend.max_in_flight) == (96, 12, "source", 2)
+        assert backend.download_hosts == ("cdn.test",)
+    legacy = BackendConfig(name="offline_video").load(tmp_path, ())
+    assert legacy.model is None and isinstance(legacy.transport, httpx.MockTransport)
+    with pytest.raises(ValueError):
+        BackendConfig(name="offline_video", model=video.VIDU).load(tmp_path, ())
+    with pytest.raises(ValueError):
+        BackendConfig(name="tokenhub_image", duration=3).load(tmp_path, ())
+    plan = make_plan(tmp_path)
+    ledger = ledger_for(tmp_path, plan)
+    missing = load_backend("tokenhub_video", tmp_path, model=video.VIDU, api_key="",
+                           transport=httpx.MockTransport(lambda req: pytest.fail("unexpected HTTP")))
+    with pytest.raises(ValueError, match="credential"):
+        missing.submit(missing.compile_request(request(plan)), ledger, authorized=True)
+    assert ledger.history("trial") == ()
+
+
+def test_vidu_structured_phase_binding_arm_and_track_isolation(tmp_path):
+    from sprite_pipeline.coip.cli import BackendConfig
+    from sprite_pipeline.coip.prompt_compiler import MotionProgram, PhaseMotion, Primitive, phase_cue
+    plan = make_plan(tmp_path, keys=False)
+    hold = Primitive(kind="in_place")
+    shift = Primitive(kind="translate", start=(4, 9), end=(15, 9))
+    program = MotionProgram.bind(plan, (
+        PhaseMotion(phase_id="reach", actor=shift, prop=hold, actor_part="effector"),
+        PhaseMotion(phase_id="hold", actor=hold, prop=shift, actor_part="body"),
+    ))
+    saved = file_ref(tmp_path, "program.json", program.canonical_json().encode())
+    cfg = BackendConfig(name="tokenhub_video", model=video.VIDU, motion_program=saved, span=(0, 1))
+    assert cfg.load(tmp_path, ()).motion_program == program
+    with pytest.raises(ValueError, match="crosses a phase"):
+        vidu_backend(tmp_path, lambda r: None, motion_program=program).compile_request(request(plan))
+    ledger = ledger_for(tmp_path, plan)
+    for role in ("actor", "prop"):
+        payloads = []
+        def serve(r):
+            payloads.append(json.loads(r.content))
+            return httpx.Response(200, json={"task_id": "g3-" + role})
+        backend = vidu_backend(tmp_path, serve, motion_program=program, span=(0, 1), duration=3,
+                               resolution="720p", audio=True)
+        req = request(plan, key="one-" + role, track=role)
+        compiled = backend.compile_request(req)
+        assert backend.submit(compiled, ledger, authorized=True).state == "submitted"
+        wire, = payloads
+        assert wire["duration"] == 3 and wire["audio"] and wire["resolution"] == "720p"
+        assert wire["prompt"] == phase_cue(req, program, 0, 1).text == conditions(compiled)["prompt"].applied
+        assert ("actor" in wire["prompt"]) == (role == "actor")
+        assert ("object" in wire["prompt"]) == (role == "prop")
+        assert "maintain contact" not in wire["prompt"].lower() and len(wire["images"]) == 1
+        restricted = request(plan, arm="isolated", track=role)
+        assert conditions(backend.compile_request(restricted))["prompt"].applied == restricted.prompt
+
+
+@pytest.mark.parametrize(("reply", "state"), [
+    (429, "failed"), (401, "failed"), (500, "unknown"), ("disconnect", "unknown"),
+    ("invalid", "unknown"), ("missing-task-id", "unknown"),
+])
+def test_vidu_no_duplicate_paid_post_on_failure_or_ambiguity(tmp_path, reply, state):
+    calls = []
+    def serve(req):
+        calls.append(req.method)
+        if reply == "disconnect":
+            raise httpx.ReadTimeout("simulated drop", request=req)
+        if reply == "invalid":
+            return httpx.Response(200, content=b"broken original response")
+        if reply == "missing-task-id":
+            return httpx.Response(200, json={"request_id": "not-a-job"})
+        return httpx.Response(reply, json={"message": "declined or ambiguous"})
+
+    plan = make_plan(tmp_path)
+    backend = vidu_backend(tmp_path, serve)
+    compiled = backend.compile_request(request(plan))
+    ledger = ledger_for(tmp_path, plan)
+    assert backend.submit(compiled, ledger, authorized=True).state == state
+    reopened = vidu_backend(tmp_path, serve)
+    assert reopened.submit(compiled, ledger, authorized=True).state == state
+    assert reopened.refresh(compiled, ledger).state == state
+    assert calls == ["POST"]
+    rec = FileRef.capture(tmp_path, tmp_path/"coip-vidu"/compiled.fingerprint()/"wire/post/response.json")
+    metadata = json.loads(rec.read_bytes(tmp_path))
+    assert metadata["complete"] == (reply != "disconnect")
+    raw = video.read_vidu_response(tmp_path, rec)
+    assert hashlib.sha256(raw).hexdigest() == metadata["body_sha256"]
+    with pytest.raises((ValueError, KeyError)):
+        reopened.submission_proof(compiled)
+
+
+def test_vidu_original_ack_recovers_after_crash_and_capacity_resumes(tmp_path, monkeypatch):
+    calls = []
+    def serve(req):
+        calls.append(req.method)
+        if req.method == "POST":
+            return httpx.Response(202, json={"data": {"task_id": "original-" + str(calls.count("POST"))}})
+        assert req.url.path.endswith("/tasks/original-1")
+        return httpx.Response(200, json={"data": {"state": "failed", "cost_usd": 0.015}})
+    plan = make_plan(tmp_path)
+    ledger = ledger_for(tmp_path, plan)
+    backend = vidu_backend(tmp_path, serve, max_in_flight=1)
+    first = backend.compile_request(request(plan))
+    second = backend.compile_request(request(plan, key="second"))
+    def interrupted(*unused):
+        raise RuntimeError("interruption before local acknowledgement")
+    monkeypatch.setattr(backend, "_accept", interrupted)
+    assert backend.submit(first, ledger, authorized=True).state == "unknown"
+    reopened = vidu_backend(tmp_path, serve, max_in_flight=1)
+    assert reopened.submit(first, ledger, authorized=True).state == "unknown"
+    with pytest.raises(SubmissionDeferred):
+        reopened.submit(second, ledger, authorized=True)
+    assert ledger.history("second") == () and calls == ["POST"]
+    ledger.reconcile("trial", reopened.submission_proof(first), tmp_path)
+    result = reopened.refresh(first, ledger)
+    assert result.state == "failed" and result.failure_evidence.cost_usd == 0.015
+    assert json.loads(video.read_vidu_response(tmp_path, result.failure_evidence.files[0]))["data"]["state"] == "failed"
+    assert reopened.submit(second, ledger, authorized=True).job_id == "original-2"
+    assert calls == ["POST", "GET", "POST"]
+
+
+@pytest.mark.parametrize("malformed", [
+    {"task_id": "wrong", "state": "running"}, {"state": "not-documented"}, {"data": None},
+])
+def test_vidu_malformed_poll_leaves_original_job_recoverable(tmp_path, malformed):
+    calls = []
+    def serve(req):
+        calls.append(req.method)
+        if req.method == "POST":
+            return httpx.Response(200, json={"task_id": "v-task"})
+        return httpx.Response(200, json=malformed if len(calls) == 2 else {"state": "failed"})
+    plan = make_plan(tmp_path)
+    ledger = ledger_for(tmp_path, plan)
+    backend = vidu_backend(tmp_path, serve)
+    compiled = backend.compile_request(request(plan))
+    backend.submit(compiled, ledger, authorized=True)
+    with pytest.raises((LedgerConflict, ValueError)):
+        backend.refresh(compiled, ledger)
+    assert ledger.history("trial")[-1].state == "submitted"
+    assert backend.refresh(compiled, ledger).state == "failed" and calls == ["POST", "GET", "GET"]
+
+
+def png_bytes(image):
+    out = BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.fixture
+def compressed_sprite(tmp_path):
+    from PIL import ImageDraw
+    plan = make_plan(tmp_path, side=32, length=7)
+    source = []
+    for x in (7, 8, 9, 10):
+        im = Image.new("RGBA", (32, 32))
+        draw = ImageDraw.Draw(im)
+        draw.rectangle((x, 7, x+11, 23), fill=(255, 137, 37, 255))
+        draw.rectangle((x+4, 11, x+7, 16), fill=(138, 61, 27, 255))
+        source.append(im)
+    spec = plan.model_dump(mode="json")
+    for (key, idx, filename) in (("first", 0, "new-start.png"), ("last", -1, "new-end.png")):
+        ref = file_ref(tmp_path, filename, png_bytes(source[idx])).model_dump()
+        if key == "first":
+            spec["spec"]["actor_image"] = ref
+        else:
+            spec["choreography"]["keyframe_specs"][-1]["actor_image"] = ref
+    plan = InteractionEventPlan.model_validate(spec)
+    matte = video.sprite_matte((source[0], source[-1]), min_short_side=128)
+    shifted = tuple(c+5 if c < 128 else c-5 for c in matte.background)
+    rgb_bytes = []
+    for native in source:
+        # Inject a small capture bias on the exterior; H.264 then adds real YUV420 edge artefacts.
+        upload = video.opaque_anchor(native, matte)
+        upload.paste(shifted, mask=native.getchannel("A").resize(upload.size, Image.Resampling.NEAREST).point(lambda a: 255-a))
+        rgb_bytes.append(upload.tobytes())
+    path = tmp_path / "lossy.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "pipe", "-f", "rawvideo",
+                    "-pixel_format", "rgb24", "-video_size", "128x128", "-framerate", "4", "-i", "pipe:0",
+                    "-c:v", "libx264", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "1", str(path)],
+                   input=b"".join(rgb_bytes), capture_output=True, check=True, timeout=30)
+    return plan, path.read_bytes(), source, matte
+
+
+@pytest.mark.parametrize(("enveloped", "final_state", "url_field"), [
+    (False, "success", "video_url"), (True, "succeeded", "creations"),
+])
+def test_vidu_true_mp4_timestamps_palette_masks_and_credential_free_recovery(
+        tmp_path, compressed_sprite, monkeypatch, enveloped, final_state, url_field):
+    plan, mp4, source, matte = compressed_sprite
+    sequence = iter(("created", "queueing", "queued", "processing", "running", final_state))
+    calls = []
+    locator = "https://media.example.test/clip?signature=fixture-signed-secret"
+    def serve(req):
+        calls.append((req.method, req.url.host))
+        if req.url.host == "media.example.test":
+            assert str(req.url) == locator
+            assert "authorization" not in req.headers and "cookie" not in req.headers
+            return httpx.Response(200, content=mp4)
+        assert req.headers["authorization"] == "Bearer offline-vidu-key"
+        if req.method == "POST":
+            return httpx.Response(200, json={"task_id": "v30", "cost_usd": 0.125},
+                                  headers={"set-cookie": "secret=unitcookie; Path=/"})
+        assert str(req.url) == "https://tokenhub.tencentmaas.com/v1/wand/vidu/tasks/v30"
+        state = next(sequence)
+        reply = {"state" if enveloped else "status": state}
+        if state == final_state:
+            reply[url_field] = [{"url": locator}] if url_field == "creations" else locator
+        return httpx.Response(200, json={"data": reply} if enveloped else reply,
+                              headers={"set-cookie": "secret=unitcookie; Path=/"})
+
+    opts = {"min_short_side": 128, "palette": "source"}
+    backend = vidu_backend(tmp_path, serve, **opts)
+    compiled = backend.compile_request(request(plan))
+    ledger = ledger_for(tmp_path, plan)
+    backend.submit(compiled, ledger, authorized=True)
+    for _ in range(5):
+        assert backend.refresh(compiled, ledger).state == "submitted"
+    with pytest.raises(PermissionError, match="trusted hostname"):
+        backend.refresh(compiled, ledger)
+    assert "media.example.test" not in [h for m, h in calls]
+    trusted = vidu_backend(tmp_path, serve, download_hosts=("media.example.test",), **opts)
+    assert trusted.variant == backend.variant
+    with monkeypatch.context() as m:
+        def interrupt(*args, **kwargs):
+            raise RuntimeError("decoder offline")
+        m.setattr(video, "extract_video_frames", interrupt)
+        with pytest.raises(RuntimeError, match="decoder offline"):
+            trusted.refresh(compiled, ledger)
+    assert len(calls) == 8
+    # Disk-only recovery: neither a key nor a usable transport is available.
+    reopened = load_backend("tokenhub_video", tmp_path, model=video.VIDU, api_key="", **opts,
+                            transport=httpx.MockTransport(lambda req: pytest.fail("unexpected resubmission or GET")))
+    assert reopened.submit(compiled, ledger, authorized=True).state == "submitted"
+    assert reopened.refresh(compiled, ledger).state == "completed"
+    assert reopened.refresh(compiled, ledger).state == "completed"
+    result = ledger.result("trial")
+    native_ref = reopened.video_manifest(compiled)
+    native = video.VideoFrames.model_validate_json(native_ref.read_bytes(tmp_path))
+    assert native.frames == result.raw_frames and native.source.read_bytes(tmp_path) == mp4
+    assert (native.width, native.height, native.fps, result.cost_usd) == (128, 128, 4, 0.125)
+    assert result.effective_indices == (0, 1, 2, 3) and native.pts_seconds == (0, .25, .5, .75)
+    sprite_ref = reopened.sprite_manifest(compiled)
+    derived = video.SpriteVideo.model_validate_json(sprite_ref.read_bytes(tmp_path))
+    assert (derived.native_manifest, derived.width, derived.height, derived.fps) == (native_ref, 32, 32, plan.spec.fps)
+    assert derived.span == (0, 7) and derived.source_indices == (0, 0, 1, 1, 2, 2, 3)
+    assert derived.background == matte.background and derived.key_tolerance == matte.tolerance
+    with Image.open(BytesIO(native.frames[0].read_bytes(tmp_path))) as decoded:
+        assert decoded.getpixel((0, 0))[:3] != matte.background and decoded.getextrema()[3] == (255, 255)
+    for idx, frame in zip(derived.source_indices, derived.frames, strict=True):
+        with Image.open(BytesIO(frame.read_bytes(tmp_path))) as im:
+            assert im.size == source[idx].size
+            assert im.getchannel("A").tobytes() == source[idx].getchannel("A").tobytes()
+            assert {rgba[:3] for _,rgba in im.getcolors() if rgba[3]} <= set(matte.source_palette)
+    native_hashes = tuple(frame.sha256 for frame in native.frames)
+    empty = file_ref(tmp_path, "sam.png", png_bytes(Image.new("L", (128,128), 0)))
+    copy_ref = reopened.sprite_copy(compiled, foreground_masks=(None, empty, None, None))
+    copy = video.SpriteVideo.model_validate_json(copy_ref.read_bytes(tmp_path))
+    with Image.open(BytesIO(copy.frames[2].read_bytes(tmp_path))) as im:
+        assert not im.getchannel("A").getbbox()
+    assert copy.frames[:2] == derived.frames[:2] and copy.frames[-3:] == derived.frames[-3:]
+    assert copy_ref != sprite_ref and reopened.sprite_manifest(compiled) == sprite_ref
+    assert reopened.video_manifest(compiled) == native_ref
+    assert tuple(hashlib.sha256(ref.read_bytes(tmp_path)).hexdigest() for ref in native.frames) == native_hashes
+    with pytest.raises(ValueError, match="one mask slot"):
+        reopened.sprite_copy(compiled, foreground_masks=(None,))
+    bad = file_ref(tmp_path, "gray.png", png_bytes(Image.new("L", (128,128), 100)))
+    # Even the evidence for a native slot not selected for playback is verified.
+    with pytest.raises(ValueError, match="not binary"):
+        video.pixelize_video(tmp_path, native_ref, grid=(32,32), span=(0,1), fps=12, background=matte.background,
+                            key_tolerance=30, foreground_masks=(None, None, None, bad))
+    wrong_grid = file_ref(tmp_path, "small.png", png_bytes(Image.new("1", (32,32), 1)))
+    with pytest.raises(ValueError, match="native-sized binary region mask"):
+        reopened.sprite_copy(compiled, foreground_masks=(None, wrong_grid, None, None))
+    for f in tmp_path.rglob("*.json"):
+        assert all(secret not in f.read_bytes() for secret in (b"offline-vidu-key", b"fixture-signed-secret", b"unitcookie"))
+
+
+def test_vidu_signed_locator_renewal_and_no_redirect(tmp_path):
+    plan = make_plan(tmp_path)
+    calls = []
+    seen = []
+    def serve(req):
+        calls.append((req.method, req.url.host))
+        if req.method == "POST":
+            return httpx.Response(200, json={"task_id":"original"})
+        if req.url.host == "tokenhub.tencentmaas.com":
+            assert req.url.path.endswith("/tasks/original")
+            return httpx.Response(200, json={"state":"success", "video_url":
+                "https://media.test/signed?token=" + str(len(seen))})
+        assert req.url.host == "media.test" and "authorization" not in req.headers
+        seen.append(str(req.url))
+        if len(seen) == 1:
+            return httpx.Response(302, headers={"location":"https://redirect.invalid/private"})
+        if len(seen) == 2:
+            return httpx.Response(403)
+        return httpx.Response(200, content=b"original invalid video")
+    backend = vidu_backend(tmp_path, serve, download_hosts=("media.test",))
+    ledger = ledger_for(tmp_path, plan)
+    compiled = backend.compile_request(request(plan))
+    backend.submit(compiled, ledger, authorized=True)
+    for code in (302, 403):
+        with pytest.raises(ValueError, match=str(code)):
+            backend.refresh(compiled, ledger)
+        assert ledger.history("trial")[-1].state == "submitted"
+    outcome = backend.refresh(compiled, ledger)
+    assert outcome.state == "failed"
+    assert outcome.failure_evidence.files[0].read_bytes(tmp_path) == b"original invalid video"
+    assert seen == ["https://media.test/signed?token=" + str(i) for i in range(3)]
+    assert sum(m == "POST" for m,h in calls) == 1 and len(calls) == 7
+
+
+@pytest.mark.parametrize(("locator", "untrusted"), [
+    ("https://media.test.evil.invalid/a", True), ("https://sub.media.test/a", True),
+    ("http://media.test/a", False), ("https://user:password@media.test/a", False),
+    ("https://media.test:8765/a", False), (None, False),
+])
+def test_vidu_rejects_unsafe_download_before_any_media_get(tmp_path, locator, untrusted):
+    calls = []
+    def serve(req):
+        assert req.url.host == "tokenhub.tencentmaas.com"
+        calls.append(req.method)
+        return httpx.Response(200, json={"task_id": "v"} if req.method == "POST" else
+                              {"state": "succeeded", "video_url": locator})
+    backend = vidu_backend(tmp_path, serve, download_hosts=("media.test",))
+    plan = make_plan(tmp_path)
+    compiled, ledger = backend.compile_request(request(plan)), ledger_for(tmp_path, plan)
+    backend.submit(compiled, ledger, authorized=True)
+    if untrusted:
+        with pytest.raises(PermissionError, match="trusted hostname"):
+            backend.refresh(compiled, ledger)
+        assert ledger.history("trial")[-1].state == "submitted"
+    else:
+        assert backend.refresh(compiled, ledger).state == "failed"
+    assert calls == ["POST", "GET"]
+
+
+def test_vidu_matte_combines_visible_palettes_and_nearest_integer_grid():
+    from itertools import product
+    from math import dist
+    from pixel_prop.quantize import oklab
+    a = Image.new("RGBA", (32, 24), (55, 66, 77, 0))
+    a.putpixel((6, 4), (240, 100, 40, 255))
+    a.putpixel((15, 12), (110, 65, 11, 128))
+    first = video.sprite_matte((a,))
+    b = a.copy()
+    b.putpixel((2, 3), (*first.background, 255))
+    combined = video.sprite_matte((a, b))
+    assert first.background != combined.background and combined.scale == 22
+    assert set(combined.source_palette) == {(240, 100, 40), (110, 65, 11), first.background}
+    assert combined == video.sprite_matte((b, a))
+    def separation(c):
+        return min(dist(oklab(c), oklab(v)) for v in combined.source_palette)
+    assert separation(combined.background) >= max(separation(c) for c in product(range(0,256,51), repeat=3))
+    upload = video.opaque_anchor(a, combined)
+    assert upload.mode == "RGB" and upload.size == (704, 528)
+    assert upload.getpixel((6*22+21, 4*22+20)) == (240, 100, 40)
+    assert (55, 66, 77) not in {c for _,c in upload.getcolors()}
+    assert 0 < combined.tolerance <= min(max(abs(a-b) for a,b in zip(combined.background, swatch)) //
+                                         2 for swatch in combined.source_palette)
+    with pytest.raises(ValueError, match="same native canvas"):
+        video.sprite_matte((a, Image.new("RGBA", (31, 24))))
+    with pytest.raises(ValueError, match="no visible"):
+        video.sprite_matte((Image.new("RGBA", (4, 4)),))
+
+
+def test_vidu_exterior_flood_retains_interior_and_respects_diagonal_separation():
+    from PIL import ImageDraw
+    key = (31, 44, 79)
+    frame = Image.new("RGB", (9, 9), (34, 41, 83))
+    d = ImageDraw.Draw(frame)
+    d.rectangle((2,2,6,6), outline=(201, 99, 12))
+    frame.putpixel((2,2), key)  # Only a diagonal touches the inner island.
+    mask = video.boundary_foreground(frame, key, 4)
+    assert mask.getpixel((0,0)) == mask.getpixel((2,2)) == 0
+    assert mask.getpixel((3,3)) == mask.getpixel((5,5)) == 255
+    frame.putpixel((4,2), (31, 44, 78))
+    assert video.boundary_foreground(frame, key, 4).getpixel((3,3)) == 0
+    assert video.boundary_foreground(frame, key, 2).getpixel((0,0)) == 255
+
+
+@pytest.mark.parametrize(("times", "length", "indices"), [
+    ((7.0,), 3, (0,0,0)), ((2., 2.01, 2.05, 2.75, 3.), 3, (0,3,4)),
+    ((0., 1.), 5, (0,0,0,1,1)), ((.2, .9), 1, (0,)),
+])
+def test_vidu_resamples_from_actual_pts(times, length, indices):
+    assert video.resample_indices(times, length) == indices
+    for invalid in ((), (0., 0.), (1., .9), (float("nan"),)):
+        with pytest.raises(ValueError):
+            video.resample_indices(invalid, length)
+
+
+def test_vidu_partial_original_response_is_evidence_and_never_resubmitted(tmp_path):
+    from sprite_pipeline.credential_store import CredentialStore
+    prefix = b'{"task_'
+    class InterruptedStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield prefix
+            raise httpx.ReadError("interrupted after first bytes")
+    calls = []
+    def serve(req):
+        calls.append(req.method)
+        return httpx.Response(200, stream=InterruptedStream(), headers={"X-Request-Id": "probe-123"})
+    plan = make_plan(tmp_path)
+    backend = vidu_backend(tmp_path, serve)
+    compiled, ledger = backend.compile_request(request(plan)), ledger_for(tmp_path, plan)
+    assert backend.submit(compiled, ledger, authorized=True).state == "unknown"
+    assert backend.submit(compiled, ledger, authorized=True).state == "unknown" and calls == ["POST"]
+    folder = tmp_path / "coip-vidu" / compiled.fingerprint() / "wire/post"
+    receipt = FileRef.capture(tmp_path, folder / "response.json")
+    assert video.read_vidu_response(tmp_path, receipt) == prefix
+    meta = json.loads(receipt.read_bytes(tmp_path))
+    assert meta["complete"] is False and meta["http"] == 200
+    headers = CredentialStore(folder / "protected").get("response_headers")
+    assert dict(json.loads(headers))["x-request-id"] == "probe-123"
+    assert hashlib.sha256(headers.encode()).hexdigest() == meta["headers_sha256"]
+    with pytest.raises(ValueError, match="no confirmed original"):
+        backend.submission_proof(compiled)
+
+
+def test_vidu_credential_precedence_is_shared_with_tokenhub_image(tmp_path, monkeypatch):
+    from sprite_pipeline.credential_store import CredentialStore
+    from sprite_pipeline.settings import HarnessSettings
+    monkeypatch.setenv("SPRITE_PIPELINE_DATA_DIR", str(tmp_path / "private"))
+    CredentialStore(HarnessSettings.load().config_dir).set("motion_hunyuan_api_key", "fake-store-key")
+    auth = []
+    def serve(req):
+        auth.append(req.headers["authorization"])
+        return httpx.Response(200, json={"task_id": "key-" + str(len(auth))})
+    plan = make_plan(tmp_path)
+    ledger = ledger_for(tmp_path, plan)
+    for index, explicit in enumerate((None, None, "fake-explicit-key")):
+        if index == 1:
+            monkeypatch.setenv("TOKENHUB_API_KEY", "fake-env-key")
+        backend = load_backend("tokenhub_video", tmp_path, model=video.VIDU, api_key=explicit,
+                               transport=httpx.MockTransport(serve))
+        compiled = backend.compile_request(request(plan, key="auth-" + str(index)))
+        assert backend.submit(compiled, ledger, authorized=True).state == "submitted"
+    assert auth == ["Bearer fake-store-key", "Bearer fake-env-key", "Bearer fake-explicit-key"]
+
+
+def test_vidu_matte_can_choose_a_colour_outside_srgb_corners():
+    from itertools import product
+    corners = tuple(product((0, 255), repeat=3))
+    im = Image.new("RGBA", (8, 1))
+    im.putdata([(*rgb, 255) for rgb in corners])
+    matte = video.sprite_matte((im,), min_short_side=1)
+    assert matte.background not in corners and matte.background not in matte.source_palette
+
+
+def test_vidu_mismatched_end_grid_stops_before_any_wire_or_reservation(tmp_path):
+    plan = make_plan(tmp_path)
+    data = plan.model_dump(mode="json")
+    data["choreography"]["keyframe_specs"][-1]["actor_image"] = file_ref(tmp_path, "smaller.png", png(91, 32))
+    plan = InteractionEventPlan.model_validate(data)
+    ledger = ledger_for(tmp_path, plan)
+    backend = vidu_backend(tmp_path, lambda r: pytest.fail("unexpected HTTP"))
+    with pytest.raises(ValueError, match="same native canvas"):
+        backend.compile_request(request(plan))
+    assert ledger.history("trial") == ()
+
+
+def test_vidu_and_historical_mock_keep_independent_provider_ids(tmp_path):
+    plan = make_plan(tmp_path)
+    ledger = ledger_for(tmp_path, plan)
+    same_id = "123456"
+    def legacy_reply(req):
+        return httpx.Response(200, json={"job_id": same_id, "status": "failed"})
+    def vidu_reply(req):
+        return httpx.Response(200, json={"task_id": same_id, "state": "failed"})
+    mock = load_backend("tokenhub_video", tmp_path, transport=httpx.MockTransport(legacy_reply))
+    real_profile = vidu_backend(tmp_path, vidu_reply)
+    previous = mock.compile_request(request(plan, key="archived-mock"))
+    current = real_profile.compile_request(request(plan, key="new-vidu"))
+    assert mock.submit(previous, ledger, authorized=True).job_id == same_id
+    assert real_profile.submit(current, ledger, authorized=True).job_id == same_id
+    assert real_profile.refresh(current, ledger).state == "failed"
+    assert mock.refresh(previous, ledger).state == "failed"
+
+
+def test_vidu_palette_lock_is_optional_for_local_copies(tmp_path, compressed_sprite):
+    _, data, source, matte = compressed_sprite
+    native = video.extract_video_frames(tmp_path, file_ref(tmp_path, "original.mp4", data))
+    manifest = file_ref(tmp_path, "native.json", native.canonical_json().encode())
+    options = dict(grid=source[0].size, span=(0, 1), fps=6, background=matte.background,
+                   key_tolerance=matte.tolerance)
+    unlocked = video.pixelize_video(tmp_path, manifest, **options)
+    locked = video.pixelize_video(tmp_path, manifest, palette=("#104c87",), **options)
+    with Image.open(BytesIO(unlocked.frames[0].read_bytes(tmp_path))) as raw, \
+            Image.open(BytesIO(locked.frames[0].read_bytes(tmp_path))) as one:
+        assert raw.getchannel("A").tobytes() == one.getchannel("A").tobytes()
+        assert {c[:3] for _,c in one.getcolors() if c[3]} == {(16, 76, 135)}
+        assert len({c[:3] for _,c in raw.getcolors(1024) if c[3]}) > 1
+    assert unlocked.native_manifest == locked.native_manifest == manifest

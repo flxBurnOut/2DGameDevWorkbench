@@ -15,12 +15,13 @@ from uuid import uuid4
 
 import httpx
 from PIL import Image, ImageDraw
-from pydantic import TypeAdapter, ValidationError
+from pydantic import StrictBool, StrictInt, TypeAdapter, ValidationError
 
 from ..jsonio import inside
 from .backends import _blob, _publish, load_backend
 from .backends.pixellab import assemble_interpolation
 from .backends.tokenhub_image import ImageModel
+from .backends.tokenhub_video import VIDU, Palette, VideoModel
 from .contracts import (Arm, Contract, Count, FileRef, Hash, Id, InteractionEventPlan, InteractionEventSpec, Size, Track)
 from .contact import ContactAnchor
 from .evaluator import (Case, Clip, FrameEvidence, FrameOrigin, Landmark, Policy, Scorecard, attach_tracking,
@@ -37,7 +38,7 @@ from .vlm import TokenHubVLM
 
 class BackendConfig(Contract):
     name: Literal["fixture","offline_video","pixellab","tokenhub_image","tokenhub_video"]
-    model: ImageModel | None = None
+    model: ImageModel | VideoModel | None = None
     route: str | None = None
     span: tuple[int,int] | None = None
     frame_index: Count | None = None
@@ -46,15 +47,25 @@ class BackendConfig(Contract):
     download_hosts: tuple[str,...] = ()
     motion_program: FileRef | None = None
     max_in_flight: Size | None = None
+    duration: StrictInt | None = None
+    resolution: Literal["540p","720p","1080p"] | None = None
+    audio: StrictBool | None = None
+    min_short_side: Size | None = None
+    key_tolerance: Count | None = None
+    palette: Palette = None
 
     def load(self, root, hosts):
-        if self.max_in_flight is not None and self.name != "pixellab":
-            raise ValueError("max_in_flight is configurable for the PixelLab queue")
-        if self.model is not None and self.name != "tokenhub_image":
-            raise ValueError("only tokenhub_image accepts a keyframe model")
+        vidu = self.name=="tokenhub_video" and self.model==VIDU
+        if self.max_in_flight is not None and self.name != "pixellab" and not vidu:
+            raise ValueError("max_in_flight requires PixelLab or Vidu")
+        if self.model is not None and not (vidu or (self.name=="tokenhub_image" and self.model!=VIDU)):
+            raise ValueError("model does not belong to the selected backend")
+        if not vidu and any(v is not None for v in (self.duration,self.resolution,self.audio,self.min_short_side,
+                                                    self.key_tolerance,self.palette)):
+            raise ValueError("video processing options require the Vidu model")
         options = self.model_dump(exclude={"name","download_hosts","motion_program"}, exclude_none=True)
         if self.motion_program is not None:
-            if self.name not in ("pixellab","tokenhub_image"):
+            if self.name not in ("pixellab","tokenhub_image") and not vidu:
                 raise ValueError("this backend does not accept a structured motion program")
             options["motion_program"] = MotionProgram.model_validate_json(self.motion_program.read_bytes(root))
         if self.name in ("tokenhub_image","tokenhub_video","offline_video"):

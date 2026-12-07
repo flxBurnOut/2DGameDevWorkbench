@@ -683,6 +683,14 @@ def _parse_iso_dt(value):
     return None
 
 
+def _safe_wall_seconds(start_dt, end_dt):
+    if start_dt is None or end_dt is None:
+        return None
+    if (start_dt.tzinfo is None) != (end_dt.tzinfo is None):
+        return None
+    return max(0.0, round((end_dt - start_dt).total_seconds(), 3))
+
+
 def _escalation_summary(job, rows, alternatives, *, current_protocol):
     """Objective checkpoint escalation counts and backend wall-clock latency."""
     ready_events = {}
@@ -705,6 +713,34 @@ def _escalation_summary(job, rows, alternatives, *, current_protocol):
         )
         candidate = next((c for c in job.candidates if c.candidate_index == row['candidate']), None)
         stage_run = candidate.plan_execution.stages[row['stage']] if (candidate and candidate.plan_execution) else None
+        stage_ready = ready_events.get((row['candidate'], row['stage']), [])
+        report_starts = []
+        for idx, rep in enumerate(reports):
+            start_dt = _parse_iso_dt(rep.get('reviewed_at'))
+            if start_dt is None and idx < len(stage_ready):
+                start_dt = stage_ready[idx]
+            report_starts.append(start_dt)
+
+        state_cp = stage_run.state_checkpoint if stage_run else None
+        state_included = bool(
+            state_cp and (not current_protocol or state_cp.get('reviewer') != MODEL_ONLY_REVIEWER)
+        )
+        state_end_dt = _parse_iso_dt(state_cp.get('accepted_at')) if state_included else None
+        state_rep_idx = None
+        if state_included:
+            state_token = state_cp.get('token')
+            if state_token:
+                state_rep_idx = next(
+                    (idx for idx, rep in enumerate(reports) if rep.get('token') == state_token),
+                    None,
+                )
+            elif len(reports) == 1:
+                state_rep_idx = 0
+            if state_rep_idx is not None:
+                state_delta = _safe_wall_seconds(report_starts[state_rep_idx], state_end_dt)
+                if state_delta is not None:
+                    wall_deltas.append(state_delta)
+
         for idx, rep in enumerate(reports):
             decision = rep.get('human_decision')
             if not decision or (current_protocol and decision.get('reviewer') == MODEL_ONLY_REVIEWER):
@@ -712,13 +748,22 @@ def _escalation_summary(job, rows, alternatives, *, current_protocol):
             end_dt = _parse_iso_dt(decision.get('decided_at'))
             if end_dt is None and idx == len(reports) - 1 and stage_run and stage_run.accepted:
                 end_dt = _parse_iso_dt(stage_run.accepted.get('accepted_at'))
-            start_dt = _parse_iso_dt(rep.get('reviewed_at'))
-            if start_dt is None:
-                stage_ready = ready_events.get((row['candidate'], row['stage']), [])
-                if idx < len(stage_ready):
-                    start_dt = stage_ready[idx]
-            if start_dt is not None and end_dt is not None:
-                wall_deltas.append(max(0.0, round((end_dt - start_dt).total_seconds(), 3)))
+            start_dt = report_starts[idx]
+            if (
+                idx == state_rep_idx
+                and state_end_dt is not None
+                and end_dt is not None
+                and (state_end_dt.tzinfo is None) == (end_dt.tzinfo is None)
+                and state_end_dt <= end_dt
+                and (
+                    start_dt is None
+                    or ((start_dt.tzinfo is None) == (state_end_dt.tzinfo is None) and state_end_dt >= start_dt)
+                )
+            ):
+                start_dt = state_end_dt
+            delta = _safe_wall_seconds(start_dt, end_dt)
+            if delta is not None:
+                wall_deltas.append(delta)
 
     def is_auto_pass(rep):
         expert = rep.get('expert_review') or {}

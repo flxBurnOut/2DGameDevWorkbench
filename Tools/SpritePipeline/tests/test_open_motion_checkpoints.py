@@ -163,8 +163,17 @@ def test_interrupted_visual_call_does_not_repeat(setup):
     registry=ReviewRegistry();s.open_motion_review_registry=registry
     PlanGeneration(s).advance(w.job_id,p,wait=True)
     job=s.store.load(w.job_id)
-    assert job.candidates[0].plan_execution.stages[0].review['state']=='unknown'
+    recovered_review=job.candidates[0].plan_execution.stages[0].review
+    assert recovered_review['state']=='unknown'
+    assert isinstance(recovered_review.get('reviewed_at'),str) and recovered_review['reviewed_at']
+    ready_events=[e for e in job.events if e.get('event')=='open_motion_checkpoint_ready' and e.get('stage')==0]
+    assert len(ready_events)==1 and ready_events[0].get('recovered') is True
     assert review_call_count(job)==1 and not registry.calls and len(p.requests)==1
+    # Repeated recovery must not reset reviewed_at or emit duplicate ready events.
+    PlanGeneration(s).advance(w.job_id,p,wait=True)
+    again=s.store.load(w.job_id)
+    assert again.candidates[0].plan_execution.stages[0].review['reviewed_at']==recovered_review['reviewed_at']
+    assert len([e for e in again.events if e.get('event')=='open_motion_checkpoint_ready' and e.get('stage')==0])==1
 
 
 def test_api_frame_preview_and_revision_bound_review(setup):

@@ -1234,3 +1234,292 @@ def test_retrospective_and_legacy_export_compute_objective_drift_metrics(chain, 
     legacy_result = legacy_export(legacy_dir, legacy_out)
     assert legacy_result['clips'][0]['drift']['frame_count'] == len(legacy_result['clips'][0]['frames'])
     assert legacy_result['clips'][0]['drift']['summary']['mean_silhouette_iou'] is not None
+
+
+def test_escalation_accounts_for_state_checkpoint_wall_time_without_double_counting(chain, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import sprite_pipeline.collaboration.checkpoints as cp_mod
+    from sprite_pipeline.collaboration.experiment import PROTOCOL
+
+    service, work, _, _, _ = chain
+    ws = OpenMotionWorkspace(service)
+    t0 = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(seconds=20)
+    t1_replay = t0 + timedelta(seconds=25)
+    t2 = t0 + timedelta(seconds=50)
+
+    # Pin the stage-0 checkpoint ready time to t0.
+    with service.store.locked_job(work.job_id) as job:
+        job.candidates[0].plan_execution.stages[0].review['reviewed_at'] = t0.isoformat()
+        for event in job.events:
+            if event.get('event') == 'open_motion_checkpoint_ready' and event.get('stage') == 0:
+                event['at'] = t0.isoformat()
+
+    def export_escalation(name, *, job_dir=None, work_data=None):
+        out = tmp_path / name
+        retrospective(
+            job_dir or service.store.job_dir(work.job_id),
+            work_data or ws.load(work.id).model_dump(mode='json'),
+            tmp_path / 'none',
+            out,
+        )
+        return json.loads((out / 'retrospective.json').read_bytes())['escalation']
+
+    before = export_escalation('before-accept-state')
+    assert before['human_checkpoint_decisions'] == 0
+    assert before['human_interventions'] == 0
+    assert before['measured_wall_decisions'] == 0
+    assert before['known_wall_seconds'] == 0.0
+
+    # PAPER-13: isolated accept_state at t0 + 20s must add 1 measured decision and 20s.
+    gates = Checkpoints(service)
+    view = gates.view(work.job_id, 1, 0)
+    monkeypatch.setattr(cp_mod, 'utc_now', lambda: t1)
+    gates.decide(
+        work.job_id, 1, 0,
+        token=view['token'],
+        note='Confirm state frame B at frame 2',
+        decision='accept_state',
+        acknowledge=True,
+        anchor_frame=2,
+    )
+    # Idempotent replay must not alter accepted_at or double-count the confirmation.
+    monkeypatch.setattr(cp_mod, 'utc_now', lambda: t1_replay)
+    gates.decide(
+        work.job_id, 1, 0,
+        token=view['token'],
+        note='Confirm state frame B at frame 2',
+        decision='accept_state',
+        acknowledge=True,
+        anchor_frame=2,
+    )
+    after_state = export_escalation('after-accept-state')
+    assert after_state['human_checkpoint_decisions'] == 1
+    assert after_state['human_interventions'] == 1
+    assert after_state['measured_wall_decisions'] == 1
+    assert after_state['known_wall_seconds'] == 20.0
+
+    # Follow-up accept on the same review cycle at t0 + 50s must count incrementally (20s + 30s = 50s).
+    monkeypatch.setattr(cp_mod, 'utc_now', lambda: t2)
+    gates.decide(
+        work.job_id, 1, 0,
+        token=view['token'],
+        note='Accept trimmed transition ending on confirmed state B',
+        decision='accept',
+        acknowledge=True,
+        anchor_frame=2,
+        acknowledge_trim=True,
+    )
+    after_accept = export_escalation('after-accept')
+    assert after_accept['human_checkpoint_decisions'] == 2
+    assert after_accept['human_interventions'] == 2
+    assert after_accept['measured_wall_decisions'] == 2
+    assert after_accept['known_wall_seconds'] == 50.0
+
+    # Edge 1: historical state_checkpoint missing accepted_at stays unmeasured; accept still measures 50s.
+    missing_ts_dir = tmp_path / 'missing-state-ts'
+    shutil.copytree(service.store.job_dir(work.job_id), missing_ts_dir)
+    rec = json.loads((missing_ts_dir / 'job.json').read_bytes())
+    rec['candidates'][0]['plan_execution']['stages'][0]['state_checkpoint'].pop('accepted_at', None)
+    (missing_ts_dir / 'job.json').write_text(json.dumps(rec), encoding='utf8')
+    missing_ts = export_escalation('export-missing-state-ts', job_dir=missing_ts_dir)
+    assert missing_ts['human_checkpoint_decisions'] == 2
+    assert missing_ts['measured_wall_decisions'] == 1
+    assert missing_ts['known_wall_seconds'] == 50.0
+
+    # Edge 2: across a repair/re-review cycle (two tokens), accept_state binds to review_history[0]
+    # and the later accept binds to the new review cycle independently (20s + 15s = 35s).
+    two_round_dir = tmp_path / 'two-round-state'
+    shutil.copytree(service.store.job_dir(work.job_id), two_round_dir)
+    rec2 = json.loads((two_round_dir / 'job.json').read_bytes())
+    stage0 = rec2['candidates'][0]['plan_execution']['stages'][0]
+    orig_review = dict(stage0['review'])
+    orig_review.pop('human_decision', None)
+    stage0['review_history'] = [orig_review]
+    t3 = t0 + timedelta(seconds=100)
+    t4 = t0 + timedelta(seconds=115)
+    stage0['review'] = {
+        **orig_review,
+        'token': 'f' * 64,
+        'reviewed_at': t3.isoformat(),
+        'human_decision': {**stage0['review']['human_decision'], 'token': 'f' * 64, 'decided_at': t4.isoformat()},
+    }
+    (two_round_dir / 'job.json').write_text(json.dumps(rec2), encoding='utf8')
+    two_round = export_escalation('export-two-round', job_dir=two_round_dir)
+    assert two_round['human_checkpoint_decisions'] == 2
+    assert two_round['measured_wall_decisions'] == 2
+    assert two_round['known_wall_seconds'] == 35.0
+
+    # Edge 3: model_only rule decisions under current protocol remain excluded from counts and wall-clock time.
+    model_only_dir = tmp_path / 'model-only-state'
+    shutil.copytree(service.store.job_dir(work.job_id), model_only_dir)
+    rec3 = json.loads((model_only_dir / 'job.json').read_bytes())
+    st3 = rec3['candidates'][0]['plan_execution']['stages'][0]
+    st3['state_checkpoint']['reviewer'] = MODEL_ONLY_REVIEWER
+    st3['review']['human_decision']['reviewer'] = MODEL_ONLY_REVIEWER
+    st3['accepted']['reviewer'] = MODEL_ONLY_REVIEWER
+    (model_only_dir / 'job.json').write_text(json.dumps(rec3), encoding='utf8')
+    work_model_only = ws.load(work.id).model_dump(mode='json')
+    work_model_only['experiment'] = {'protocol': PROTOCOL, 'arm': 'human_verified'}
+    filtered = export_escalation('export-model-only-filter', job_dir=model_only_dir, work_data=work_model_only)
+    assert filtered['human_checkpoint_decisions'] == 0
+    assert filtered['measured_wall_decisions'] == 0
+    assert filtered['known_wall_seconds'] == 0.0
+
+
+def test_interrupted_reviewing_recovery_records_wall_clock_start_without_resetting(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import patch
+    import sprite_pipeline.collaboration.checkpoints as cp_mod
+    from sprite_pipeline.collaboration.contracts import TaskSpec
+    from sprite_pipeline.collaboration.execution import PlanGeneration
+    from test_interactable_state_chain import LampPlanner, workspace_for
+
+    service, ws = workspace_for(tmp_path, 'lamp', seed=2202)
+    ws.model = LampPlanner('lamp')
+    provider = ArchiveProvider()
+    monkeypatch.setattr('sprite_pipeline.providers.get_provider', lambda *args: provider)
+    spec = TaskSpec(
+        object_type='interactable', object_id='lamp', provider='fixture',
+        description='Light the grey lens in two steps, from partly lit to fully green.',
+    )
+    work = ws.plan(ws.create(spec, 'paper14-recovery', planning_authorized=True).id)
+    work = ws.start(work.id, work.revision, work.plan_sha256)
+    engine = PlanGeneration(service)
+
+    # Interrupt right after entering reviewing, before reviewed_at or ready event is written.
+    with patch.object(Checkpoints, 'inspect'):
+        engine.advance(work.job_id, provider, wait=True)
+    with service.store.locked_job(work.job_id) as job:
+        r = job.candidates[0].plan_execution.stages[0]
+        r.state = 'reviewing'
+        r.review = {
+            'state': 'running',
+            'verdict': 'uncertain',
+            'token': Checkpoints(service).evidence(job, 1, 0)['token'],
+            'requests': [{'phase': 'observe', 'state': 'submitting'}],
+        }
+
+    t0 = datetime(2026, 11, 26, 13, 0, 0, tzinfo=timezone.utc)
+    t_repeat = t0 + timedelta(seconds=10)
+    t_decide = t0 + timedelta(seconds=30)
+
+    # First recovery persists reviewed_at = t0 and emits open_motion_checkpoint_ready once.
+    monkeypatch.setattr(cp_mod, 'utc_now', lambda: t0)
+    engine.advance(work.job_id, provider, wait=True)
+    job = service.store.load(work.job_id)
+    stage0 = job.candidates[0].plan_execution.stages[0]
+    assert stage0.state == 'awaiting_review'
+    assert stage0.review['state'] == 'unknown'
+    assert stage0.review['reviewed_at'] == t0.isoformat()
+    ready_events = [e for e in job.events if e.get('event') == 'open_motion_checkpoint_ready' and e.get('stage') == 0]
+    assert len(ready_events) == 1 and ready_events[0].get('recovered') is True
+
+    # Repeated recovery (both from awaiting_review and if forced back into reviewing with valid reviewed_at)
+    # preserves the original t0 start and does not append duplicate ready events.
+    monkeypatch.setattr(cp_mod, 'utc_now', lambda: t_repeat)
+    engine.advance(work.job_id, provider, wait=True)
+    with service.store.locked_job(work.job_id) as current:
+        current.candidates[0].plan_execution.stages[0].state = 'reviewing'
+    engine.advance(work.job_id, provider, wait=True)
+    job = service.store.load(work.job_id)
+    assert job.candidates[0].plan_execution.stages[0].review['reviewed_at'] == t0.isoformat()
+    assert len([e for e in job.events if e.get('event') == 'open_motion_checkpoint_ready' and e.get('stage') == 0]) == 1
+
+    # Human decision at t0 + 30s is measured cleanly in retrospective export.
+    gates = Checkpoints(service)
+    view = gates.view(work.job_id, 1, 0)
+    monkeypatch.setattr(cp_mod, 'utc_now', lambda: t_decide)
+    gates.decide(
+        work.job_id, 1, 0,
+        token=view['token'],
+        note='Manually verified frames after interrupted review',
+        decision='accept',
+        acknowledge=True,
+        anchor_frame=2,
+        acknowledge_trim=True,
+    )
+    out = tmp_path / 'paper14-export'
+    retrospective(service.store.job_dir(work.job_id), ws.load(work.id).model_dump(mode='json'), tmp_path / 'none', out)
+    esc = json.loads((out / 'retrospective.json').read_bytes())['escalation']
+    assert esc['human_checkpoint_decisions'] == 1
+    assert esc['measured_wall_decisions'] == 1
+    assert esc['known_wall_seconds'] == 30.0
+
+
+def test_adopt_stage_persists_reviewed_at_for_follow_up_checkpoint_decision(chain, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import sprite_pipeline.collaboration.adjustment_delivery as delivery_mod
+    import sprite_pipeline.collaboration.checkpoints as cp_mod
+
+    service, work, _, _, client = chain
+    ws = OpenMotionWorkspace(service)
+    t0 = datetime(2026, 11, 26, 14, 0, 0, tzinfo=timezone.utc)
+    t_state = t0 + timedelta(seconds=20)
+    t_adopt = t0 + timedelta(seconds=80)
+    t_accept = t0 + timedelta(seconds=95)
+
+    with service.store.locked_job(work.job_id) as job:
+        job.candidates[0].plan_execution.stages[0].review['reviewed_at'] = t0.isoformat()
+
+    # Step 1: accept_state at t0 + 20s on frame 2.
+    gates = Checkpoints(service)
+    view = gates.view(work.job_id, 1, 0)
+    monkeypatch.setattr(cp_mod, 'utc_now', lambda: t_state)
+    gates.decide(
+        work.job_id, 1, 0,
+        token=view['token'],
+        note='Confirm state frame B before local edit',
+        decision='accept_state',
+        acknowledge=True,
+        anchor_frame=2,
+    )
+
+    # Step 2: deterministic local edit on unlocked frame 1 and adopt_stage at t0 + 80s.
+    ctx = client.get('adjustments', params={'revision': 1, 'candidate': 1, 'stage': 0}).json()
+    raw = client.get('edit-source/1', params={'revision': 1, 'candidate': 1, 'stage': 0, 'token': ctx['token']}).content
+    rgb = next(p[:3] for p in Image.open(io.BytesIO(raw)).convert('RGBA').getdata() if p[3])
+    edit_body = {
+        'expected_revision': 1, 'candidate_index': 1, 'stage_index': 0, 'token': ctx['token'],
+        'request_key': 'adopt-stage-wall-clock', 'description': 'Recolor unlocked transition frame 1',
+        'palette': [{'source': '#' + bytes(rgb).hex(), 'target': '#55ff99'}],
+        'frames': [{'region': {'frame': 1, 'source_sha256': ctx['frames'][1]['sha256'], 'spans': [{'start': 0, 'length': 128 * 128}]}}],
+    }
+    created = client.post('local-frame-edits', json=edit_body)
+    assert created.status_code == 200, created.text
+    task = created.json()['adjustment']
+
+    monkeypatch.setattr(delivery_mod, 'utc_now', lambda: t_adopt)
+    adopted = client.post(
+        f"adjustments/{task['id']}/decision",
+        json={'token': task['preview_token'], 'decision': 'accept', 'note': 'Adopt local edit', 'acknowledge_warnings': True},
+    )
+    assert adopted.status_code == 200, adopted.text
+    updated_stage = service.store.load(work.job_id).candidates[0].plan_execution.stages[0]
+    assert updated_stage.review['reviewed_at'] == t_adopt.isoformat()
+
+    # Step 3: accept the updated stage at t0 + 95s (15s after adopt_stage).
+    new_view = gates.view(work.job_id, 1, 0)
+    monkeypatch.setattr(cp_mod, 'utc_now', lambda: t_accept)
+    gates.decide(
+        work.job_id, 1, 0,
+        token=new_view['token'],
+        note='Confirm edited transition ending on locked state B',
+        decision='accept',
+        acknowledge=True,
+        anchor_frame=2,
+        acknowledge_trim=True,
+    )
+
+    out = tmp_path / 'adopt-stage-export'
+    retrospective(
+        service.store.job_dir(work.job_id),
+        ws.load(work.id).model_dump(mode='json'),
+        ws.directory(work.id) / 'adjustments',
+        out,
+    )
+    esc = json.loads((out / 'retrospective.json').read_bytes())['escalation']
+    assert esc['human_checkpoint_decisions'] == 2
+    assert esc['human_adjustment_decisions'] == 1
+    assert esc['measured_wall_decisions'] == 2
+    assert esc['known_wall_seconds'] == 35.0

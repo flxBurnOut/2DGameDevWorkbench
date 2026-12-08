@@ -5,10 +5,12 @@ import socket
 import pytest
 from PIL import Image, ImageChops, ImageDraw
 
+from sprite_pipeline.coip.contracts import FileRef
 from sprite_pipeline.coip.dual_track import (EntityPalettes, PropPriors, SamplingGrid, calibrate_stage,
-    export_dual_tracks, measure_visible, owner_prompts, project_visible, repair_frame)
+    export_dual_tracks, measure_visible, merge_owner_regions, owner_prompt_parts, owner_prompts,
+    project_visible, repair_frame, track_owners)
 from sprite_pipeline.coip.frame_ops import L1Budget, align_l1
-from sprite_pipeline.coip.sam_bridge import VisibleLayers
+from sprite_pipeline.coip.sam_bridge import Prompt, Region, Segmentation, Tracking, VisibleLayers
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +49,146 @@ def test_prompts_only_use_exclusive_pixels_on_rectangular_canvas():
             assert bool(p.getpixel((i,j))[3])==(prompt.id=="prop")
     with pytest.raises(ValueError):
         owner_prompts(a,a,size)
+
+
+def detail_fixture():
+    size = (36, 17)
+    actor = layer(mask(size, (2, 4, 10, 13), (11, 8, 18, 8)), (37, 81, 114))
+    prop = layer(mask(size, (22, 2, 33, 14)), (76, 64, 63))
+    ImageDraw.Draw(prop).rectangle((25, 5, 26, 6), fill=(225, 250, 183, 255))
+    return actor, prop
+
+
+def test_auto_protrusion_and_detail_are_both_prompted_without_annotations():
+    actor, prop = detail_fixture()
+    parts = owner_prompt_parts(actor, prop, actor.size, mode="auto-subparts")
+    for role, kind, site in (("actor", "thin", (18, 8)), ("prop", "contrast", (26, 6))):
+        part, = [p for p in parts if p.owner == role and p.kind == kind and p.reference.getpixel(site)]
+        positive = [xy for xy, label in zip(part.prompt.points, part.prompt.labels, strict=True) if label]
+        assert site in positive
+        assert all(part.reference.getpixel(xy) for xy in positive)
+        other = prop if role == "actor" else actor
+        negatives = [xy for xy, label in zip(part.prompt.points, part.prompt.labels, strict=True) if not label]
+        assert any(other.getpixel(xy)[3] for xy in negatives)
+        assert all(not part.reference.getpixel(xy) for xy in negatives)
+    # RGB contrast, connectivity and ownership, independently of the sample's orientation or palette.
+    mapped = tuple(im.transpose(Image.Transpose.FLIP_LEFT_RIGHT) for im in (actor, prop))
+    alt = owner_prompt_parts(*mapped, actor.size, mode="auto-subparts")
+    assert sorted((p.owner, p.kind, p.reference.histogram()[255]) for p in alt) == sorted(
+        (p.owner, p.kind, p.reference.histogram()[255]) for p in parts)
+
+
+def test_registered_masks_validate_stage_visibility_and_semantic_ids():
+    actor, prop = detail_fixture()
+    size = actor.size
+    valid = mask(size, (25, 5, 26, 6))
+    def build(parts):
+        return owner_prompt_parts(actor, prop, size, mode="registered-parts", registered_parts=parts)
+    parts = build({"prop": {"control": valid.convert("1")}})
+    assert [(p.prompt.id, p.owner) for p in parts] == [("actor","actor"), ("prop","prop"), ("prop-control","prop")]
+    assert parts[-1].reference.tobytes() == valid.tobytes()
+    for invalid in (mask((4, 4), (0,0,1,1)), Image.new("L",size,1), mask(size,(0,0,0,0)), mask(size),
+                    valid.convert("RGB")):
+        with pytest.raises(ValueError):
+            build({"prop":{"control":invalid}})
+    for invalid in ({}, {"other":{"x":valid}}, {"prop":{"bad/name":valid}}, {"prop":{"":valid}}):
+        with pytest.raises(ValueError):
+            build(invalid)
+    with pytest.raises(ValueError, match="only"):
+        owner_prompts(actor, prop, size, mode="auto-subparts", registered_parts={"prop":{"test":valid}})
+    # A registration of all visible material should not compete against a second identical object.
+    material = build({"prop":{"material":prop.getchannel("A")}})
+    assert [p.prompt.id for p in material] == ["actor","prop-material"]
+
+
+def test_sam_budget_includes_parent_parts_and_all_point_labels():
+    actor, prop = detail_fixture()
+    def options(n):
+        return {"mode":"registered-parts","registered_parts":{"prop":{
+            f"piece-{i}":mask(actor.size, (23+i%9,3+i//9,23+i%9,3+i//9)) for i in range(n)}}}
+    prompts = owner_prompts(actor,prop,actor.size,**options(30))
+    assert len(prompts) == len({p.id for p in prompts}) == 32
+    assert all(1 <= len(p.points) == len(p.labels) <= 32 for p in prompts)
+    with pytest.raises(ValueError, match="32-part"):
+        owner_prompts(actor,prop,actor.size,**options(31))
+    # Whole-material IDs replace parents and do not consume two extra slots.
+    full = options(30)
+    full["registered_parts"]["prop"]["body"] = prop.getchannel("A")
+    full["registered_parts"]["actor"] = {"body": actor.getchannel("A")}
+    assert len(owner_prompts(actor, prop, actor.size, **full)) == 32
+    with pytest.raises(ValueError):
+        Prompt(id="oversize", points=((1.,1.),)*33, labels=(1,)*33)
+
+
+def test_owner_union_uses_worker_predictions_and_retains_ambiguous_pixels(tmp_path):
+    actor, prop = detail_fixture()
+    parts = owner_prompt_parts(actor, prop, actor.size, mode="registered-parts",
+                               registered_parts={"actor":{"tip":mask(actor.size,(17,8,18,8))}})
+    def region(k, state, rect):
+        p = tmp_path/(k+".png")
+        mask(actor.size, rect).save(p)
+        return Region(id=k, mask=FileRef.capture(tmp_path,p), state=state)
+    regs = (region("actor","estimated",(5,6,6,6)), region("actor-tip","estimated",(7,6,8,6)),
+            region("prop","estimated",(8,6,9,6)))
+    owners = merge_owner_regions(tmp_path,parts,regs[::-1],actor.size)
+    obs = measure_visible(Image.new("RGBA",actor.size,"white"), owners["actor"],owners["prop"],mask(actor.size))
+    assert obs.measured.actor.getpixel((7,6))[3] and obs.measured.prop.getpixel((9,6))[3]
+    assert obs.measured.unresolved.getpixel((8,6)) == 255
+    assert not obs.measured.actor.getpixel((8,6))[3] and not obs.measured.prop.getpixel((8,6))[3]
+    hidden = merge_owner_regions(tmp_path,parts,(regs[0],regs[1].model_copy(update={"state":"occluded"}),regs[2]),actor.size)
+    assert not hidden["actor"].getpixel((7,6))
+    for bad in (regs[:2],(regs[0],regs[0],regs[2])):
+        with pytest.raises(ValueError, match="IDs"):
+            merge_owner_regions(tmp_path,parts,bad,actor.size)
+
+
+@pytest.mark.parametrize("mode", ["whole", "registered-parts", "auto-subparts"])
+def test_worker_receipt_is_the_exclusive_tracking_seed(tmp_path,mode):
+    actor,prop = detail_fixture()
+    start = tmp_path/"start.png"
+    Image.alpha_composite(prop,actor).save(start)
+    ref = FileRef.capture(tmp_path,start)
+    returned = []
+    class LocalStub:
+        root = tmp_path
+        def segment(self,source,prompts,*,semantics_origin):
+            returned.append((prompts,semantics_origin))
+            regions = []
+            for i,prompt in enumerate(prompts):
+                path = tmp_path/(prompt.id+".png")
+                mask(actor.size,(i,0,i,0)).save(path)
+                regions.append(Region(id=prompt.id,mask=FileRef.capture(tmp_path,path),state="proposed"))
+            receipt = Segmentation(source=source,receipt=ref,regions=tuple(regions))
+            returned.append(receipt)
+            return receipt
+        def track(self,initial,frames,fps,*,corrections):
+            assert initial is returned[-1] and frames==(ref,) and not corrections
+            return Tracking(sources=frames,receipt=ref,frames=(initial.regions,))
+    kw = {} if mode=="whole" else {"mode":mode}
+    if mode=="registered-parts":
+        kw["registered_parts"] = {"prop":{"control":mask(actor.size,(25,5,26,6))}}
+        with pytest.raises(ValueError,match="semantics_origin"):
+            track_owners(LocalStub(),(ref,),actor,prop,24,**kw)
+        kw["semantics_origin"] = "independent registered control"
+    run = track_owners(LocalStub(),(ref,),actor,prop,24,**kw)
+    assert run.prompts == returned[0][0]
+    if mode=="whole":
+        assert run.prompts == owner_prompts(actor,prop,actor.size) and len(run.prompts)==2
+        assert returned[0][1]=="alpha of registered independent actor/prop originals"
+    elif mode=="registered-parts":
+        assert returned[0][1] == kw["semantics_origin"]
+    predicted = merge_owner_regions(tmp_path,run.parts,run.playback.frames[0],actor.size)
+    assert sum(im.histogram()[255] for im in predicted.values()) == len(run.parts)
+    assert all(not im.getpixel((26,6)) for im in predicted.values())
+    assert run.owner_masks(tmp_path, frame_index=0)["actor"].tobytes() == predicted["actor"].tobytes()
+    with pytest.raises(IndexError):
+        run.owner_masks(tmp_path, frame_index=-1)
+    held_out = owner_prompt_parts(actor, prop, actor.size, mode="registered-parts",
+                                  registered_parts={"prop":{"heldout":mask(actor.size,(25,5,26,6))}})
+    recall = run.initial_recall(tmp_path, held_out)
+    assert recall["actor"]["owner_recall"] == recall["prop"]["exclusive_recall"] == 0
+    assert recall["prop-heldout"]["target_pixels"] == 4
+    assert recall["prop-heldout"]["part_recall"] is None and recall["prop-heldout"]["owner_hits"] == 0
 
 
 def test_large_grid_roundtrip_is_coordinate_only():

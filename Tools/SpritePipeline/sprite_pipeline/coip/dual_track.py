@@ -8,7 +8,7 @@ import json
 from math import dist, isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Collection, Literal, Sequence
+from typing import Collection, Literal, Mapping, Sequence
 
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 from pixel_prop.quantize import palette_search
@@ -16,10 +16,10 @@ from pixel_prop.quantize import palette_search
 from .backends import _blob
 from .contracts import FileRef
 from .frame_ops import L1Alignment, L1Budget, align_l1, detect_static_changes, restore_static, safe_static_mask
-from .gates import clean_unresolved, palette
+from .gates import clean_unresolved, components, palette
 from .pixelize import pixelize_frames
-from .sam_bridge import Correction, Prompt, SamBridge, Segmentation, Tracking, VisibleLayers, _binary, restore_hidden_prop, split_visible
-from .stage_ops import visible_mask
+from .sam_bridge import Correction, Prompt, Region, SamBridge, Segmentation, Tracking, VisibleLayers, _binary, restore_hidden_prop, split_visible
+from .stage_ops import part_mask, visible_mask
 from .vidu_export import write_sprite_files
 
 Size = tuple[int, int]
@@ -52,14 +52,14 @@ class SamplingGrid:
         return _binary(mask, self.working).resize(self.native, Image.Resampling.NEAREST)
 
 
-def _interior_points(mask):
+def _interior_points(mask, *, erode=True, limit=5):
     box = mask.getbbox()
     if box is None:
         raise ValueError("each reference needs visible material")
     # Prefer interior samples, including on thin parts. Farthest-point sampling in
     # normalized sprite bounds keeps a large torso from taking every point.
     pad = ImageOps.expand(mask, 1)
-    depth = pad.filter(ImageFilter.MinFilter(3)).crop((1, 1, mask.width+1, mask.height+1))
+    depth = pad.filter(ImageFilter.MinFilter(3)).crop((1, 1, mask.width+1, mask.height+1)) if erode else mask
     pool = depth if depth.getbbox() else mask
     xs = [(x, y) for y in range(box[1], box[3]) for x in range(box[0], box[2]) if pool.getpixel((x,y))]
     w, h = box[2]-box[0], box[3]-box[1]
@@ -67,40 +67,201 @@ def _interior_points(mask):
         return ((p[0]-q[0])/w)**2 + ((p[1]-q[1])/h)**2
     center = ((box[0]+box[2]-1)/2, (box[1]+box[3]-1)/2)
     chosen = [min(xs, key=lambda p: distance(p, center))]
-    for _ in range(min(4, len(xs)-1)):
+    for _ in range(min(limit, len(xs))-1):
         chosen.append(max(xs, key=lambda p: min(distance(p, q) for q in chosen)))
     return chosen
 
 
-def owner_prompts(actor_start: Image.Image, prop_start: Image.Image, size: Size) -> tuple[Prompt, Prompt]:
-    """Project true alpha bounds and exclusively owned positive/negative points into SAM pixels."""
+PromptMode = Literal["whole", "auto-subparts", "registered-parts"]
+RegisteredParts = Mapping[str, Mapping[str, Image.Image]]
+
+
+@dataclass(frozen=True)
+class OwnerPart:
+    """The reference region is for prompt construction and recall, never a SAM prediction."""
+    owner: Literal["actor", "prop"]
+    kind: str
+    prompt: Prompt
+    reference: Image.Image = field(repr=False, compare=False)
+
+
+def _auto_regions(image, exclusive):
+    """Rank thin opening residuals and locally contrasting connected colour regions on the source grid."""
+    w, h = exclusive.size
+    padded = ImageOps.expand(exclusive, 2)
+    opened = padded.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3)).crop((2, 2, w+2, h+2))
+    thin = components(ImageChops.subtract(exclusive, opened))
+    rgb = image.convert("RGB")
+    pixels = rgb.load()
+    # Build the palette from this owner's visible pixels only. Transparent padding
+    # and the opposite owner's materials cannot influence the quantization.
+    sites = [(x, y) for y in range(h) for x in range(w) if exclusive.getpixel((x, y))]
+    sample = Image.new("RGB", (len(sites), 1))
+    sample.putdata([pixels[p] for p in sites])
+    indices = sample.quantize(colors=8, dither=Image.Dither.NONE)
+    clusters = {}
+    for site, index in zip(sites, indices.tobytes(), strict=True):
+        if index not in clusters:
+            clusters[index] = Image.new("L", exclusive.size)
+        clusters[index].putpixel(site, 255)
+    contrast = []
+    for cluster in clusters.values():
+        for region in components(cluster):
+            if not 2 <= len(region) <= len(sites) / 2:
+                continue
+            # Contrast across a real shared edge, not across transparency.
+            differences = [dist(pixels[x,y], pixels[nx,ny]) for x,y in sorted(region)
+                           for nx,ny in ((x-1,y),(x+1,y),(x,y-1),(x,y+1))
+                           if 0 <= nx < w and 0 <= ny < h and exclusive.getpixel((nx,ny)) and (nx,ny) not in region]
+            if differences:
+                strength = sum(differences) / len(differences)
+                if strength >= 48:
+                    contrast.append((strength * len(region)**.25, min(region), region))
+    contrast.sort(key=lambda row: (-row[0], row[1]))
+    chosen = []
+    groups = (("thin", (r for r in thin if 2 <= len(r) < len(sites))),
+              ("contrast", (row[2] for row in contrast)))
+    for kind, candidates in groups:
+        accepted = 0
+        for region in candidates:
+            if any(len(region & prev) >= .75 * min(len(region), len(prev)) for prev in chosen):
+                continue
+            mask = Image.new("L", exclusive.size)
+            for xy in region:
+                mask.putpixel(xy, 255)
+            accepted += 1
+            chosen.append(region)
+            yield f"{kind}-{accepted}", kind, mask
+            if accepted == 2:
+                break
+
+
+def owner_prompt_parts(actor_start: Image.Image, prop_start: Image.Image, size: Size, *,
+                       mode: PromptMode = "whole", registered_parts: RegisteredParts | None = None) -> tuple[OwnerPart, ...]:
+    """Project independent first-state originals into the SAM grid. Registered masks use the same sprite stage."""
     if actor_start.size != prop_start.size:
         raise ValueError("registered origins must share the stage")
+    if mode not in ("whole", "auto-subparts", "registered-parts") or (registered_parts is not None) != (mode == "registered-parts"):
+        raise ValueError("supply registered_parts only in registered-parts mode")
+    if registered_parts is not None:
+        if (set(registered_parts) - {"actor", "prop"} or
+                not all(isinstance(group, Mapping) and all(isinstance(k, str) and k for k in group)
+                        for group in registered_parts.values()) or
+                not 1 <= sum(map(len, registered_parts.values())) <= 32):
+            raise ValueError("expected named actor/prop masks within the 32-part SAM budget")
     grid = SamplingGrid(actor_start.size, size)
-    masks = [visible_mask(im.convert("RGBA")) for im in (actor_start, prop_start)]
+    images = (actor_start, prop_start)
+    masks = [visible_mask(im.convert("RGBA")) for im in images]
     shared = ImageChops.darker(*masks)
-    sites = [_interior_points(ImageChops.subtract(mask, shared)) for mask in masks]
-    prompts = []
+    exclusive = [ImageChops.subtract(mask, shared) for mask in masks]
+    sites = [_interior_points(mask) for mask in exclusive]
+    parts = []
     for i, name in enumerate(("actor", "prop")):
-        l,t,r,b = masks[i].getbbox()
-        box = (l*size[0]/grid.native[0], t*size[1]/grid.native[1], r*size[0]/grid.native[0], b*size[1]/grid.native[1])
-        points = tuple(tuple(min(n-1,max(0,v)) for v,n in zip(grid.point(p),size)) for p in sites[i]+sites[1-i])
-        prompt = Prompt(id=name, box=box, points=points, labels=(1,)*len(sites[i])+(0,)*len(sites[1-i]))
-        prompt.check(size)
-        prompts.append(prompt)
-    return tuple(prompts)
+        regions = [(name, "whole", masks[i])]
+        if mode == "registered-parts":
+            for key, source in sorted(registered_parts.get(name, {}).items()):
+                ref = part_mask(source, masks[i])
+                if not ref.getbbox():
+                    raise ValueError("registered part needs visible pixels")
+                regions.append((f"{name}-{key}", "registered", ref))
+            # A whole-material registration (e.g. a single rigid body) should
+            # use one SAM ID, not compete against an identical parent object.
+            if any(ref.tobytes() == masks[i].tobytes() for _,_,ref in regions[1:]):
+                regions.pop(0)
+        elif mode == "auto-subparts":
+            regions.extend((f"{name}-{key}", kind, ref) for key,kind,ref in _auto_regions(images[i], exclusive[i]))
+        for part_id, kind, ref in regions:
+            l,t,r,b = ref.getbbox()
+            box = (l*size[0]/grid.native[0], t*size[1]/grid.native[1], r*size[0]/grid.native[0], b*size[1]/grid.native[1])
+            positive, negative = sites[i], sites[1-i]
+            if kind != "whole" and ref.tobytes() != masks[i].tobytes():
+                positive = _interior_points(ImageChops.subtract(ref, shared), erode=False)
+                # Support a small part against a same-owner surround as well as
+                # the other entity. Neither the box nor a point claims a pixel.
+                rim = ImageChops.darker(ref.filter(ImageFilter.MaxFilter(5)), ImageChops.subtract(exclusive[i], ref))
+                if rim.getbbox():
+                    negative = negative + _interior_points(rim, erode=False, limit=3)
+            points = tuple(tuple(min(n-1,max(0,v)) for v,n in zip(grid.point(p),size)) for p in positive+negative)
+            prompt = Prompt(id=part_id, box=box, points=points, labels=(1,)*len(positive)+(0,)*len(negative))
+            prompt.check(size)
+            parts.append(OwnerPart(name, kind, prompt, ref))
+    if len(parts) > 32:
+        raise ValueError("combined parents and registered regions exceed the 32-part SAM budget")
+    return tuple(parts)
+
+
+def owner_prompts(actor_start: Image.Image, prop_start: Image.Image, size: Size, *, mode: PromptMode = "whole",
+                  registered_parts: RegisteredParts | None = None) -> tuple[Prompt, ...]:
+    parts = owner_prompt_parts(actor_start, prop_start, size, mode=mode, registered_parts=registered_parts)
+    return tuple(part.prompt for part in parts)
+
+
+def merge_owner_regions(root: Path, parts: Sequence[OwnerPart], regions: Sequence[Region], size: Size):
+    """Union verified visible predictions within each owner. Cross-owner intersections stay intact."""
+    owners = {part.prompt.id: part.owner for part in parts}
+    if len(owners) != len(parts) or len(regions) != len(owners) or {r.id for r in regions} != owners.keys():
+        raise ValueError("SAM region IDs differ from requested parts")
+    masks = {role: Image.new("L", size) for role in ("actor", "prop")}
+    for region in regions:
+        with Image.open(BytesIO(region.mask.read_bytes(root))) as im:
+            mask = _binary(im, size)
+        if region.state in ("proposed", "estimated"):
+            owner = owners[region.id]
+            masks[owner] = ImageChops.lighter(masks[owner], mask)
+    return masks
 
 
 @dataclass(frozen=True)
 class OwnerTracking:
     grid: SamplingGrid
-    prompts: tuple[Prompt, Prompt]
+    prompts: tuple[Prompt, ...]
     initial: Segmentation
     playback: Tracking
+    parts: tuple[OwnerPart, ...] = ()
+
+    def owner_masks(self, root: Path, *, frame_index: int | None = None) -> dict[str, Image.Image]:
+        """Project the genuine initial segment or playback regions to two independent owner masks."""
+        if frame_index is not None and not 0 <= frame_index < len(self.playback.frames):
+            raise IndexError("outside SAM playback")
+        regions = self.initial.regions if frame_index is None else self.playback.frames[frame_index]
+        return merge_owner_regions(root, self.parts, regions, self.grid.working)
+
+    def initial_recall(self, root: Path, targets: Sequence[OwnerPart] = ()) -> dict:
+        """Evaluate prompt regions or matched held-out subregions using only the real segment receipt."""
+        owners = self.owner_masks(root)
+        exclusive = {owner: ImageChops.subtract(mask, owners["prop" if owner == "actor" else "actor"])
+                     for owner, mask in owners.items()}
+        # A registered part covering the whole entity can legitimately replace its parent ID.
+        references = {}
+        for part in self.parts:
+            old = references.get(part.owner)
+            references[part.owner] = part.reference if old is None else ImageChops.lighter(old, part.reference)
+        regions = {part.prompt.id: (part.owner, part.reference) for part in (*self.parts, *targets)}
+        regions.update({owner: (owner, ref) for owner, ref in references.items()})
+        actual = {r.id: r for r in self.initial.regions}
+        rows = {}
+        for key, (owner, ref) in regions.items():
+            truth = ref.resize(self.grid.working, Image.Resampling.NEAREST)
+            count = truth.histogram()[255]
+            if not count:
+                raise ValueError("evaluation region has no pixels on the working grid")
+            hits = ImageChops.darker(truth, owners[owner]).histogram()[255]
+            exclusive_hits = ImageChops.darker(truth, exclusive[owner]).histogram()[255]
+            region = actual.get(key)
+            part_hits = None
+            if region is not None:
+                with Image.open(BytesIO(region.mask.read_bytes(root))) as im:
+                    part_hits = ImageChops.darker(truth, im.convert("L")).histogram()[255] if region.state == "proposed" else 0
+            rows[key] = dict(target_pixels=count, owner_hits=hits, owner_recall=hits/count,
+                             exclusive_hits=exclusive_hits, exclusive_recall=exclusive_hits/count,
+                             part_recall=None if part_hits is None else part_hits/count)
+        return rows
 
 
 def track_owners(bridge: SamBridge, frames: Sequence[FileRef], actor_start: Image.Image, prop_start: Image.Image,
-                 fps: float, *, working_size: Size | None = None, corrections: Sequence[Correction] = ()) -> OwnerTracking:
+                 fps: float, *, working_size: Size | None = None, corrections: Sequence[Correction] = (),
+                 mode: PromptMode = "whole", registered_parts: RegisteredParts | None = None,
+                 semantics_origin: str | None = None) -> OwnerTracking:
     """Corrections use the declared working grid. The first decoded frame is also initialization context."""
     if not frames:
         raise ValueError("empty video")
@@ -116,10 +277,15 @@ def track_owners(bridge: SamBridge, frames: Sequence[FileRef], actor_start: Imag
                 im.convert("RGBA").resize(grid.working, Image.Resampling.BOX).save(buf, format="PNG")
                 ref = _blob(bridge.root, buf.getvalue(), "png")
         sources.append(ref)
-    prompts = owner_prompts(actor_start, prop_start, grid.working)
-    initial = bridge.segment(sources[0], prompts, semantics_origin="alpha of registered independent actor/prop originals")
+    parts = owner_prompt_parts(actor_start, prop_start, grid.working, mode=mode, registered_parts=registered_parts)
+    prompts = tuple(p.prompt for p in parts)
+    if mode == "registered-parts" and not (semantics_origin and semantics_origin.strip()):
+        raise ValueError("registered parts require an explicit semantics_origin")
+    origin = semantics_origin or ("alpha of registered independent actor/prop originals" if mode == "whole"
+                                  else "first-state independent RGB and alpha: thin protrusions and local colour contrast")
+    initial = bridge.segment(sources[0], prompts, semantics_origin=origin)
     playback = bridge.track(initial, tuple(sources), fps, corrections=tuple(corrections))
-    return OwnerTracking(grid, prompts, initial, playback)
+    return OwnerTracking(grid, prompts, initial, playback, parts)
 
 
 def _masked(image, mask):

@@ -49,7 +49,26 @@ try {
     assert.equal(currentWorkbenchPage('/tools/interactable-motion').tool.id, 'interactable-motion');
     assert.deepEqual(workspaceGroups.find((group) => group.id === 'interactable').tools.map((tool) => tool.id), ['interactable-motion', 'interactable-editor']);
   });
-  const { selectEventAsset } = await server.ssrLoadModule('/components/interaction-event/client.ts');
+  const { freezeBlocker, initial, selectEventAsset } = await server.ssrLoadModule('/components/interaction-event/client.ts');
+  test('event freeze explains missing input and geometry errors without blocking on contact distance', () => {
+    const actor = { sha256: 'a'.repeat(64) };
+    const prop = { sha256: 'b'.repeat(64) };
+    const draft = { ...initial, actor, prop, intent: '向右推开门' };
+    const preview = { valid: true, contact: { distance_px: 5.4, codes: ['CONTACT_TOO_FAR'] } };
+    assert.match(freezeBlocker(initial).message, /角色和交互物/);
+    assert.match(freezeBlocker({ ...initial, actor }).message, /交互物/);
+    assert.match(freezeBlocker({ ...initial, prop }).message, /角色/);
+    for (const intent of ['', '  \n　']) {
+      const blocker = freezeBlocker({ ...draft, intent }, preview);
+      assert.match(blocker.message, /填写交互意图/);
+      assert.equal(blocker.focusIntent, true);
+    }
+    assert.match(freezeBlocker(draft).message, /正在计算/);
+    assert.match(freezeBlocker(draft, { valid: false, code: 'OVERLAP' }).message, /重叠/);
+    assert.match(freezeBlocker(draft, { valid: false, code: 'BOUNDS' }).message, /舞台/);
+    assert.match(freezeBlocker(draft, { valid: false, message: '预览失败' }).message, /未通过/);
+    assert.equal(freezeBlocker(draft, preview), null);
+  });
   test('event picker binds the current asset revision, reports rejection, and accepts the next selection', async () => {
     const previous = globalThis.fetch;
     const controller = new AbortController();

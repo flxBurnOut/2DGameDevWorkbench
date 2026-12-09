@@ -12,6 +12,7 @@ import { Playback } from './playback';
 import {
   bridgeIdentity,
   eventCall,
+  freezeBlocker,
   imageUrl,
   initial,
   source,
@@ -62,7 +63,7 @@ function InitialPair({ preview, draft }: { preview?: Preview; draft: Draft }) {
           ? '角色与物件像素重叠，请调整间距或终态站位。'
           : preview.code === 'BOUNDS'
             ? '物件或角色超出舞台，请缩小位移、间距或扩大舞台。'
-            : preview.message}
+            : preview.message || '预览失败，请检查素材和站位。'}
       </div>
     );
   const [w, h] = draft.size;
@@ -102,13 +103,13 @@ function InitialPair({ preview, draft }: { preview?: Preview; draft: Draft }) {
           </figure>
         ))}
       </div>
-      <p className={preview.contact.codes.length ? 'ev-warning' : 'ev-note'}>
+      <p className="ev-note">
         {distance == null
-          ? '接触部位未覆盖可见像素，当前距离 unknown。'
+          ? '框选区域未覆盖可见像素，接触距离未知，不影响冻结。'
           : '首帧框选区域最近距离 ' +
             distance.toFixed(1) +
             ' px' +
-            (distance > 2 ? '，两者尚未接触。' : '。')}
+            (distance > 2 ? '，两者尚未接触，不影响冻结。' : '。')}
         {preview.contact.closest_pair
           ?.map((p) => ' (' + p.join(', ') + ')')
           .join(' ↔ ')}
@@ -138,6 +139,7 @@ export function EventWorkspace() {
   const [busy, setBusy] = useState(true);
   const [approval, setApproval] = useState('');
   const [workspace, setWorkspace] = useState('');
+  const intentInput = useRef<HTMLTextAreaElement>(null);
   const generation = useRef(0);
   const invalidation = useRef<Promise<void>>(Promise.resolve());
   const frozen = event?.state === 'frozen';
@@ -146,6 +148,7 @@ export function EventWorkspace() {
     Boolean(event && !['draft', 'frozen', 'stale'].includes(event.state)) ||
     Boolean(draft.sample);
   const complete = !!(draft.actor && draft.prop);
+  const blocker = freezeBlocker(draft, preview);
   const spec = complete
     ? ({ ...draft, intent: draft.intent.trim() || '摆位预览' } as EventSpec)
     : undefined;
@@ -262,7 +265,7 @@ export function EventWorkspace() {
         })
         .catch((err) => {
           if (!request.signal.aborted && generation.current === current)
-            setError(err.message);
+            setPreview({ valid: false, message: err.message });
         });
     }, 120);
     return () => {
@@ -313,7 +316,7 @@ export function EventWorkspace() {
     setLocation();
   }
   async function freeze() {
-    if (!spec || !preview?.valid) return;
+    if (!spec || blocker) return;
     await invalidation.current;
     const pin = await bridgeIdentity();
     const row = await eventCall<EventData>({
@@ -510,8 +513,15 @@ export function EventWorkspace() {
                 <small>拖动框调整位置，框外拖动或按住 Shift 重画部件框。</small>
               )}
               <label className="ev-intent">
-                交互意图
+                <span>
+                  交互意图
+                  <span className="ev-required" aria-hidden="true">
+                    必填
+                  </span>
+                </span>
                 <textarea
+                  ref={intentInput}
+                  required
                   rows={3}
                   maxLength={700}
                   value={draft.intent}
@@ -729,13 +739,29 @@ export function EventWorkspace() {
                     确认并生成
                   </button>
                 ) : !event || nextState === 'draft' ? (
-                  <button
-                    className="wb-button wb-primary"
-                    disabled={!draft.intent.trim() || !preview?.valid}
-                    onClick={() => void run(freeze)}
-                  >
-                    冻结预览 <ArrowRight size={16} />
-                  </button>
+                  <>
+                    <output id="ev-freeze-hint" className="ev-note">
+                      {blocker?.focusIntent ? (
+                        <button
+                          type="button"
+                          className="ev-intent-jump"
+                          onClick={() => intentInput.current?.focus()}
+                        >
+                          {blocker.message}
+                        </button>
+                      ) : (
+                        blocker?.message
+                      )}
+                    </output>
+                    <button
+                      className="wb-button wb-primary"
+                      disabled={!!blocker}
+                      aria-describedby={blocker ? 'ev-freeze-hint' : undefined}
+                      onClick={() => void run(freeze)}
+                    >
+                      冻结预览 <ArrowRight size={16} />
+                    </button>
+                  </>
                 ) : (
                   <>
                     <output>

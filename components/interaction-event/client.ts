@@ -35,10 +35,11 @@ export type Draft = Omit<EventSpec, 'actor' | 'prop'> & {
   actor?: Source;
   prop?: Source;
 };
-export type Preview = {
-  valid: boolean;
-  message?: string;
-  code?: string;
+export type Preview =
+  | { valid: false; code?: string; message?: string }
+  | ReadyPreview;
+type ReadyPreview = {
+  valid: true;
   start: string;
   end: string;
   pivot: Point;
@@ -56,6 +57,28 @@ export type Preview = {
     codes: string[];
   } | null;
 };
+
+// Contact distance is advisory. Only the local geometry check blocks a pose.
+export function freezeBlocker(
+  draft: Draft,
+  preview?: Preview,
+): { message: string; focusIntent?: boolean } | null {
+  if (!draft.actor && !draft.prop) return { message: '请先选择角色和交互物' };
+  if (!draft.actor) return { message: '请选择角色' };
+  if (!draft.prop) return { message: '请选择交互物' };
+  if (preview && !preview.valid) {
+    if (preview.code === 'OVERLAP')
+      return { message: '请先消除角色与物件的重叠' };
+    if (preview.code === 'BOUNDS')
+      return { message: '请先将角色和物件移回舞台内' };
+    return { message: '预览未通过，请查看上方提示' };
+  }
+  if (!draft.intent.trim())
+    return { message: '请先填写交互意图', focusIntent: true };
+  if (!preview) return { message: '正在计算首末帧…' };
+  return null;
+}
+
 export type EventData = {
   id: string;
   revision: number;

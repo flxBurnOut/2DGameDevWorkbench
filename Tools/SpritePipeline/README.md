@@ -1,391 +1,111 @@
-# Pixel Sprite Generation Harness (V0.1)
+# SpritePipeline · Character, prop and interaction animation
 
-[中文说明](README.zh-CN.md)
+[中文说明](README.zh-CN.md) · [Forge](../../README.md) · [Documentation](../../docs/README.md)
 
-This local harness turns transparent character reference art and an action spec
-into auditable PNG animation candidates, deterministic QA previews, and a staged
-Godot-compatible Sprite Sheet. It follows the repository plan while keeping the
-core independent from any one operator interface.
+SpritePipeline is the local Python animation service for Forge. It manages single-subject motion plans, candidates, review and export. For a **COIP interaction event**, it places two independent references on a shared stage, freezes the starting and ending images, generates the motion in one shot and attempts to separate it into synchronized transparent tracks.
 
-The same `SpritePipelineService` is used by:
+## Choose a workflow
 
-- PixelLab Animate with Text V3 or an offline diagnostic provider;
-- a JSON-only command line designed for direct Codex orchestration;
-- a loopback REST API for another tool or script;
-- a seven-page, project-guided Gradio operator page.
+| Goal | Entry point | Output |
+| --- | --- | --- |
+| Make a character interact with an object | **交互事件** in the Forge header or the [event commands](../../docs/agent-client-tools.md#交互事件) | A playback package, persistent object end state, preview and measurements |
+| Animate one character | [Character animation](../../docs/sprite-generator.md) | Staged candidates, review, [selected-frame edits](../../docs/motion-adjustments.md), PNG and Godot SpriteFrames |
+| Animate a prop between states | [Prop animation](../../docs/workbench-interface.md#交互物动画) | States and transitions that can be written back to the interactable editor |
+| Inspect two existing clips together | [Joint preview](../../docs/sprite-generator.md#联合预览) in character review | Versioned placement, timing and observations without generating new frames |
+| Compare methods, backends or measurements | `python -m sprite_pipeline.coip.cli` | An isolated experiment directory, request ledger, scores and offline reports |
+| Reopen a legacy job or edit individual pixels | Native Gradio UI or `cli.py` | Existing presets, saved jobs and per-frame review |
 
-It never writes into formal game asset directories or mixes normal user data
-with source code. Runtime jobs and user character packages default to
-`%LOCALAPPDATA%\SpritePipeline`; approved exports default to
-`Documents\SpritePipeline\Exports`. Passing `--root` explicitly enables
-portable/test mode.
+## Install and start
 
-## Implemented scope
+Run these commands from the **repository root** with Node.js 22.13+ and Python 3.11+. The separate [SAM 2.1 runtime](../VisualStructure/README.md) needs Python 3.12. For video decoding and the offline exercise, put `ffmpeg` and `ffprobe` on PATH.
 
-- Versioned character/action presets with strict 64×64 or 128×128 cells.
-- Durable JSON jobs, reference checksums, prompt snapshots, seeds, provider job
-  IDs, redacted request/response records, usage, review state, and export hashes.
-- PixelLab V3 submission and bounded background polling using the current
-  official REST contract.
-- Serial candidate generation; no credit-bearing POST retry after an ambiguous
-  transport result.
-- Live quota checks and an OS-backed cross-process lock around each chargeable
-  submission, shared by the UI, REST API, and CLI.
-- Documented dynamic unit estimation:
-  `ceil(width * height * provider_frame_count / 65536)`. A 128x128,
-  4/8/16-frame candidate costs approximately 1/2/4 subscription units.
-- Idempotent task creation, append-only task revisions, background restart
-  recovery, atomic result publication, and committed frame checksums.
-- Successful responses with a different image count preserve every valid frame,
-  surface a review warning, and pad the final project-width grid with transparent
-  trailing cells instead of discarding paid output.
-- Offline `fixture` provider for end-to-end diagnostics without a token. Its
-  output is always marked `diagnostic_only` and is not production animation.
-- Import from ordered PNG directories, animated GIFs, regular Sprite Sheets,
-  and manifest-mapped sparse project sheets.
-- Hard QA gates for count, dimensions, corruption, blank content, source alpha,
-  configurable consecutive duplicate runs, and high-confidence abrupt
-  frame-to-frame position jumps.
-- Character-level warning thresholds for safe margins, area drift, centroid
-  jumps, palette deviation, loop closure, and grounded baseline drift.
-- Original/enlarged GIFs, enlarged indexed grid, adjacent-frame onion skins,
-  project reference lines, and a preview sheet.
-- Explicit per-frame review, replay-on-demand, a full repair timeline with pending, approved,
-  repair-requested, modified, and blocking states, previous/next-problem
-  navigation, keep-without-edit for falsely flagged or acceptable frames,
-  a lossless in-browser pixel editor, unlimited local manual
-  versions, two separately bounded external replacements per bad
-  frame, and deterministic staged export.
-- Exported PNG, preview GIF, recipe JSON, and QA JSON.
-- A progressively disclosed project UI whose default path is Start → 1 Generate
-  (including reference import) → 2 Playback Review → optional 3 Frame Repair →
-  4 Export.
-  Every stage provides an explicit next action; approval opens and populates
-  Export automatically. Recovery, raw records, existing-sheet import, and
-  external whole-frame replacement remain available in clearly labelled
-  secondary panels. The Asset Library and Settings sit outside the main path.
-- A bundled Dreamweaver / Cyber Warrior profile: 128×128 RGBA cells, four
-  columns, anchor (64,106), and a uniform sixteen-frame 4x4 / 512x512 output
-  sheet for every new action while retaining project timing and filenames.
-- Eleven bundled action templates. The project UI exposes idle, walk, jump,
-  ground attack, air attack, hurt, backward evade, and defeated; three generic
-  templates remain available to API/CLI users.
-- Every bundled action now requests and exports sixteen frames. The generic
-  import/recovery path still preserves valid non-sixteen and sparse legacy
-  sheets instead of discarding existing or already-paid artwork.
-
-PixelLab Edit Animation V2 supports human-requested frame repair with a preview
-and explicit adoption. Automatic repair and GPT-Image-2 repair are not enabled.
-The built-in editor already provides exact RGBA pencil and an
-eraser that clears both generated and newly painted pixels to transparent black,
-eyedropper, exact four-connected fill, rectangular selection with integer-pixel
-nudge, opt-in previous/next onion skins that are temporarily hidden while erasing,
-position deltas, integer zoom, a non-exported
-pixel grid, pan, undo/redo, bounded crash-recovery drafts, and verified manual
-versions. Manual-save and QA status are reported separately, so a durable
-version cannot be misreported as lost when a later preview check fails. A
-repaired PNG can still be inserted with the separately bounded `replace-frame`
-fallback. `replace-frame` also requires the source frame's captured SHA-256, so
-an external editor cannot silently overwrite a newer version.
-
-Drafts retain both the base and edited RGBA buffers. If another window changes
-the durable frame, recovery performs a three-way pixel merge and only applies
-non-conflicting changes; editing stays locked until the recovery choice is
-resolved. Every page instance has an independent draft slot, preventing cloned
-or late-closing tabs from overwriting each other. External replacement uploads
-are likewise bound to the job, candidate, frame, and base SHA-256 captured when
-the file was selected, and are cleared whenever that repair context changes.
-
-Successful QA records its algorithm version. A candidate approved under an
-older QA version may be rechecked before export and must then be approved again;
-an exported candidate remains immutable. The export recipe and QA report both
-record the QA algorithm version.
-
-After a manual or external frame repair, the repair page persists and displays
-an issue delta—resolved, new, and persisting—against the last successful QA.
-If rechecking fails, that baseline remains available for a later retry.
-
-For provider-generated candidates, the immutable source manifest, commit marker,
-and raw PNGs are service-level prerequisites for QA, approval, and export. An
-active repaired frame may differ from its raw source, but cannot hide source
-corruption. Repeated recovery scans of the same persistent error are no-ops and
-do not grow the append-only job journal indefinitely.
-
-Codex may commit a same-size transparent PNG with `pixel-edit-frame`. Its
-`--base-sha256` is mandatory and must be the hash captured when the source
-frame was read, so a stale local edit cannot overwrite a newer UI/API/CLI
-version.
-
-## Install
-
-Python 3.11 or newer is required.
-
-```powershell
-cd Tools\SpritePipeline
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```sh
+npm ci
+npm run sprite-pipeline:setup
+npm run dev
 ```
 
-If `python` is not on `PATH` on a Windows Codex host, bootstrap from the bundled runtime:
+Setup uses `Tools/SpritePipeline/.venv`, the [dependency lock](requirements.lock) and the local [PixelProp](../PixelProp/README.md) package. To run the Forge web interface with an API-only Python service, replace the last two commands with `npm run sprite-pipeline:setup -- --api-only` and `npm run dev -- --api-only`.
 
-```powershell
-$codexPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'
-& $codexPython -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+- Use [Forge](http://localhost:3000) for interaction events and single-subject work. The Python service defaults to `127.0.0.1:7860`. Check its connection with `GET /health`.
+- To start only Python, choose `npm run sprite-pipeline` for the native UI and API or `npm run sprite-pipeline:api` for the API alone. Both npm commands default to port 7860. Running `python cli.py serve-api` directly defaults to 8765. Keep the service on loopback.
+- For a standalone Python install, activate the target environment and run `python -m pip install -c Tools/SpritePipeline/requirements.lock -e Tools/PixelProp -e "Tools/SpritePipeline[api,dev]"` from the repository root. Add the `ui` extra for Gradio.
+
+## Run the offline exercise
+
+From the repository root, enter the tool directory.
+
+```sh
+cd Tools/SpritePipeline
 ```
 
-Save the PixelLab token from the UI's **API & Project** page; it takes effect
-without restarting. Windows stores it with current-user DPAPI protection. The
-token is only placed in the Bearer header, and persisted provider records redact
-secrets and base64 image bodies. Automated deployments may use the process
-environment variable `PIXELLAB_API_KEY`, but a real token should no longer be
-stored in the repository `.env`.
+Activate the environment with `.\.venv\Scripts\Activate.ps1` in Windows PowerShell or `source .venv/bin/activate` on macOS or Linux. You can also invoke the environment's Python executable directly. Choose a fresh output directory.
 
-## Add a character
+```sh
+python -m sprite_pipeline.coip.cli --root ../../work/readme-demo demo
+```
 
-Copy `presets/characters/_template/character.example.json` to
-`presets/characters/<character_id>/character.json`, then add at least
-`idle_reference.png`. The reference must match the configured 64×64 or 128×128
-size, contain an alpha channel, and contain visible pixels.
+Open the returned `dashboard` path. Expect 16 synthetic cases, 8 matched high/low target pairs, `external_calls=0` and `paid_calls=0`. The exercise uses a mock planner, two offline backends and local FFmpeg. It checks the pipeline only. With SAM installed, run `demo --sam` in a separate new directory to exercise segmentation and tracking. Keep both runs separate from production jobs and previous experiments.
 
-Keep `identity_description` about identity only. Put anticipation, contact,
-hold, recovery, and looping behavior in an action JSON under `presets/actions/`.
-QA thresholds belong in the character preset rather than processing code.
+## How a Forge event runs
 
-The template leaves optional assets as `null`; set a filename only when that
-asset is present. `list-presets` verifies referenced assets and marks broken
-packages invalid.
+The web app, MCP and Forge CLI share the [event adapter](../../lib/workbench/adapters/interaction-event.mjs). From the repository root, run `node scripts/workbench.mjs describe interaction-event --json` to inspect its public inputs. The adapter resolves asset IDs and revisions. The Python endpoint `POST /v1/interaction-events` accepts a `reference` as raw PNG Base64 or an already registered SHA-256.
 
-## Offline smoke test
+1. **Stage the references.** The [stage code](sprite_pipeline/coip/event_stage.py) validates image hashes, structure versions and masks. It uses the visible silhouette when no matching structure is available. Choose translation, in-plane rotation, hinge swing or in-place change. An in-place change can use a separate end-state image on the same grid.
+2. **Freeze the preview.** You can position images before typing. Freezing requires a nonblank intent and valid geometry. Distance between selected regions is advisory. Overlap and out-of-bounds placement block freezing. Editing the frozen inputs invalidates the approval.
+3. **Authorize one generation.** The [event video module](sprite_pipeline/coip/event_video.py) prepares a TokenHub Vidu Q3 Turbo request from the two composite anchors and the intent. Defaults are one second, 540p, silent, seed 2101. Check estimated usage before approval and actual usage on the receipt. This path requires no prior planner, Seedream or PixelLab request.
+4. **Resume by ID.** The [event service](sprite_pipeline/coip/events.py) binds approval to an event and revision. Read the current record with `get`, use `poll` for an accepted job and `recover` for uncertain submissions. Never repeat a paid submission with an unknown outcome. Read the latest revision after a conflict.
+5. **Separate and deliver.** The [dual-track module](sprite_pipeline/coip/dual_track.py) tracks both subjects before reducing the images to the sprite grid. Forge uses `auto-subparts`. [Delivery](sprite_pipeline/coip/event_delivery.py) checks tracks, hashes and the object end state. It samples 8 slots at 8 FPS. Missing SAM runtime or weights, an empty subject, excessive uncertainty or poor endpoint overlap can require merged playback.
 
-The bundled `diagnostic_dummy` and `fixture` exercise the complete workflow
-without a token or network call. Their outputs are never production art:
+For `PASS_DUAL_TRACK` play `F_A` and `F_P` independently on the shared clock. For `FALLBACK_MERGED` use only `merged_comparator` during the interaction. Both [package variants](../../docs/asset-packages.md#交互事件包) use the independent `P_S1` and the actor's `actor_delta` at [handoff](../../docs/godot-delivery.md#交互事件播放包). Measurements before calibration, after timing/position alignment and after repair remain separate. Repairs affect copies only. Unobservable contact stays `unknown`. Inspect motion and seams even when the split passes.
+
+## Command-line entry points
+
+| Command | Scope |
+| --- | --- |
+| `node scripts/workbench.mjs agent interaction-event --input command.json --json` | Run from the repository root to work on the same events as the UI. See [command objects](../../docs/agent-client-tools.md#交互事件) |
+| `python -m sprite_pipeline.coip.cli --root DIR` | Run from this tool directory for a separate experiment. Use `plan`, `run`, `eval`, `report` and `compare` for trials, or `vidu` for a single clip |
+| `python cli.py` | Run from this directory for native single-subject jobs. Inspect local state with `list-presets`, `list-jobs` and `storage-status` |
+
+### Single video clip
+
+Keep the original session `--id` under the same `--root`. Supply absolute input paths or paths relative to that experiment directory.
+
+| `vidu` subcommand | When to use it |
+| --- | --- |
+| `preview` | Inspect a request from `--first`, optional `--last` and `--prompt`, or a frozen `--plan`. This step makes no submission. Use `--mock-video` for a local fixture |
+| `submit`, `poll` | After explicit approval, submit once with the matching `--approve` value. Poll separately. If the download host needs verification, confirm it before resuming with `poll --download-host HOST` |
+| `recover` | Reconcile an original acknowledgement with `--proof`. Without evidence, preserve the unknown state |
+| `export`, `compare` | Re-export completed jobs offline as PNG frames, a horizontal sheet, GIF and manifest. Compare variants using `--adaptive-key`, `--despill`, `--sampling active`, `--palette source` and `--foreground-masks` at export time |
+
+Single-clip export produces video sprites. Use the Forge event workflow for a complete two-subject playback package.
+
+### Legacy native jobs
+
+With the virtual environment active, the bundled [fixture request](examples/create_job.json) and [diagnostic preset](presets/characters/README.md) support a small PowerShell exercise.
 
 ```powershell
-$created = .\harness.ps1 create --request examples\create_job.json | ConvertFrom-Json
+$created = python cli.py create --request examples/create_job.json | ConvertFrom-Json
 $jobId = $created.data.job.job_id
-.\harness.ps1 generate --job $jobId
-.\harness.ps1 approve --job $jobId --candidate 1 --reviewer codex --acknowledge-warnings
-.\harness.ps1 export --job $jobId --candidate 1
+python cli.py generate --job $jobId
+python cli.py safety --job $jobId --candidate 1
 ```
 
-## Codex / JSON CLI
+This request explicitly uses `fixture` and yields diagnostic output only. Inspect actual candidates and QA before approval, repair or export. The native UI retains [reference pixel editing and playback](docs/reference-canvas-and-playback.md). For an accepted PixelLab candidate, use `recover`. Use `attach-provider-job` only with a verified provider job ID.
 
-Every successful command prints one UTF-8 JSON object to stdout and exits `0`.
-Expected validation/workflow errors also print one JSON object and exit `2`.
-This makes commands safe for Codex to call and inspect without screen control.
+| Native job task | Operation |
+| --- | --- |
+| Estimate cost and avoid duplicate jobs | Use `estimate` for PixelLab units. Each candidate may incur a separate charge. Reuse `--request-key` for the same creation request |
+| Import existing animation | Create a job with `--provider import`. Use `ingest` for a PNG directory, GIF or sheet. For a sheet specify `--kind sheet --columns N` |
+| Edit and export | `pixel-edit-frame` and `replace-frame` require the selected frame's `--base-sha256`. Review the current revision and explicitly approve before export |
 
-From `Tools/SpritePipeline`:
+If Windows blocks PowerShell scripts, use the CMD launcher in this directory, for example `.\harness.cmd list-presets`.
 
-```powershell
-.\harness.ps1 list-presets
-$created = .\harness.ps1 create --character your_character --action forward_thrust --provider pixellab --candidates 1 --request-key <stable-unique-value> | ConvertFrom-Json
-$jobId = $created.data.job.job_id
-.\harness.ps1 generate --job $jobId
-.\harness.ps1 status --job $jobId
-.\harness.ps1 safety --job $jobId --candidate 1
-```
+## Data and configuration
 
-On a Windows Codex host where `python` is not on `PATH`, use the included
-launcher; it checks `.venv`, `PATH`, then the bundled Codex runtime:
+- Forge defaults to `work/sprite-pipeline/` for data and `outputs/sprite-pipeline/` for exports. Event sources live under `coip/sources/`. Anchors, ledgers and delivery files are separated by `coip/events/<id>/<revision>/` under the data root.
+- Native CLI runs default to [per-user storage](../../docs/desktop-compatibility.md). Match `SPRITE_PIPELINE_DATA_DIR` and `SPRITE_PIPELINE_EXPORTS_DIR` when sharing an installation. The legacy `cli.py --root` option also changes preset lookup. The COIP `--root` option selects an experiment.
+- Event videos use the server's `TOKENHUB_API_KEY` or protected TokenHub credentials. PixelLab uses `PIXELLAB_API_KEY` or saved credentials. See [planning and review settings](../../docs/sprite-generator.md). Keep secrets and signed download URLs out of examples and logs.
+- On a fresh test server, `FORGE_COIP_OFFLINE=1` simulates events with a local clip switching between endpoints. Registered replays also require `FORGE_COIP_FIXTURES`. The switch applies only to Forge events. Check backend selection separately for other tools and standalone experiments.
 
-```powershell
-.\harness.ps1 list-presets
-```
-
-If PowerShell execution policy blocks `.ps1` files, use the equivalent CMD
-launcher without changing machine policy:
-
-```powershell
-.\harness.cmd list-presets
-.\harness.cmd serve-ui
-```
-
-Every later `harness.ps1` example can be replaced verbatim with `harness.cmd`.
-
-Each candidate is a separate generation submission, so the UI and examples
-default to one. One submission can consume more than one subscription unit;
-use `estimate --character <id> --action <id> --candidates <n>` first.
-Generation is sequential when more are requested. `generate`
-waits by default. Use `--no-wait` to advance one submission/poll step, then call
-it again after inspecting the durable status. `recover-all` scans every durable
-task using only existing provider IDs. A `submission_unknown` candidate must
-never be resubmitted; attach a discovered original ID with
-`attach-provider-job`. To salvage an older candidate
-whose provider job completed but the former strict count check rejected, run
-`harness.ps1 recover --job <id> --candidate <n>`; recovery only polls the
-existing provider job and never submits a new generation.
-
-Review warnings before approval. The explicit acknowledgement is deliberate:
-
-```powershell
-.\harness.ps1 approve --job $jobId --candidate 1 --reviewer codex --acknowledge-warnings
-.\harness.ps1 export --job $jobId --candidate 1
-```
-
-For existing frames or another generation API, create an `import` job and feed
-its output into the same checks:
-
-```powershell
-.\harness.ps1 create --character your_character --action forward_thrust --provider import --candidates 1
-.\harness.ps1 ingest --job <job_id> --candidate 1 --source D:\candidate_frames --kind png_dir
-```
-
-Sprite Sheet import requires `--kind sheet --columns N`. Provider, GIF, and
-directory inputs preserve their actual usable frame counts. A provider count
-difference is a review warning; unreadable, inconsistent-size, or otherwise
-invalid frames remain blocking failures.
-
-Use the REST API below for integration; generation, review and export remain separate steps.
-
-## REST API
-
-Start the loopback-only server:
-
-```powershell
-.\harness.ps1 serve-api
-```
-
-Interactive OpenAPI docs are at `http://127.0.0.1:8765/docs`. Main routes:
-
-| Method | Route | Purpose |
-|---|---|---|
-| `GET` | `/health` | Local readiness and provider configuration |
-| `GET` | `/v1/system/storage` | Separated data paths and migration status |
-| `GET` | `/v1/account/balance` | Refresh the non-chargeable account balance |
-| `GET` | `/v1/account/estimate` | Estimate dynamic generation units locally |
-| `GET` | `/v1/jobs` | Read lightweight saved-task summaries without loading frames or previews |
-| `POST` | `/v1/jobs` | Idempotent create from `GenerationRequest` JSON |
-| `POST` | `/v1/jobs/{id}/generate` | Submit/poll one or all candidates |
-| `GET` | `/v1/jobs/{id}` | Read the durable job record |
-| `GET` | `/v1/jobs/{id}/candidates/{n}/safety` | Compact submit/result-integrity status |
-| `POST` | `/v1/recovery/run` | Safely resume all durable tasks |
-| `POST` | `/v1/jobs/{id}/candidates/{n}/recover` | Poll an existing provider job without submitting a generation |
-| `POST` | `/v1/jobs/{id}/candidates/{n}/attach-provider-job` | Bind a known ID after an ambiguous submission |
-| `POST` | `/v1/jobs/{id}/candidates/{n}/frames` | Import 1–64 base64 PNG frames |
-| `GET` | `/v1/jobs/{id}/candidates/{n}/frames/{frame}/image` | Read the selected frame as a PNG artifact |
-| `POST` | `/v1/jobs/{id}/candidates/{n}/reviews/frame` | Save one frame review |
-| `GET` | `/v1/jobs/{id}/candidates/{n}/frames/{frame}/pixel-edit` | Read exact RGBA pixels and the base version hash |
-| `POST` | `/v1/jobs/{id}/candidates/{n}/frames/{frame}/pixel-edit` | Commit a verified manual RGBA version and re-run QA |
-| `POST` | `/v1/jobs/{id}/candidates/{n}/approve` | Explicitly approve a candidate |
-| `POST` | `/v1/jobs/{id}/candidates/{n}/export` | Export after the approval gate |
-| `GET` | `/v1/jobs/{id}/exports/{sheet|preview|recipe|qa}` | Read one recorded export artifact |
-
-The API intentionally defaults to loopback and has no authentication. Do not
-bind it to a public interface without adding access control and upload quotas.
-Send an `Idempotency-Key` header when creating a task; retry the same request
-with the same value after a client timeout to receive the original task.
-
-## Operator UI
-
-```powershell
-.\harness.ps1 serve-ui
-```
-
-Open `http://127.0.0.1:7860`. **Artwork Library** is the first/default page,
-followed by Guide & Example, Generate Animation, Playback Review, Frame Repair,
-Export, and API & Project. Thumbnail cards show character references, saved
-animation candidates, and imported maps, with type filters, search, and twelve
-items per page. Card actions carry the exact character or candidate into the
-existing generate, edit, review, or export workflow. Approved/exported candidates
-remain read-only, and outdated QA requires review before export.
-
-Empty, failed, and diagnostic executions remain available under **Execution
-records** inside details; they do not create material cards. Character details
-filter related executions, while animation details identify the owning task.
-Full job history and candidate frames load only after opening a record.
-Version 2 of `summary.json` indexes saved materials; old summaries are backfilled
-once. The five-second refresh reads metadata and does not reset open details.
-Only visible-page thumbnails are decoded/cached under `cache/artwork_thumbnails`;
-animations use existing QA previews with an active-first-frame fallback.
-
-**Import materials** saves character references without creating jobs. Static
-PNG/JPEG/WebP maps (up to 32 MB / 16,777,216 pixels) are stored byte-for-byte under
-`artworks/maps` in the user data directory and deduplicated by SHA-256. Maps offer
-preview and original download; map generation/editing is outside this version.
-An existing animation Sheet can be sent directly to the Playback Review import
-panel. Closing the browser does not stop the local recovery worker.
-
-Generate Animation accepts the character source PNG, reusable identity prompt,
-and action prompt on one page. A 128×128 single frame is used directly; a
-four-column project Sheet automatically contributes its first visible cell.
-Existing completed Sheets are imported through Playback Review, where a
-numbered grid is shown before they enter inspection. Frame Repair embeds the
-exact-pixel editor and a full five-state frame timeline. It can jump to the
-previous or next problem frame and preserves the current job, candidate, and
-frame after saves, rechecks, and external replacements. Any frame in a
-non-terminal, unexported candidate can be edited directly; only the bounded
-external full-frame replacement still requires a repair-requested review mark.
-For looping actions,
-the last frame is the first frame's “loop previous” neighbor and the first frame
-is the last frame's “loop next” neighbor. External PNG upload remains a
-collapsed, provenance-bound fallback.
-The diagnostic dummy appears only under Example.
-
-## Tests
-
-The unified pytest entry runs the Python suite and, when Node.js is installed,
-the pure pixel-editor core suite. Tests do not make paid or network calls:
-
-```powershell
-python -m pytest -q
-```
-
-The real-browser smoke test—load, draw exact pixels, undo/redo, save, reload,
-and byte-compare the result—has not yet been run. Python/Node regression tests
-must not be reported as a passed browser smoke test.
-
-The offline fixture proves storage, QA, review, and export plumbing. A real
-model feasibility run with project characters is still required before treating
-PixelLab as an approved production backend, as required by the original plan.
-The idle fixture keeps the complete alpha silhouette at one canvas position and
-changes only a few interior RGB pixels because idle has no intended root motion.
-Other actions may move naturally. Generation prompts request a smooth
-frame-to-frame root trajectory, while QA blocks high-confidence sudden jumps
-without cropping, resizing, recentering, or changing the fixed cell dimensions.
-New Cyber Warrior generations use one uniform 512×512, 4x4, sixteen-frame
-contract for every action. Existing lower-frame assets remain valid import and
-review inputs. Jump, ground attack, air attack, and hurt need their Godot frame
-lists updated before replacement; backward evade still requires a new animation
-and state mapping because it is not present in the supplied project manifest.
-
-## License
-
-This project is released under the [MIT License](LICENSE).
-
-## 攻击视觉检查与人工修补
-
-
-
-地面攻击的新 PixelLab 任务默认使用 `reference_anchored_attack`：16 帧请求拆成 6 帧起势/蓄力和 10 帧挥击/随挥/收招；第二段从第一段的实际末姿势开始，并以不可变原图约束最终外观和收招姿势。空中攻击默认使用 `three_stage_attack`，16 帧请求拆成 4 帧准备、8 帧挥击/随挥、4 帧恢复，沿同一次连续飞行轨迹完成攻击，不套用地面蓄力。各段保持原图身份、服装、配色和装备约束；角色可用 `weapon_hand` 声明左右手/双手，默认沿用原图的持刀手，其值和原图哈希在创建时冻结。出刀段立即执行同一次攻击，不重新蓄力。地面参考锚定流程仅移除经核对的额外输入上下文帧，保留全部实际动作姿势；空中三段流程按各段请求预算选择实际帧并保留端点，所有提供方原始帧另行保留。阶段端点是生成模型的引导输入，仍需实际画面验收。
-
-每段最多提交一次，16 帧地面攻击每候选最多两次生成、空中攻击最多三次，不因视觉检查失败追加生成。提交前持久记录次数、原图/衔接帧哈希及远端任务 ID；重启只推进尚未提交的计划片段，提交结果未知时停止。取回接口只取回已存在的片段，不提交下一段。额度对每段分别向上取整：128×128 的 6 + 10 帧请求约为 5 个 generation 额度，4 + 8 + 4 帧约为 4 个；页面及额度预检使用相同计算，每次提交仍读取余额。旧任务保留创建时的计划、提示词、端点和额度预算，不自动转换或重新收费；显式选帧、循环及不支持分段帧数的动作保持原流程。
-
-节奏比例是新生成的目标，不是按帧号强行贴上的视觉阶段标签。新计划保存 `rhythm` 中的请求帧分配，不能用后来的默认值覆盖。受 PixelLab 每次至少 4 帧且必须为偶数的限制，较短请求的分段取决于已冻结策略：地面 8/10/12/14 帧分别为 4+4、4+6、4+8、6+8；空中分别为 4+4、4+6、4+4+4、4+6+4。实际返回帧按该策略处理，原始帧始终保留，不通过补重复帧或拉长刀光凑比例。视觉阶段仍依据真实画面确认。
-
-
-批量候选独立记录视觉结果与次数。某个候选网络或格式失败会显示“检查未完成”，后续候选继续检查，失败请求不自动重试。旧版因中途失败而跳过的后续候选可用“继续视觉检查”补做仅未发送的检查，已检查或结果未知的请求不会重发。
-
-地面攻击（`attack`）和空中攻击（`attack_in_air`）的非循环生成默认进行视觉检查。协议 4 先记录每个实际帧的武器持有者、握剑手高度、刀尖位置及可见姿势，再用有帧号、含原图、跨页重叠的整段对照图核验动作完整性。即使初检没有疑点，也必须完成第二次检查。地面攻击必须有举刀、肩后蓄力停顿、从高到低出刀、随挥和收招的帧证据；空中攻击使用准备、出刀、伸展、随挥和收招，不套用地面蓄力。两次证据矛盾、覆盖不全或阶段缺失均不能通过，不能只凭模型自报置信度判定合格。
-
-视觉复核必须逐帧追踪“原图持刀臂 / 另一条臂 / 双手 / 被遮挡”，并在分段交接处额外提供放大的对照图；不能把画面左右位置变化当作左右手变化。两次独立观察都能看到持刀手变化时，直接标记 `hand_swap` 待修补帧；无法辨认、记录不全或证据矛盾不能当成已通过。持刀手证据与动作阶段分别验证，已确认的换手不会被无效阶段证据丢弃。旧报告明确提示未检查持刀手，不自动重新收费。逐帧修补同时锁定持刀手，不复制错误邻帧的换手。
-
-每次最多两次视觉请求，使用同一已选模型。局部异常至多复核八项（优先外观漂移），整段动作完整性始终核验全部实际帧（1–64 帧）。确认的问题，包括缺失的攻击阶段，会直接标记待修补帧；查看结论可展开逐帧观察与调用记录。缺失阶段没有可靠的实际相位，修补时必须由人指定预期阶段，再带入阶段与前后帧约束。不会自动重新生成或采用替代帧。旧版通过报告明确显示未验证动作完整性，不自动重新收费检查。
-
-生成动作描述放在提示词前部；保持角色服装与颜色不等于保持待机姿势。肩后持刀约束仅适用于蓄力阶段，允许从参考图待机姿势举刀。PixelLab 的文本约束仍是软约束，不能保证生成器按阶段执行。同一模型的两次检查也不等于独立模型验证：2026-09-07 的有上限真实样本复测仍发现 HY Vision 2.0 的握剑手位置和阶段描述错误，目前不能据此声称视觉识别准确率达标。协议回归测试验证检查与计费边界，不代表模型语义准确率。
-
-在设置中保存视觉检查 API Key。默认使用 TokenHub 混元 `hy-vision-2.0-instruct`，可复用服务端 `TOKENHUB_API_KEY`；也可选择 OpenAI `gpt-5.4-2026-03-05`，使用独立的 `OPENAI_API_KEY`。两家密钥分开保管；图片发给所选服务，视觉检查按用量计费，不自动重试结果未知的请求。TokenHub Key 不指定模型；`hy-image-v3` 是图像生成模型，本页使用图片理解接口。新报告分别保存请求模型、服务回传模型（缺失时明确未知）、响应 ID、调用次数、用量及送检原图/帧哈希。
-
-在 **3 · 逐帧修补 → AI 修补当前问题帧** 中，由人决定保留当前帧、手工修改或请求 AI 重新生成。新请求必须携带当前帧的攻击阶段及专项约束，并锁定前后帧参考；例如蓄力阶段要求刀保持在肩后，不提前出刀或重新蓄力。已复核、证据充分且对应当前版本的视觉判断可以自动提供阶段；否则必须人工选择，不能按固定帧号猜测阶段。修改其他帧后，旧报告不能继续自动提供阶段。
-
-直接选中可编辑帧即可发起预览，无须先标为待修补。每帧最多人工生成两次。四个输入槽位使用前帧、目标帧、后帧及不可变原图；第四槽位明确标为身份参考而非动画帧，用于约束服装和配色。每个预览对完整动画进行检查，至多两次视觉调用；生成和检查分别按用量计费。必须先预览、再由人明确采用，只有目标帧会替换；其余帧与原始版本保留。保存的次数不会因刷新或重启重置，手工像素修补仍可继续。旧自动补做队列不再自动提交或采用，已有结果保留。
-
-检查与修补继续支持实际 1–64 帧，完整保留播放顺序；缺少邻帧时仅对前三个提交上下文槽位补齐，第四槽位始终是原图，不增加最终帧数。单帧不足以证明动作连续性，不能判为通过。首尾帧明确记录缺失的邻帧，不虚构衔接。
-
-旧版在发送前停止的检查可点击“继续视觉检查”，或调用 `POST /jobs/{job_id}/motion-review/resume`；它只复用原帧检查并打 tag，不自动重新生成。人工修补接口 `POST /jobs/{job_id}/candidates/{candidate_index}/frames/{frame_index}/ai-repair` 可传入 `phase`（默认 `auto`）；可用阶段为 `prepare`、`windup`、`charge`、`strike`、`extend`、`follow_through`、`recover`，其中举刀/蓄力仅用于地面攻击，伸展仅用于空中攻击。不确定或不适用的阶段会在收费请求前被拦截。
-
-新生成提示始终优先锁定原图服装、身体/盔甲配色和装备，不因填写自定义角色描述而省略；所有预设仍受 1000 字符限制，超长会在请求前拒绝，原型与动作约束不会静默截断。
-
-旧 `/attack-plans` 接口及记录保留兼容；复杂的分段方案面板不再显示。修补子任务作为执行记录保留，不列入作品库。
-
-原图现可从作品库或生成页进入像素画布，保存副本并移送为新的生成原图。播放检查支持单次、循环、往返和整段 FPS 调整；详见[原图像素修改与播放检查](docs/reference-canvas-and-playback.md)。
+Run `python -m pytest -q tests/coip` for COIP or `python -m pytest -q` for the full suite from the activated tool directory. See the [component license](LICENSE) and [third-party notices](../../THIRD_PARTY_NOTICES.md).

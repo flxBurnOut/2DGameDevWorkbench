@@ -1,232 +1,111 @@
-# 像素序列帧生成 Harness（V0.1）
+# SpritePipeline · 角色、物件与交互动画
 
-这是方案文档对应的首个可运行版本。它把“导入角色原型与提示词 → 生成动画 → 播放 → 检查 → 按需逐帧修补 → 确定性导出”固定成一套本机流程。
+[English](README.md) · [Forge 首页](../../README.md) · [文档中心](../../docs/README.md)
 
-核心服务同时供四种入口使用，因此不会出现网页、API 和 Codex 行为不一致：
+SpritePipeline 是 Forge 的本机 Python 动画服务。制作角色动作和物件状态过渡时，它管理方案、候选、检查和导出。制作 **COIP 交互事件** 时，它把两张独立原图放在同一舞台，冻结首末帧，生成合体视频，再尝试拆成两条同步的透明序列帧。
 
-- PixelLab Animate with Text V3；
-- Codex 可直接调用的单行 JSON CLI；
-- 供外部脚本调用的本机 REST API；
-- 七页式项目化 Gradio 操作界面；默认打开“作品库”，用缩略图找到角色原图、动画和地图。卡片按状态提供制作动作、继续编辑、检查动画或导出；“开始 → 1 · 生成 → 2 · 播放检查 → 3 · 逐帧修补 → 4 · 导出”保留完整制作流程。执行记录、恢复与排错信息收在详情中。
+## 选对入口
 
-正式游戏资产不会被覆盖，用户数据也不再放进代码仓库。默认情况下，任务、中间文件、原始候选和自建角色包进入 `%LOCALAPPDATA%\SpritePipeline`，批准后的成品进入 `文档\SpritePipeline\Exports`。只有显式传入 `--root` 时才启用便携/测试目录。
-
-## 已完成
-
-- PixelLab 请求仍遵守 64×64、128×128 透明 PNG 帧格和 4–16 个偶数帧；若成功响应实际多回或少回帧，Harness 会保留全部有效图片、给出提醒，并按项目列数自动补透明尾格，不再丢弃已经付费的结果。
-- PixelLab V3 提交、Job ID 持久化、限时轮询、429/529 退避、脱敏请求/响应和用量记录。
-- 候选串行生成；POST 结果不明时不自动重试，防止重复扣费。
-- 生成前查询剩余额度；网页、REST 和 CLI 的收费提交由跨进程锁串行化。任务使用幂等请求号，重复点击或网络重试只返回原任务。
-- 后台任务恢复、追加式任务日志、原子结果目录和结果提交校验；页面刷新、关闭标签页或服务重启后都能继续查询已有任务，不会重复 POST。
-- 每个任务目录包含一份很小的 `summary.json`，版本 2 增加已有画面的作品索引；启动和定时刷新不深读完整任务记录。仅当前页最多 12 件作品生成缩略图缓存；动画优先使用现有 GIF，无有效预览时回退到当前首帧。旧摘要自动补齐一次，原始素材不变。
-- PNG 目录、GIF、规则 Sprite Sheet，以及由项目清单定义播放格位的稀疏 Sprite Sheet 导入。
-- 尺寸、损坏、空白、无 Alpha、连续重复、相邻帧突变式位置跳跃等硬失败门禁；帧数与预设不同改为人工确认提醒。
-- 安全边距、面积、质心、色板、循环首尾和脚底基线等角色级可配置警告。
-- Sheet、原尺寸/放大 GIF、逐帧网格、相邻帧叠影和项目参考线预览。
-- 逐帧标记、警告显式确认、内置无损像素编辑器，以及最多两轮外部坏帧替换。修补页提供完整帧时间轴，用未检查、已通过、待修补、已修改、仍有阻止问题五种状态标记每一帧，并支持跳到上一/下一问题帧。误标或无需继续修改的当前帧可直接“采用当前帧并继续”，不会被迫建立空修改；全部处理后可一键返回整段动画重新播放确认。进入修补工作台后，可直接手工编辑任意尚未锁定的帧，不必逐帧预先标记；只有外部整帧替换仍要求先标记为待修补。编辑器支持前后帧洋葱皮、精确填充、矩形框选与整数像素微调；手工像素版本不消耗 API 且没有两次上限。修补后会显示 QA 问题“已解决 / 新出现 / 仍存在”的变化摘要。
-- 导出 PNG、预览 GIF、生成配方 JSON 和 QA JSON，并记录 SHA-256。
-- 不需要密钥的 `fixture` 离线全链路诊断；其结果始终标记为 `diagnostic_only`，不能视为生产动画。
-- 面向非技术使用者的项目化网页工作台：正式页面过滤测试机器人；历史结果集中在独立“已保存资产”；导入前显示网格预检；播放检查与版本化修补分离；项目列数和单帧尺寸不再暴露为日常输入项。
-- 内置“织梦者 / 赛博战士”项目配置和角色外观参考：128×128/格、每行 4 格、RGBA、锚点 (64,106)；所有新动作统一为 16 帧、4×4、512×512 Sheet。
-- 随仓库提供 11 个动作模板；项目界面直接提供待机、行走、跳跃、地面攻击、空中攻击、受击、向后闪避和失败 8 类动作，另保留 3 个通用模板供 API/CLI 使用。
-
-## 用户数据、额度与结果安全
-
-- “创建任务”先于任何收费请求落盘。网页每次生成都有不可见的幂等请求号；REST 可用 `Idempotency-Key`，CLI 可用 `--request-key`。相同请求号只对应一个任务。
-- 每次收费 POST 前都会实时读取 PixelLab 余额，并在本机跨进程锁内完成“检查额度 → 保存提交意图 → 保存远端 Job ID”。额度按官方动态公式 `ceil(宽×高×模型帧数/65536)` 预估；128×128 的 4/8/16 帧分别约为 1/2/4 个 generation 单位。余额查询、状态查询和结果取回不会消耗额度。
-- 状态明确区分“任务已保存、正在提交、模型处理中、正在保存、结果已保存、提交结果未知、失败”。“提交结果未知”绝不会自动重提，可在找到远端 Job ID 后手工绑定并只做查询。
-- 结果先写入隐藏暂存目录，逐帧校验后原子发布；每个任务修订版都有追加式日志。即使 `job.json` 仍是旧版，系统也会选取更新的有效日志；即使进程在目录改名前退出，重启也会发布已完整写入的结果。
-- 浏览器草稿保存基础 RGBA 和修改后 RGBA。若正式帧已被另一窗口改变，恢复时做三方像素合并：只自动合并互不冲突的修改，冲突则要求用户选择；完成恢复或忽略决定前画布不可编辑。每个页面实例拥有独立草稿槽，复制标签页或多窗口不会相互覆盖。
-- 外部替换 PNG 绑定文件选择当时的任务、候选、帧和基础 SHA-256；切换任务、候选、帧或刷新修补内容会清空旧上传，避免把旧文件误写到另一个目标。
-- 每次成功检查写入 QA 算法版本。旧版 QA 下已经批准但尚未导出的候选可重新检查，之后必须重新审批；已经导出的候选保持不可变。导出配方和 QA 报告都会记录算法版本。
-- 对 AI/离线 provider 结果，原始清单、提交标记和原始 PNG 的完整性是复检、批准和导出的后端硬门槛；修补版本不会覆盖或掩盖原始结果损坏。后台重复遇到同一个持久错误时不会无限追加相同任务历史。
-- 设置页可查看实际数据、导出、缓存和恢复目录。首次升级会复制并校验旧 `work/`、`exports/` 和用户角色包，不删除旧资产；旧 `.env` 中的 PixelLab Key 只有在 Windows DPAPI 加密副本可解密且一致后才会清除。
+| 想做什么 | 从哪里开始 | 得到什么 |
+| --- | --- | --- |
+| 制作一次人物与物件的配合动作 | Forge 顶栏「交互事件」或 [Agent 事件命令](../../docs/agent-client-tools.md#交互事件) | 共享时钟的播放包、独立物件终态、预览和测量记录 |
+| 制作一个角色的动作 | [角色动画](../../docs/sprite-generator.md) | 分段候选、检查与[选帧调整](../../docs/motion-adjustments.md)、PNG 与 Godot SpriteFrames |
+| 制作一个物件的状态变化 | [交互物动画](../../docs/workbench-interface.md#交互物动画) | 状态与过渡，可以写回交互物编辑器 |
+| 叠放已有动画，检查时序和接触 | 角色动画检查页的[联合预览](../../docs/sprite-generator.md#联合预览) | 带素材版本的摆位和观测记录，无需重新生成 |
+| 验证算法、后端或测量方法 | `python -m sprite_pipeline.coip.cli` | 独立实验目录、逐笔账本、分数和离线报告 |
+| 打开旧作业或手工修像素 | 原生 Gradio 页面或 `cli.py` | 兼容原有任务、预设和逐帧检查流程 |
 
 ## 安装与启动
 
-需要 Python 3.11 或更高版本：
+在**仓库根目录**执行。需要 Node.js 22.13+ 和 Python 3.11+。另装 [SAM 2.1](../VisualStructure/README.zh-CN.md) 时需 Python 3.12。视频解码和离线演练需要 PATH 中有 `ffmpeg` 与 `ffprobe`。
 
-```powershell
-cd Tools\SpritePipeline
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```sh
+npm ci
+npm run sprite-pipeline:setup
+npm run dev
 ```
 
-如果这台 Codex Windows 主机没有全局 `python`，用内置运行时建立虚拟环境：
+安装器使用 `Tools/SpritePipeline/.venv`、[锁定依赖](requirements.lock)和仓库内的 [PixelProp](../PixelProp/README.zh-CN.md)。只用 Forge 网页和 API 时，可将后两步换为 `npm run sprite-pipeline:setup -- --api-only` 和 `npm run dev -- --api-only`。
 
-```powershell
-$codexPython = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'
-& $codexPython -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+- [Forge 网页](http://localhost:3000)提供交互事件和单主体制作。Python 服务默认在 `127.0.0.1:7860`，可用 `GET /health` 检查连接。
+- 只启动 Python 服务时，`npm run sprite-pipeline` 提供原生 UI 和 API，`npm run sprite-pipeline:api` 仅提供 API。两条 npm 命令默认都用 7860。直接运行 `python cli.py serve-api` 时默认用 8765。请只在本机监听。
+- 单独安装 Python 包时，从仓库根目录在目标虚拟环境中运行 `python -m pip install -c Tools/SpritePipeline/requirements.lock -e Tools/PixelProp -e "Tools/SpritePipeline[api,dev]"`。需要 Gradio 时加上 `ui` 依赖组。
+
+## 先做一次离线演练
+
+从仓库根目录进入工具目录。
+
+```sh
+cd Tools/SpritePipeline
 ```
 
-请直接在网页的“设置”页填写 PixelLab API Key，也可以从“1 · 生成”页点击“API 设置”直达；保存后立即生效，不需要重启。Windows 使用当前用户的 DPAPI 加密保存，密钥不会进入任务 JSON、导出文件、日志或 Git，网页也不会回显完整 Key。自动化部署仍可用进程环境变量 `PIXELLAB_API_KEY`，但不再建议把真实 Key 写进项目 `.env`。
+Windows PowerShell 运行 `.\.venv\Scripts\Activate.ps1`，macOS 或 Linux 运行 `source .venv/bin/activate`。也可直接用虚拟环境内的 Python 可执行文件替代 `python`。选择一个新的实验目录运行以下命令。
 
-当前 Windows Codex 主机若没有全局 `python`，可直接使用自动寻找 `.venv`、PATH 或 Codex 内置 Python 的启动器：
-
-```powershell
-.\harness.ps1 list-presets
+```sh
+python -m sprite_pipeline.coip.cli --root ../../work/readme-demo demo
 ```
 
-如果 PowerShell 提示“禁止运行脚本”，无需修改系统执行策略，改用不受该策略影响的 CMD 启动器：
+打开返回的 `dashboard` 路径。预期为 16 个合成用例、8 对高低目标对照，`external_calls=0`、`paid_calls=0`。演练使用本地规划应答、两种离线后端和 FFmpeg，只验证流程。装好 SAM 后可另用新目录运行 `demo --sam` 检查本地分割与跟踪。请勿在历史实验或生产作业目录中运行演练。
+
+## 交互事件的处理过程
+
+网页、MCP 和 Forge CLI 共用 [事件适配器](../../lib/workbench/adapters/interaction-event.mjs)。Python 服务处理 `POST /v1/interaction-events`。在仓库根目录执行 `node scripts/workbench.mjs describe interaction-event --json` 可查看公共参数。资产库的 ID 与版本由适配器解析，Python 的 `reference` 接收原始 PNG 的 Base64 或已登记的 SHA-256。
+
+1. **摆位**　[参考图与舞台](sprite_pipeline/coip/event_stage.py)按来源哈希、结构版本和掩码检查可复用的部件。无匹配结构时使用可见轮廓。传入角色、物件和交互意图，选择平移、平面旋转、铰接展开或原位切换。原位切换可以提供同网格终态图。
+2. **冻结**　网页可以先看摆位。正式冻结需要非空意图和有效预览。首帧距离提示只说明两个框选区域的关系。越界或重叠会阻止冻结。修改冻结输入将作废原确认。
+3. **单笔生成**　[事件视频模块](sprite_pipeline/coip/event_video.py)以冻结的两张同框图和意图准备 TokenHub Vidu Q3 Turbo 请求。默认 1 秒、540p、静音、seed 2101。工作台的预计 Token 用量只供确认，实际用量以回执为准。此路径无需先调用规划模型、Seedream 或 PixelLab。
+4. **恢复**　[事件状态机](sprite_pipeline/coip/events.py)绑定 ID、修订号和授权。先检查 `get`，已受理作业用 `poll`，提交不明用 `recover` 核对原始凭证。不得重发状态不明的付费请求。版本冲突先读取当前事件。
+5. **拆层与交付**　[双轨处理](sprite_pipeline/coip/dual_track.py)在缩回精灵网格前跟踪两方，工作台采用 `auto-subparts`。[交付检查](sprite_pipeline/coip/event_delivery.py)核验轨道、文件哈希与终态，再按时间戳采样为 8 帧、8 FPS。缺少 SAM 运行时或权重、出现空主体、未定区域过大或端点轮廓不符时，按原因标明合体降级。
+
+[播放包](../../docs/asset-packages.md#交互事件包)内的 `PASS_DUAL_TRACK` 允许独立播放 `F_A` 和 `F_P`。`FALLBACK_MERGED` 仅播放 `merged_comparator`。两者均按[引擎交接约定](../../docs/godot-delivery.md#交互事件播放包)使用独立 `P_S1` 和 `actor_delta`。裸分、对时与平移校准、局部修复分开记录。修复只写副本，无法判读的接触保留 `unknown`。通过拆层检查仍需人工观看动作与接缝。
+
+## 三种命令行入口
+
+| 入口 | 适用范围 |
+| --- | --- |
+| `node scripts/workbench.mjs agent interaction-event --input command.json --json` | 从仓库根目录操作与网页相同的事件。命令对象见[事件操作](../../docs/agent-client-tools.md#交互事件) |
+| `python -m sprite_pipeline.coip.cli --root DIR` | 从本工具目录操作独立研究目录。`plan`、`run`、`eval`、`report` 与 `compare` 用于实验。`vidu` 处理单段视频 |
+| `python cli.py` | 从本工具目录管理原生单主体作业。用 `list-presets`、`list-jobs`、`storage-status` 查询环境与记录 |
+
+### 单段视频
+
+在相同的 `--root` 下沿用原会话 `--id`。输入路径可写绝对路径，或相对该实验目录。
+
+| `vidu` 子命令 | 何时使用 |
+| --- | --- |
+| `preview` | 用 `--first`、可选 `--last` 与 `--prompt` 或冻结的 `--plan` 核对请求。此步不提交。用 `--mock-video` 指定本地模拟片 |
+| `submit`、`poll` | 明确授权当前请求后，才用本笔 `--approve` 提交一次。单独轮询。若下载域名待核实，核对后用 `poll --download-host HOST` 恢复下载 |
+| `recover` | 已取得原始受理证据时用 `--proof` 对账。缺少证据时保留未知状态 |
+| `export`、`compare` | 已完成的作业可离线重导出 PNG、横向图集、GIF 与清单。可选 `--adaptive-key`、`--despill`、`--sampling active`、`--palette source` 与 `--foreground-masks`，再对比各版 |
+
+单段导出只处理视频精灵，完整角色与物件双轨包请走工作台事件流程。
+
+### 原生单主体作业
+
+可用 [fixture 请求](examples/create_job.json)和[测试预设](presets/characters/README.md)练习。在已激活环境的 PowerShell 中运行以下命令。
 
 ```powershell
-.\harness.cmd list-presets
-.\harness.cmd serve-ui
-```
-
-下文出现的所有 `harness.ps1` 命令都可以逐字等价替换为 `harness.cmd`。
-
-也可以完全绕过启动器：
-
-```powershell
-.\.venv\Scripts\python.exe cli.py serve-ui
-```
-
-内置 Python 足以运行本仓库的核心离线诊断；PixelLab、REST API 和网页界面需要先在 `.venv` 中安装 `requirements.txt`。
-
-## 开箱即跑的离线验收
-
-仓库附带 `diagnostic_dummy` 和不会联网的 `fixture`。它只验证流程，输出会明确标成 `diagnostic_only`：
-
-```powershell
-$created = .\harness.ps1 create --request examples\create_job.json | ConvertFrom-Json
+$created = python cli.py create --request examples/create_job.json | ConvertFrom-Json
 $jobId = $created.data.job.job_id
-.\harness.ps1 generate --job $jobId
-.\harness.ps1 approve --job $jobId --candidate 1 --reviewer codex --acknowledge-warnings
-.\harness.ps1 export --job $jobId --candidate 1
+python cli.py generate --job $jobId
+python cli.py safety --job $jobId --candidate 1
 ```
 
-最后一条结果中的 `data.job.export.sha256` 是导出 Sheet 的校验和。诊断角色不是游戏美术，不应进入正式资产目录。
+此示例明确使用 `fixture`，结果仅用于诊断。实际制作时先看完整候选和检查结果，再决定采用、修补或导出。旧作业可使用[原图画布与播放器](docs/reference-canvas-and-playback.md)。已受理的 PixelLab 候选用 `recover` 查询。`attach-provider-job` 只用于已核实的原服务作业号。
 
-## 建立角色参考包
+| 原生作业需求 | 操作 |
+| --- | --- |
+| 检查消耗并避免重复建单 | 用 `estimate` 估算 PixelLab 用量。每个候选可单独计费。相同创建请求沿用同一个 `--request-key` |
+| 导入已有动画 | 创建 `--provider import` 作业，使用 `ingest` 导入 PNG 目录、GIF 或图集。图集指定 `--kind sheet --columns N` |
+| 修改与导出 | `pixel-edit-frame` 和 `replace-frame` 要求所选帧的 `--base-sha256`。重新检查当前版本，明确采用后再导出 |
 
-最简单的方式是在网页“1 · 生成”页直接上传角色原型图，同时填写角色外观提示词和本次动作提示词。可以上传一张 128×128 透明 PNG，也可以上传当前项目 128×128/格、4 列的 Sprite Sheet；对于 Sheet，系统会自动取第一个非空格作为生成第一帧并建立可复用角色包。CLI/REST 核心仍支持通用 64×64 或 128×128 角色预设。
+若 Windows 阻止执行 PowerShell 脚本，可在本工具目录用 `.\harness.cmd list-presets` 等命令。
 
-网页上传建立的角色包会放在用户数据目录的 `characters/`，不会改动仓库。仓库内 `presets/` 只保留随软件发布的只读模板。需要开发新的内置 QA 配置时，才使用 `presets/characters/_template/character.example.json`；普通用户不需要手工编辑它。
+## 数据与配置
 
-角色描述只写身份、服装、比例、武器和批准色板；动作的起手、发力、命中、停顿、恢复放在 `presets/actions/*.json` 中。QA 阈值应写进角色预设。
+- Forge 启动器默认使用 `work/sprite-pipeline/` 与 `outputs/sprite-pipeline/`。事件参考图在数据目录下的 `coip/sources/`，版本、锚图、账本和交付结果位于 `coip/events/<id>/<revision>/`。
+- 原生 CLI 单独运行时默认使用[系统用户目录](../../docs/desktop-compatibility.md)。若要读取同一份记录，请对齐 `SPRITE_PIPELINE_DATA_DIR` 和 `SPRITE_PIPELINE_EXPORTS_DIR`。原生 `cli.py --root` 还会切换预设目录，与 COIP 的实验 `--root` 用途不同。
+- 事件视频读取服务端 `TOKENHUB_API_KEY` 或本机受保护的 TokenHub 凭据。单主体 PixelLab 使用 `PIXELLAB_API_KEY` 或已保存的凭据。规划与视觉复核见[模型设置](../../docs/sprite-generator.md)。不要把密钥或带签名的下载地址写入命令示例。
+- 在新启动的测试服务上设置 `FORGE_COIP_OFFLINE=1`，可用本机首末帧模拟片检查事件流程。只有同时配置 `FORGE_COIP_FIXTURES` 才能读取已登记的归档样例。该开关只覆盖工作台交互事件，其他工具与独立实验仍需分别核对后端。
 
-## 由 Codex 驱动
-
-CLI 无交互，每次只输出一个 UTF-8 JSON 对象：
-
-```powershell
-$created = .\harness.ps1 create --character your_character --action forward_thrust --provider pixellab --candidates 1 --request-key <本次操作的稳定唯一值> | ConvertFrom-Json
-$jobId = $created.data.job.job_id
-.\harness.ps1 generate --job $jobId
-.\harness.ps1 status --job $jobId
-.\harness.ps1 safety --job $jobId --candidate 1
-.\harness.ps1 approve --job $jobId --candidate 1 --reviewer codex --acknowledge-warnings
-.\harness.ps1 export --job $jobId --candidate 1
-```
-
-把 `your_character` 替换为已经通过 `list-presets` 校验的真实角色 ID。
-
-每个候选都会单独提交一次付费生成，所以网页和示例默认只创建 1 个；一次提交消耗的 generation 单位随尺寸和模型帧数变化，并不恒等于 1。可先用 `estimate --character <id> --action <id> --candidates <n>` 离线估算。`generate` 默认等待并按候选串行执行；加 `--no-wait` 时只推进一次提交/轮询。`recover-all` 会扫描全部持久任务并只执行安全恢复。遇到 `submission_unknown` 时绝不能重提；若能从 PixelLab 找到原 Job ID，使用 `attach-provider-job` 绑定。遇到 `provider_pending` 或 `saving` 时可再次调用 `generate` 或 `recover-all`，它们只会继续已有任务。旧版帧数合同失败可用 `recover --job <id> --candidate <n>` 取回，所有恢复路径都不会创建新的收费生成。
-
-通过本文的 API 说明接入；生成、修补、审核与导出分别执行。
-
-## 其他入口
-
-网页：
-
-```powershell
-.\harness.cmd serve-ui
-```
-
-打开 `http://127.0.0.1:7860`。
-
-网页默认打开作品库，另保留完整制作流程与设置；共七个页面：
-
-1. “开始”只解释角色原型、动作描述和最终 Sheet；离线流程示例收在可选折叠区，不再常驻干扰正式工作；
-2. “1 · 生成”按“角色 / 动作 / 提交”三块排列。API 与额度集中在顶部，生成结果真正保存后，“进入 2 · 播放检查”才会自动启用；
-3. “2 · 播放检查”按“播放整体 / 检查单帧 / 决定整组去向”排列，并提供从头重播。已有成品 Sheet、重新检查和旧结果恢复仍完整保留在辅助折叠区；
-4. “3 · 逐帧修补”按“问题队列 / 像素画布 / 完成确认”排列。无需继续修改的帧可直接采用当前版本并前进；相邻帧记录与外部绘图软件替换折叠保留；
-5. “4 · 导出”左右展示最终 Sheet 预览与命名保存，确认候选会自动带入；附加预览、配方和 QA 报告仍可展开下载；
-6. “作品库”在导航第一位并默认打开，按素材展示缩略图，支持类型筛选、搜索和分页；作品卡片可直接带入后续操作，失败、未生成和测试记录保留在“作品详情与执行记录”；
-7. “设置”管理 API Key、存储状态和只读项目合同。
-
-作品库区分角色原图、动画和地图。角色原图可独立入库，不必创建生成任务；已有动画的每个有画面候选对应一张卡片。没有画面的空任务、失败记录和 `fixture` 测试不会占据作品网格，仍可从“执行记录”查看或恢复。角色详情显示关联任务，动画详情定位所属任务；已批准或导出的动画不提供继续编辑按钮，旧 QA 版本须先重新检查。
-
-点击“导入素材”可保存角色原图或静态 PNG/JPEG/WebP 地图，已有动画 Sheet 的入口会直接打开播放检查中的导入区。地图保留原始字节，按内容去重，保存于用户数据目录 `artworks/maps/`，可查看缩略图并导出原图；当前不包含地图生成或地图编辑器。图库每页最多 12 件作品，缩略图保存在 `cache/artwork_thumbnails/`，不会修改素材；每 5 秒更新轻量目录，未变化时不重建卡片或重置详情。完整任务、帧和安全日志仍只在明确打开执行记录后载入。
-
-生成提示要求角色根部的运动轨迹在相邻帧之间连续，但不要求人物始终固定在画布中央。若只是检查一张已有成品 Sheet，可在“播放检查”页展开对应入口；这条路径不依赖 API。模型实际返回帧数与预设不同时，所有有效帧仍会进入检查页，末行不足的格子保持透明；差异作为提醒交由人工确认。尺寸、透明度、空白、重复和相邻帧突变式跳位等真正不可用的问题仍会阻止采用和导出。角色身份、服装、武器、肢体和动作意图仍需人工确认。
-
-所有帧的外框始终保持项目规定的固定尺寸。工具不会为了“居中”而逐帧裁剪、扩框、缩放或平移人物，因为武器伸展和姿势变化会自然改变可见外接矩形，机械居中反而会破坏身体轨迹。检查页提供项目参考线和相邻帧叠影：紫红色表示前一帧，青色表示当前帧。连续的小幅位移是正常运动，前后画面突然大幅分离才属于连续性问题。
-
-需要修补时，先在“播放检查”把问题帧送去修补，再在内置画布逐像素修改。画布直接编辑 PNG 的原始 RGBA 矩阵；放大显示、网格、框选和洋葱皮位于独立层，不会混入成品。洋红色表示前一帧，青色表示后一帧；两者默认关闭，可按需打开。画布还会显示相邻帧质心位移，但绝不会自动居中。铅笔不做抗锯齿；橡皮擦会把当前帧中无论来自原始生成还是本次绘制的像素写成 `(0,0,0,0)`，并在橡皮擦模式下临时隐藏洋葱皮，让透明棋盘格清楚可见；切换工具后恢复用户原来的洋葱皮选择。吸管读取精确 RGBA，填充只处理 RGBA 完全相同的四向连通区域。框选可用方向键移动 1 像素、Shift+方向键移动 8 像素；任何越过固定外框的移动都会被整体阻止，不会裁掉内容。
-
-修补页的完整时间轴始终保留当前任务、候选和帧上下文；保存、复查或外部替换后不会把用户弹回第一项。循环动作的首帧会看到末帧作为“循环上一帧”，末帧会看到首帧作为“循环下一帧”，让首尾连续性与中间相邻帧采用同一检查方式。一次修补成功复查后，同页会列出相对上次成功检查“已解决 / 新出现 / 仍存在”的问题；复查中途失败不会丢掉对比基线。
-
-每次正式保存都会先完成 PNG 往返校验并登记手工版本，再单独运行序列检查。即使预览或自动检查随后异常，页面也会明确显示“版本已保存、复查未完成”，不会诱导重复保存。保存期间会冻结所有改变像素的操作；双窗口提交使用基础 SHA-256 阻止覆盖。浏览器草稿同时保留基础图和修改图：正式帧发生变化时执行三方像素合并，只自动采用无冲突修改。草稿按页面实例隔离，并按数量和容量淘汰最旧记录。Aseprite、Krita 等外部工具上传入口仍作为备用方式保留，其上传文件会绑定选择时的目标帧与基础版本，切换上下文后必须重新选择。
-
-### 织梦者 / 赛博战士项目合同
-
-当前网页项目模式固定使用：
-
-- 单帧 128×128、每行 4 格、RGBA 透明背景；普通动作按行读取，攻击动作按项目清单中的指定格位读取；
-- 项目根部参考点为 x=64、y=106，用于初始放置和检查参照，不是强制中心锁；每帧保持相同的 128×128 外框，允许角色按动作连续移动，但不裁边、不逐帧自动居中；
-- 待机：512×512、16 帧 @ 8 FPS（循环），`赛博人物待机.png`；
-- 行走：512×512、16 帧 @ 5 FPS（循环），`赛博人物行走.png`；
-- 跳跃：512×512、16 帧 @ 6 FPS（循环，下降关键姿势使用索引 12），`赛博人物跳跃.png`；
-- 地面攻击：512×512、16 帧 @ 18 FPS（单次，第 6 帧／索引 5 为蓄力关键姿势目标，需按实际画面确认），`赛博人物攻击.png`；
-- 空中攻击：512×512、16 帧，运行时 18 FPS（资源场景记录 5 FPS），`赛博人物空中攻击.png`；
-- 受击：512×512、16 帧 @ 12 FPS（按当前资源循环），`赛博人物受击.png`；
-- 向后闪避：512×512、16 帧 @ 12 FPS（单次），`赛博人物向后闪避.png`；这是新增资产合同，当前 Godot 状态机尚需接线；
-- 失败：512×512、16 帧 @ 12 FPS（单次并停末帧），`赛博人物失败.png`。
-
-新建动作统一导出 4×4、16 帧、512×512 Sheet，并保持每一帧完整的 128×128 画布和已经确认的坐标，不裁边、不缩放，也不会逐帧自动居中。配方 JSON 同时记录 `frame_cells`、`unused_cells`、`source_region_px`、运行时/场景 FPS 和关键帧索引。旧版低帧数或稀疏 Sheet 仍可导入检查，模型意外返回非 16 帧时也仍会保留全部有效结果，但它们不再是新建任务的默认合同。
-
-REST API：
-
-```powershell
-.\harness.cmd serve-api
-```
-
-接口说明在 `http://127.0.0.1:8765/docs`。服务默认只监听本机；当前没有账号或权限系统，不应直接暴露到公网。
-
-创建任务时建议总是发送 `Idempotency-Key` 请求头；客户端超时后用同一个值重试会得到原任务。`GET /v1/jobs` 只返回轻量任务摘要，选中任务后再用 `GET /v1/jobs/{id}` 读取完整记录。可用 `GET /v1/account/balance` 查询额度、`GET /v1/account/estimate` 估算本次单位数、`GET /v1/jobs/{id}/candidates/{n}/safety` 查看提交与结果完整性、`POST /v1/recovery/run` 扫描全部任务。已有 PixelLab 结果可用 `POST /v1/jobs/{id}/candidates/{n}/recover` 重新读取；提交结果未知时可用 `attach-provider-job` 绑定已知 Job ID。这些恢复端点都不会创建新的生成请求。
-
-内置画布与 Codex 使用同一组无损像素接口：
-
-- `GET /v1/jobs/{id}/candidates/{n}/frames/{frame}/pixel-edit` 读取当前帧与播放顺序中的前后帧精确 RGBA、尺寸和基础版本校验值；
-- `POST /v1/jobs/{id}/candidates/{n}/frames/{frame}/pixel-edit` 提交 RGBA 手工版本；结果分别报告 `saved` 与 `qa` 状态。
-
-`POST /v1/jobs/{id}/candidates/{n}/frames` 的 base64 逐帧导入支持 1–64 张 PNG，与动作模型契约一致；17 帧等非 16 帧结果会完整保留并按现有兼容规则进入检查，总上传字节上限仍然生效。
-
-Codex 也可用 `pixel-edit-frame --source <同尺寸透明 PNG> --base-sha256 <读取源帧时得到的校验值>` 走同一版本通道。基础校验值为必填，不能在提交时临时读取，否则可能覆盖另一窗口的新版本。`replace-frame` 外部替换也必须携带选择该帧时的同一校验值；手工版本、外部替换和人工请求的 AI 修补次数分开计算。
-
-## 验证与尚未包含的范围
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-当前支持人工请求的 PixelLab Edit Animation V2 逐帧修补：先生成预览，再明确采用。自动修补和 GPT-Image-2 修补尚未启用；内置手工像素修补、REST RGBA 修补、Codex `pixel-edit-frame` 和 `replace-frame` 外部 PNG 替换仍可使用。复制粘贴、可编辑遮罩、调色板保护、修改前后闪烁和 AI 遮罩修补属于后续阶段。
-
-统一 Python/Node 回归用于检查服务、像素算法和页面结构，但真实浏览器中的载入、绘制、撤销/重做、保存、重载及逐字节核对烟测尚未执行，当前不能声称浏览器烟测已经通过。
-
-## 许可证
-
-本项目以 [MIT License](LICENSE) 发布。
-
-## 攻击视觉检查与人工修补
-
-地面攻击的新 PixelLab 任务默认使用 `reference_anchored_attack`，16 帧拆成 6 帧起势/蓄力和 10 帧挥击/随挥/收招；第二段使用前段实际末姿势，并以不可变原图约束最终外观与收招姿势。空中攻击默认使用 `three_stage_attack`，16 帧拆成 4 帧准备、8 帧挥击/随挥和 4 帧恢复。每段最多提交一次，因此每候选分别最多两次和三次生成。额度按段分别向上取整，128×128 的地面 6+10 帧约为 5 个 generation 单位，空中 4+8+4 帧约为 4 个。地面流程仅移除经核对的额外输入上下文帧，空中流程按段预算选择实际帧并保留端点；所有提供方原始帧另行保留。旧任务继续使用创建时冻结的策略、提示词、端点和额度，不自动转换或重新收费。
-
-地面攻击（`attack`）和空中攻击（`attack_in_air`）的非循环生成默认进行视觉检查。检查后只在问题帧添加提醒 tag，例如“蓄力 · 刀刃翻向”，保存问题说明、建议修改和阶段置信度；不会因不通过而自动重新生成或采用替代帧。无法判断时标为待人工确认。
-
-在设置中保存视觉检查 API Key。默认使用 TokenHub 混元 `hy-vision-2.0-instruct`，可复用服务端 `TOKENHUB_API_KEY`；也可选择 OpenAI `gpt-5.4-2026-03-05`，使用独立的 `OPENAI_API_KEY`。两家密钥分开保管；图片发给所选服务，视觉检查按用量计费，不自动重试结果未知的请求。
-
-在 **3 · 逐帧修补 → AI 修补当前问题帧** 中，由人决定保留当前帧、手工修改或请求 AI 重新生成。新请求必须携带当前帧的攻击阶段及专项约束，并锁定前后帧参考；例如蓄力阶段要求刀保持在肩后，不提前出刀或重新蓄力。可靠且对应当前版本的视觉判断可以自动提供阶段；否则必须人工选择，不能按固定帧号猜测阶段。修改其他帧后，旧报告不能继续自动提供阶段。
-
-每帧最多人工请求两次，每次使用四个上下文槽位并对完整动画复检；生成和视觉检查按用量计费。必须先预览、再由人明确采用，只有目标帧会替换；其余帧与原始版本保留。保存的次数不会因刷新或重启重置，手工像素修补仍可继续。旧自动补做队列不再自动提交或采用，已有结果保留。
-
-检查与修补继续支持实际 1–64 帧，完整保留播放顺序；少于四帧时仅对提交上下文补齐，不增加最终帧数。单帧不足以证明动作连续性，不能判为通过。首尾帧明确记录缺失的邻帧，不虚构衔接。
-
-旧版在发送前停止的检查可点击“继续视觉检查”，或调用 `POST /jobs/{job_id}/motion-review/resume`；它只复用原帧检查并打 tag，不自动重新生成。人工修补接口 `POST /jobs/{job_id}/candidates/{candidate_index}/frames/{frame_index}/ai-repair` 可传入 `phase`（默认 `auto`）；可用阶段为 `prepare`、`windup`、`charge`、`strike`、`extend`、`follow_through`、`recover`，其中举刀/蓄力仅用于地面攻击，伸展仅用于空中攻击。不确定或不适用的阶段会在收费请求前被拦截。
-
-旧 `/attack-plans` 接口及记录保留兼容；复杂的分段方案面板不再显示。修补子任务作为执行记录保留，不列入作品库。
-
-原图现可从作品库或生成页进入像素画布，保存副本并移送为新的生成原图。播放检查支持单次、循环、往返和整段 FPS 调整；详见[原图像素修改与播放检查](docs/reference-canvas-and-playback.md)。
+在已激活的工具目录运行 `python -m pytest -q tests/coip` 可检查 COIP。完整测试使用 `python -m pytest -q`。安装来源与许可见[组件许可](LICENSE)和[第三方声明](../../THIRD_PARTY_NOTICES.md)。

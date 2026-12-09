@@ -1,0 +1,1040 @@
+"""Unit tests for COIP v2 kinematic_recovery (Modules A, B, C and run_kinematic_recovery)."""
+from __future__ import annotations
+
+import json
+import numpy as np
+from PIL import Image, ImageChops, ImageDraw
+
+from sprite_pipeline.coip.dual_track import Observation, measure_visible, project_visible, translate_observation
+from sprite_pipeline.coip.gates import clean_unresolved, palette as extract_palette
+from sprite_pipeline.coip.kinematic_recovery import (
+    KinematicPropResult,
+    deflicker_actor_sequence,
+    purify_and_project_hd_frame,
+    reconstruct_kinematic_prop,
+    run_kinematic_recovery,
+)
+from sprite_pipeline.coip.prop_kinematics import hinge_swing, split_prop, translate
+from sprite_pipeline.coip.sam_bridge import VisibleLayers, split_visible
+from sprite_pipeline.coip.stage_ops import visible_mask
+
+
+def _rect_rgba(size: tuple[int, int], box: tuple[int, int, int, int], color: tuple[int, int, int, int]) -> Image.Image:
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(im).rectangle(box, fill=color)
+    return im
+
+
+def _make_obs(actor_im: Image.Image, prop_im: Image.Image) -> Observation:
+    """Build a synthetic stage-resolution Observation where actor occludes prop."""
+    size = actor_im.size
+    fg = prop_im.copy()
+    fg.paste(actor_im, (0, 0), actor_im)
+    am = visible_mask(actor_im)
+    # Visible SAM prop only sees pixels not occluded by the actor.
+    pm = Image.fromarray(
+        ((np.array(prop_im)[:, :, 3] > 0) & (~(np.array(actor_im)[:, :, 3] > 0))).astype(np.uint8) * 255,
+        mode="L",
+    )
+    return Observation(fg, split_visible(fg, am, pm))
+
+
+# ---------------------------------------------------------------------------
+# Module A Tests
+# ---------------------------------------------------------------------------
+
+def test_module_a_enclosed_magenta_hole_punched_from_witness_and_sam():
+    stage_size = (32, 32)
+    scale = 4
+    hd_size = (stage_size[0] * scale, stage_size[1] * scale)
+    base_bg = (255, 0, 255)
+    drifted_bg = (248, 8, 246)  # slight video background drift within safe separation
+
+    iron = (50, 58, 70)
+    legal_pink = (212, 62, 208)  # legitimate interior foreground color in c_guard
+    actor_blue = (45, 95, 195)
+    c_guard = {iron, legal_pink, actor_blue}
+
+    hd = Image.new("RGBA", hd_size, (*drifted_bg, 255))
+    draw = ImageDraw.Draw(hd)
+    # Closed iron crown ring on stage coords x=14..24, y=8..20 (HD x=56..99, y=32..83)
+    draw.rectangle((14 * scale, 8 * scale, 25 * scale - 1, 21 * scale - 1), fill=(*iron, 255))
+    # Enclosed background hole inside the crown: stage x=17..21, y=11..15
+    draw.rectangle((17 * scale, 11 * scale, 22 * scale - 1, 16 * scale - 1), fill=(*drifted_bg, 255))
+    # Legitimate pinkish gem embedded inside the iron body: stage x=18..20, y=18..19
+    draw.rectangle((18 * scale, 18 * scale, 21 * scale - 1, 20 * scale - 1), fill=(*legal_pink, 255))
+    # Actor block on the left: stage x=4..9, y=10..20
+    draw.rectangle((4 * scale, 10 * scale, 10 * scale - 1, 21 * scale - 1), fill=(*actor_blue, 255))
+
+    # SAM prop mask mistakenly covers the entire crown bbox INCLUDING the enclosed hole!
+    prop_sam = Image.new("L", hd_size, 0)
+    ImageDraw.Draw(prop_sam).rectangle((14 * scale, 8 * scale, 25 * scale - 1, 21 * scale - 1), fill=255)
+    actor_sam = Image.new("L", hd_size, 0)
+    ImageDraw.Draw(actor_sam).rectangle((4 * scale, 10 * scale, 10 * scale - 1, 21 * scale - 1), fill=255)
+
+    obs, stats = purify_and_project_hd_frame(
+        hd,
+        actor_sam,
+        prop_sam,
+        base_background=base_bg,
+        base_tolerance=40,
+        c_guard=c_guard,
+        stage_size=stage_size,
+    )
+
+    assert stats["used_adaptive_key"] is True
+    assert stats["background_used"] == list(drifted_bg)
+    assert stats["holes_punched_hd"] == (5 * scale) * (5 * scale)
+    assert stats["sam_prop_holes_punched_hd"] == (5 * scale) * (5 * scale)
+
+    # Every pixel inside the enclosed hole must be transparent in BOTH witness/foreground AND SAM prop!
+    fg_arr = np.array(obs.foreground)
+    prop_arr = np.array(obs.measured.prop)
+    unres_arr = np.array(obs.measured.unresolved)
+    assert np.all(fg_arr[11:16, 17:22, 3] == 0)
+    assert np.all(prop_arr[11:16, 17:22, 3] == 0)
+    assert np.all(unres_arr[11:16, 17:22] == 0)
+
+    # Legitimate interior foreground (including pink gem in c_guard) must have 0 false kills!
+    assert np.all(prop_arr[18:20, 18:21, 3] == 255)
+    assert tuple(prop_arr[18, 19, :3]) == legal_pink
+    assert np.all(fg_arr[10:21, 4:10, 3] == 255)
+
+
+def test_module_a_thin_wire_survives_and_faint_halo_removed_with_medoid():
+    stage_size = (24, 24)
+    scale = 4
+    hd_size = (stage_size[0] * scale, stage_size[1] * scale)
+    bg = (255, 0, 255)
+    iron = (40, 44, 52)
+    steel = (70, 90, 120)
+    c_guard = {iron, steel}
+
+    hd = Image.new("RGBA", hd_size, (*bg, 255))
+    arr = np.array(hd)
+
+    # 1) 1-stage-px vertical thin wire at stage x=5, y=4..16 blended with magenta at alpha=0.45 (>= 0.25)
+    wire_rgb = tuple(int(round(0.45 * f + 0.55 * b)) for f, b in zip(iron, bg))
+    arr[4 * scale:17 * scale, 5 * scale:6 * scale, :3] = wire_rgb
+
+    # 2) Solid steel block at stage x=12..17, y=6..14 with H.264 ringing on outer 1 HD px of each 4x4 cell
+    for sy in range(6, 15):
+        for sx in range(12, 18):
+            y0, x0 = sy * scale, sx * scale
+            # Outer ring noisy ringing color
+            arr[y0:y0 + scale, x0:x0 + scale, :3] = (120, 130, 150)
+            # Center 2x2 core pure steel
+            arr[y0 + 1:y0 + scale - 1, x0 + 1:x0 + scale - 1, :3] = steel
+
+    # 3) Faint magenta halo (alpha=0.12 < 0.25) along the right edge of steel block (2 HD px = 50% of cell x=18)
+    halo_rgb = tuple(int(round(0.12 * f + 0.88 * b)) for f, b in zip(steel, bg))
+    arr[6 * scale:15 * scale, 18 * scale:18 * scale + 2, :3] = halo_rgb
+
+    hd = Image.fromarray(arr, mode="RGBA")
+    actor_sam = Image.new("L", hd_size, 0)
+    prop_sam = Image.new("L", hd_size, 0)
+    d = ImageDraw.Draw(prop_sam)
+    d.rectangle((5 * scale, 4 * scale, 6 * scale - 1, 17 * scale - 1), fill=255)
+    # SAM mistakenly includes the 2-HD-px faint halo strip on x=18 (which would pass min_coverage=0.5 without unmix)
+    d.rectangle((12 * scale, 6 * scale, 18 * scale + 1, 15 * scale - 1), fill=255)
+
+    obs, stats = purify_and_project_hd_frame(
+        hd,
+        actor_sam,
+        prop_sam,
+        base_background=bg,
+        base_tolerance=12,  # low tolerance so faint halo enters narrow-band unmix instead of boundary_foreground
+        c_guard=c_guard,
+        stage_size=stage_size,
+        alpha_delete_thresh=0.25,
+    )
+
+    assert stats["medoid_enabled"] is True
+    assert stats["unmix_despilled_hd"] > 0
+    assert stats["unmix_punched_hd"] > 0
+
+    prop_arr = np.array(obs.measured.prop)
+    # 1-px thin wire must NOT be erased, and its RGB must be despilled back to iron!
+    assert np.all(prop_arr[4:17, 5, 3] == 255)
+    assert np.max(np.abs(prop_arr[10, 5, :3].astype(int) - np.array(iron))) <= 2
+
+    # Faint halo (alpha=0.12 < 0.25) must be punched transparent
+    assert np.all(prop_arr[6:15, 18, 3] == 0)
+
+    # Full-coverage interior cells of steel block must pick exact center-core medoid (steel)
+    assert tuple(prop_arr[10, 14, :3]) == steel
+
+    # Observation consistency: clean_unresolved must accept obs without RGB disagreement error
+    actor_ref = _rect_rgba(stage_size, (0, 0, 2, 2), (20, 80, 180, 255))
+    prop_ref = _rect_rgba(stage_size, (12, 6, 17, 14), (*steel, 255))
+    repair = clean_unresolved(
+        obs.foreground, obs.measured, actor_ref, prop_ref, isolation_px=2, seam_px=2, rgb_margin=12
+    )
+    assert repair.applied_to_measured_tracks is False
+
+
+def test_module_a_falls_back_to_base_bg_when_border_not_separated():
+    stage_size = (16, 16)
+    hd_size = (32, 32)
+    base_bg = (255, 0, 255)
+    fg_col = (40, 120, 60)
+    # Fill entire frame border with fg_col so _observe_key returns low_separation
+    hd = Image.new("RGBA", hd_size, (*fg_col, 255))
+    ImageDraw.Draw(hd).rectangle((8, 8, 23, 23), fill=(*base_bg, 255))
+    actor_sam = Image.new("L", hd_size, 0)
+    prop_sam = Image.new("L", hd_size, 255)
+
+    obs, stats = purify_and_project_hd_frame(
+        hd,
+        actor_sam,
+        prop_sam,
+        base_background=base_bg,
+        base_tolerance=30,
+        c_guard={fg_col},
+        stage_size=stage_size,
+    )
+    assert stats["used_adaptive_key"] is False
+    assert stats["background_used"] == list(base_bg)
+    assert stats["tolerance_used"] == 30
+    assert stats["medoid_enabled"] is False
+    # Center magenta hole was punched cleanly using fallback base_bg
+    assert np.all(np.array(obs.measured.prop)[5:11, 5:11, 3] == 0)
+
+
+# ---------------------------------------------------------------------------
+# Module B Tests
+# ---------------------------------------------------------------------------
+
+def test_module_b_translate_reconstructs_occluded_crate_with_zero_holes():
+    stage_size = (48, 32)
+    actor_col = (40, 90, 200, 255)
+    crate_col = (160, 110, 55, 255)
+
+    a0 = _rect_rgba(stage_size, (6, 10, 15, 25), actor_col)
+    p0 = _rect_rgba(stage_size, (16, 14, 27, 25), crate_col)
+    parts = split_prop(p0)
+    p1 = translate(parts, (14, 0)).render()
+
+    dxs = [0, 2, 4, 6, 8, 10, 12, 14]
+    registered = []
+    for i, dx in enumerate(dxs):
+        prop_gt = translate(parts, (dx, 0)).render()
+        actor_im = _rect_rgba(stage_size, (6 + dx, 10, 15 + dx, 25), actor_col)
+        # On mid frames, actor's hand reaches 3 px into the crate's left face, occluding it!
+        if 2 <= i <= 5:
+            ImageDraw.Draw(actor_im).rectangle((16 + dx, 16, 18 + dx, 21), fill=actor_col)
+        registered.append(_make_obs(actor_im, prop_gt))
+
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=None,
+        motion="translate",
+        pivot=None,
+        amount=14,
+    )
+
+    assert isinstance(res, KinematicPropResult)
+    assert res.applied_to_measured_tracks is False
+    assert res.mode == "parametric"
+    assert res.fallback_reason is None
+    assert res.theta_path == tuple((dx, 0) for dx in dxs)
+    assert res.mean_vt_iou >= 0.99
+    assert res.occlusion_hole_px_old_total == 4 * (3 * 6)  # 4 frames x 18 occluded pixels
+    assert res.occlusion_hole_px_new_total == 0
+    assert res.occlusion_hole_reduction == res.occlusion_hole_px_old_total
+    assert res.recomposited_coupling_delta["delta_detach_gt2"] == 0
+    assert res.recomposited_coupling_delta["delta_pen_gt2"] == 0
+
+
+def test_module_b_hinge_swing_recovers_hand_occluded_door():
+    stage_size = (64, 40)
+    actor_col = (45, 95, 195, 255)
+    jamb_col = (70, 50, 35, 255)
+    door_col = (165, 115, 60, 255)
+    border_col = (95, 65, 30, 255)
+
+    jamb = _rect_rgba(stage_size, (30, 8, 32, 31), jamb_col)
+
+    # Closed door on left of jamb (x=25..29) + jamb (x=30..32)
+    p0 = jamb.copy()
+    ImageDraw.Draw(p0).rectangle((25, 10, 29, 29), fill=door_col, outline=border_col)
+
+    # Open door on right of jamb (x=33..48) + jamb (x=30..32)
+    p1 = jamb.copy()
+    ImageDraw.Draw(p1).rectangle((33, 10, 48, 29), fill=door_col, outline=border_col)
+    parts1 = split_prop(p1, base=visible_mask(jamb))
+
+    a0 = _rect_rgba(stage_size, (10, 12, 22, 31), actor_col)
+    # Door stays closed for frames 0..2, swings open smoothly through extents 5, 9, 13, then full open 15
+    seq_extents = [-7, -7, -7, 5, 9, 13, 15, 15, 15, 15]
+    registered = []
+    for i, ext in enumerate(seq_extents):
+        if ext == -7:
+            prop_gt = p0.copy()
+        elif ext == 15:
+            prop_gt = p1.copy()
+        else:
+            prop_gt = hinge_swing(parts1, pivot=33, extent=ext).render()
+        actor_im = a0.copy()
+        # Hand reaches across the door panel during frames 3..7, occluding a 5x5 patch!
+        if 3 <= i <= 7:
+            ImageDraw.Draw(actor_im).rectangle((34, 17, 38, 21), fill=actor_col)
+        registered.append(_make_obs(actor_im, prop_gt))
+
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=jamb,
+        motion="hinge_swing",
+        pivot=(33, 20),
+        amount=15,
+    )
+
+    assert res.applied_to_measured_tracks is False
+    assert res.mode == "parametric"
+    assert res.fallback_reason is None
+    assert res.mean_vt_iou >= 0.95
+    assert res.occlusion_hole_px_old_total > 0
+    assert res.occlusion_hole_px_new_total == 0
+    assert res.occlusion_hole_reduction == res.occlusion_hole_px_old_total
+
+
+def test_module_b_hinge_swing_reverse_motion_triggers_whole_sequence_oom_fallback():
+    stage_size = (64, 40)
+    actor_col = (45, 95, 195, 255)
+    jamb_col = (70, 50, 35, 255)
+    door_col = (165, 115, 60, 255)
+    border_col = (95, 65, 30, 255)
+
+    jamb = _rect_rgba(stage_size, (30, 8, 32, 31), jamb_col)
+    p0 = jamb.copy()
+    ImageDraw.Draw(p0).rectangle((26, 10, 29, 29), fill=door_col, outline=border_col)
+    p1 = jamb.copy()
+    ImageDraw.Draw(p1).rectangle((33, 10, 48, 29), fill=door_col, outline=border_col)
+    a0 = _rect_rgba(stage_size, (4, 12, 12, 31), actor_col)
+
+    # Video violates physics: on frames 3..6 the door intrudes LEFTWARD (x=15..29) instead of opening right!
+    registered = []
+    for i in range(10):
+        if i < 3:
+            prop_obs = p0.copy()
+        elif i <= 6:
+            prop_obs = jamb.copy()
+            ImageDraw.Draw(prop_obs).rectangle((15, 10, 29, 29), fill=door_col, outline=border_col)
+        else:
+            prop_obs = p1.copy()
+        registered.append(_make_obs(a0, prop_obs))
+
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=jamb,
+        motion="hinge_swing",
+        pivot=(33, 20),
+        amount=15,
+    )
+
+    assert res.mode == "sam_fallback"
+    assert res.fallback_reason == "out_of_manifold_motion"
+    assert res.max_consec_oom >= 2
+    assert res.occlusion_hole_reduction == 0
+    # Whole-sequence fallback iron rule: NEVER mix parametric & SAM per frame!
+    for t in range(len(registered)):
+        assert res.props[t].tobytes() == registered[t].measured.prop.tobytes()
+
+
+def test_module_b_in_place_immediate_fallback_without_brightness_interpolation():
+    stage_size = (32, 32)
+    a0 = _rect_rgba(stage_size, (4, 8, 11, 24), (40, 80, 180, 255))
+    p0 = _rect_rgba(stage_size, (18, 8, 25, 24), (70, 65, 60, 255))  # unlit lantern
+    p1 = _rect_rgba(stage_size, (18, 8, 25, 24), (255, 220, 90, 255))  # lit lantern
+
+    registered = [_make_obs(a0, p0), _make_obs(a0, p0), _make_obs(a0, p1), _make_obs(a0, p1)]
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=p0,
+        motion="in_place",
+        pivot=None,
+        amount=0,
+    )
+
+    assert res.mode == "sam_fallback"
+    assert res.fallback_reason == "in_place_no_kinematics"
+    assert res.applied_to_measured_tracks is False
+    for t, obs in enumerate(registered):
+        assert res.props[t].tobytes() == obs.measured.prop.tobytes()
+    # Confirm zero invented brightness-interpolated colors
+    allowed_colors = extract_palette(p0) | extract_palette(p1)
+    for prop_im in res.props:
+        assert extract_palette(prop_im) <= allowed_colors
+
+
+def test_module_b_rotate_2d_rotsprite_bridge_and_low_obs_cap():
+    from sprite_pipeline.coip.kinematic_recovery import _rotate_supersampled
+
+    stage_size = (48, 48)
+    actor_col = (40, 90, 190, 255)
+    base_col = (80, 80, 88, 255)
+    shaft_col = (145, 145, 155, 255)
+    knob_col = (225, 40, 40, 255)  # exclusive red knob color
+
+    base = _rect_rgba(stage_size, (20, 30, 28, 36), base_col)
+    mov0 = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(mov0)
+    d.rectangle((23, 14, 25, 29), fill=shaft_col)
+    d.rectangle((22, 11, 26, 14), fill=knob_col)
+
+    pivot = (24, 30)
+    p0 = mov0.copy()
+    p0.paste(base, (0, 0), base)
+
+    rot_end = _rotate_supersampled(mov0, pivot, -60.0, supersample=4)
+    p1 = rot_end.copy()
+    p1.paste(base, (0, 0), base)
+
+    a0 = _rect_rgba(stage_size, (4, 16, 12, 36), actor_col)
+    angles = [0, 0, 0, -6, -12, -18, -24, -30, -36, -42, -48, -54, -60, -60, -60]
+
+    def make_seq(occlude_frames: set[int]) -> list[Observation]:
+        seq = []
+        for i, ang in enumerate(angles):
+            if ang == 0:
+                prop_gt = p0.copy()
+            elif ang == -60:
+                prop_gt = p1.copy()
+            else:
+                r = _rotate_supersampled(mov0, pivot, float(ang), supersample=4)
+                r.paste(base, (0, 0), base)
+                prop_gt = r
+            actor_im = a0.copy()
+            if i in occlude_frames:
+                # Actor hand completely covers the moving lever arm on these frames
+                ImageDraw.Draw(actor_im).rectangle((6, 8, 30, 29), fill=actor_col)
+            seq.append(_make_obs(actor_im, prop_gt))
+        return seq
+
+    # Case 1: 2 consecutive occluded frames (<= 3 cap and 2/15 <= 15%) -> bridged cleanly in parametric mode!
+    res_ok = reconstruct_kinematic_prop(
+        make_seq({6, 7}),
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=base,
+        motion="rotate_2d",
+        pivot=pivot,
+        amount=-60,
+    )
+    assert res_ok.mode == "parametric"
+    assert res_ok.fallback_reason is None
+    assert res_ok.max_consec_low_obs <= 3
+    assert len(res_ok.bridged_low_obs_frames) == 2
+    assert res_ok.occlusion_hole_reduction > 0
+    # RotSprite majority voting must never invent colors outside p0 | p1
+    legal_prop_pal = extract_palette(p0) | extract_palette(p1)
+    for prop_im in res_ok.props:
+        assert extract_palette(prop_im) <= legal_prop_pal
+
+    # Case 2: 4 consecutive occluded frames (> 3 cap) -> honest whole-sequence fallback!
+    res_fail = reconstruct_kinematic_prop(
+        make_seq({5, 6, 7, 8}),
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=base,
+        motion="rotate_2d",
+        pivot=pivot,
+        amount=-60,
+    )
+    assert res_fail.mode == "sam_fallback"
+    assert res_fail.fallback_reason == "low_observability_exceeded"
+    assert res_fail.max_consec_low_obs == 4
+
+
+def test_module_b_translate_coupling_regression_triggers_fallback():
+    stage_size = (48, 32)
+    actor_col = (40, 90, 200, 255)
+    crate_col = (160, 110, 55, 255)
+
+    a0 = _rect_rgba(stage_size, (6, 10, 15, 25), actor_col)
+    p0 = _rect_rgba(stage_size, (16, 14, 25, 25), crate_col)
+    parts = split_prop(p0)
+    p1 = translate(parts, (10, 0)).render()
+
+    # Construct a sequence where on frame 2, actor sits at x=6..15 and visible prop has a 1-px touch
+    # at x=16, while the bulk of the crate jumped to dx=4 (x=20..29) so candidate dx=4 creates gap=5 > 2!
+    registered = []
+    for i, dx in enumerate([0, 2, 4, 6, 8, 10]):
+        prop_gt = translate(parts, (dx, 0)).render()
+        actor_im = _rect_rgba(stage_size, (6 + dx, 10, 15 + dx, 25), actor_col)
+        if i == 2:
+            # Actor stayed back at dx=0 while crate body is at dx=4, except old SAM prop had 1-px bridge at x=17
+            actor_im = _rect_rgba(stage_size, (6, 10, 15, 25), actor_col)
+            prop_with_bridge = prop_gt.copy()
+            prop_with_bridge.putpixel((17, 18), crate_col)
+            registered.append(_make_obs(actor_im, prop_with_bridge))
+        else:
+            registered.append(_make_obs(actor_im, prop_gt))
+
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=None,
+        motion="translate",
+        pivot=None,
+        amount=10,
+        max_oom_ratio=0.25,
+    )
+    assert res.mode == "sam_fallback"
+    assert res.fallback_reason == "coupling_regression"
+    assert res.recomposited_coupling_delta["coupling_regression"] is True
+    for t in range(len(registered)):
+        assert res.props[t].tobytes() == registered[t].measured.prop.tobytes()
+
+
+# ---------------------------------------------------------------------------
+# Module C Tests
+# ---------------------------------------------------------------------------
+
+def test_module_c_reduces_static_flicker_with_zero_moving_limb_ghosting():
+    stage_size = (48, 32)
+    coat_dark = (40, 44, 52)
+    coat_mid = (52, 57, 67)  # close in Oklab (~0.036 apart) so small noise flips Voronoi boundary
+    skin = (235, 190, 155)
+    glove = (210, 45, 45)
+
+    a0 = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+    d0 = ImageDraw.Draw(a0)
+    d0.rectangle((6, 6, 15, 21), fill=(*coat_dark, 255))
+    d0.rectangle((8, 8, 13, 12), fill=(*coat_mid, 255))
+    d0.rectangle((9, 2, 12, 5), fill=(*skin, 255))
+    d0.rectangle((16, 12, 18, 15), fill=(*glove, 255))
+
+    # Midpoint jitter colors oscillating narrowly across the coat_dark / coat_mid Voronoi boundary
+    # Midpoint in RGB is ~(46, 50, 59): +/- 2 flips nearest swatch while frame diff stays tiny (< 0.02 Oklab)
+    jitter_a = (45, 49, 58)  # slightly closer to coat_dark
+    jitter_b = (47, 52, 61)  # slightly closer to coat_mid
+
+    frames: list[Image.Image] = []
+    for t in range(10):
+        im = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        # Actor translates rigidly +1 px/frame in X (testing translation compensation)
+        ox = t
+        fill_torso = jitter_a if t % 2 == 0 else jitter_b
+        d.rectangle((6 + ox, 6, 15 + ox, 21), fill=(*fill_torso, 255))
+        d.rectangle((9 + ox, 2, 12 + ox, 5), fill=(*skin, 255))
+        # Fast moving red glove sweeps vertically across the torso interior every frame!
+        gy = 7 + (t * 2) % 10
+        d.rectangle((10 + ox, gy, 12 + ox, gy + 2), fill=(*glove, 255))
+        frames.append(im)
+
+    out_frames, stats = deflicker_actor_sequence(frames, a0, delta_motion=0.045, delta_hyst=0.022, tau_max=0.12)
+
+    assert len(out_frames) == len(frames)
+    assert stats["total_estimated_shift_xy"] == [9, 0]
+    assert stats["static_flicker_rate_before"] > 0.2
+    assert stats["static_flicker_rate_after"] < stats["static_flicker_rate_before"] * 0.25
+    assert stats["moving_ghost_px"] == 0
+    assert stats["moving_ghost_rate"] == 0.0
+    assert stats["hysteresis_holds_px"] > 0
+    # Every delivered frame must strictly stay inside a0's palette
+    a0_pal = extract_palette(a0)
+    for out_im in out_frames:
+        assert extract_palette(out_im) <= a0_pal
+
+
+def test_module_c_tau_max_ceiling_prevents_holding_out_of_gamut_color():
+    stage_size = (16, 16)
+    c_a = (30, 30, 30)
+    c_b = (38, 38, 38)
+    a0 = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+    ImageDraw.Draw(a0).rectangle((2, 2, 7, 13), fill=(*c_a, 255))
+    ImageDraw.Draw(a0).rectangle((8, 2, 13, 13), fill=(*c_b, 255))
+
+    # Build 2 static frames whose interior pixel is bright neon green (far from both c_a and c_b: d2 >> 0.12)
+    # Frame 0 slightly closer to c_a, Frame 1 slightly closer to c_b, with tiny frame diff (< delta_motion)
+    f0 = _rect_rgba(stage_size, (2, 2, 13, 13), (20, 230, 20, 255))
+    f1 = _rect_rgba(stage_size, (2, 2, 13, 13), (25, 232, 25, 255))
+    # Force frame 0 to pick c_a by starting on c_a, wait: both neon greens have d2 > 0.50 >> tau_max=0.12.
+    # Use a low tau_max=0.05 with moderately distant color to verify hysteresis_holds_px == 0!
+    f0_mid = _rect_rgba(stage_size, (2, 2, 13, 13), (33, 33, 33, 255))
+    f1_far = _rect_rgba(stage_size, (2, 2, 13, 13), (120, 120, 120, 255))
+    # Also test exact tiny diff around (95, 180, 95) where d2 >> tau_max=0.12
+    f_hi_0 = _rect_rgba(stage_size, (2, 2, 13, 13), (32, 180, 32, 255))
+    f_hi_1 = _rect_rgba(stage_size, (2, 2, 13, 13), (36, 180, 36, 255))
+
+    _, stats = deflicker_actor_sequence([f_hi_0, f_hi_1], a0, delta_motion=0.045, delta_hyst=0.022, tau_max=0.12)
+    assert stats["hysteresis_holds_px"] == 0
+    assert stats["moving_ghost_px"] == 0
+
+    # Verify with f0_mid -> f1_far that large motion diff also produces 0 holds
+    _, stats2 = deflicker_actor_sequence([f0_mid, f1_far], a0, delta_motion=0.045, delta_hyst=0.022, tau_max=0.12)
+    assert stats2["hysteresis_holds_px"] == 0
+
+
+# ---------------------------------------------------------------------------
+# End-to-End Orchestrator Test: run_kinematic_recovery
+# ---------------------------------------------------------------------------
+
+def test_run_kinematic_recovery_full_pipeline_and_five_audit_metrics():
+    stage_size = (48, 32)
+    scale = 4
+    hd_size = (stage_size[0] * scale, stage_size[1] * scale)
+    bg = (255, 0, 255)
+    actor_dark = (40, 44, 52)
+    actor_mid = (52, 57, 67)
+    crate_wood = (175, 115, 45)
+    crate_trim = (110, 68, 25)
+
+    # Reference sprites on registered stage
+    a0 = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+    da = ImageDraw.Draw(a0)
+    da.rectangle((6, 8, 15, 24), fill=(*actor_dark, 255))
+    da.rectangle((8, 10, 13, 14), fill=(*actor_mid, 255))
+
+    # Crate with a genuine 2x2 enclosed hole in the middle so Module A punches it out of SAM prop!
+    p0 = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+    dp = ImageDraw.Draw(p0)
+    dp.rectangle((16, 12, 27, 24), fill=(*crate_wood, 255), outline=(*crate_trim, 255))
+    dp.rectangle((21, 17, 22, 18), fill=(0, 0, 0, 0))  # enclosed window hole
+    parts = split_prop(p0)
+    p1 = translate(parts, (10, 0)).render()
+
+    l1_shift = (1, 0)  # HD content is shifted by (-1, 0) in stage coords; L1 shift (+1, 0) registers it!
+    dxs = [0, 2, 4, 6, 8, 10]
+    hd_frames: list[Image.Image] = []
+    sam_actors: list[Image.Image] = []
+    sam_props: list[Image.Image] = []
+    registered: list[Observation] = []
+
+    jitter_a = (45, 49, 58)
+    jitter_b = (47, 52, 61)
+
+    for i, dx in enumerate(dxs):
+        # Build stage-space unshifted frame (shifted by -l1_shift before upscaling to HD)
+        sx_off = -l1_shift[0]
+        prop_gt = translate(parts, (dx, 0)).render()
+        actor_st = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+        d_act = ImageDraw.Draw(actor_st)
+        torso_col = jitter_a if i % 2 == 0 else jitter_b
+        d_act.rectangle((6 + dx + sx_off, 8, 15 + dx + sx_off, 24), fill=(*torso_col, 255))
+        # On frames 2..4, actor hand overlaps crate left face -> occlusion hole in SAM prop!
+        if 2 <= i <= 4:
+            d_act.rectangle((16 + dx + sx_off, 14, 18 + dx + sx_off, 20), fill=(*actor_dark, 255))
+        # Inject 2 prop-colored pixels into actor on frame 1 to prove pre-quantization cross_entity catches them!
+        if i == 1:
+            d_act.rectangle((9 + dx + sx_off, 12, 10 + dx + sx_off, 12), fill=(*crate_wood, 255))
+
+        prop_st = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+        prop_st.paste(prop_gt, (sx_off, 0))
+
+        comp_st = Image.new("RGBA", stage_size, (*bg, 255))
+        comp_st.paste(prop_st, (0, 0), prop_st)
+        comp_st.paste(actor_st, (0, 0), actor_st)
+
+        hd = comp_st.resize(hd_size, Image.Resampling.NEAREST)
+        hd_frames.append(hd)
+
+        a_mask_st = visible_mask(actor_st)
+        # SAM prop mask covers visible crate bbox INCLUDING its enclosed magenta hole!
+        p_vis_st = Image.fromarray(
+            ((np.array(prop_st)[:, :, 3] > 0) & (~(np.array(actor_st)[:, :, 3] > 0))).astype(np.uint8) * 255,
+            mode="L",
+        )
+        p_sam_st = p_vis_st.copy()
+        ImageDraw.Draw(p_sam_st).rectangle(
+            (21 + dx + sx_off, 17, 22 + dx + sx_off, 18), fill=255
+        )
+        sam_a_hd = a_mask_st.resize(hd_size, Image.Resampling.NEAREST)
+        sam_p_hd = p_sam_st.resize(hd_size, Image.Resampling.NEAREST)
+        sam_actors.append(sam_a_hd)
+        sam_props.append(sam_p_hd)
+
+        # Build baseline Post_L1 registered observation (read-only input!)
+        witness_hd = ImageChops.lighter(sam_a_hd, sam_p_hd)
+        obs_stage = project_visible(measure_visible(hd, sam_a_hd, sam_p_hd, witness_hd), stage_size)
+        registered.append(translate_observation(obs_stage, l1_shift))
+
+    # Snapshot Post_L1 bytes to prove registered is strictly read-only
+    reg_snapshot = [(o.foreground.tobytes(), o.measured.actor.tobytes(), o.measured.prop.tobytes()) for o in registered]
+
+    result = run_kinematic_recovery(
+        hd_frames,
+        sam_actors,
+        sam_props,
+        registered,
+        l1_shift,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=None,
+        kinematics={"motion": "translate", "amount": 10, "amount_y": 0},
+        base_background=bg,
+        base_tolerance=40,
+    )
+
+    # 1. Core contract & read-only guard
+    assert result["applied_to_measured_tracks"] is False
+    assert len(result["layers"]) == len(dxs)
+    assert all(isinstance(layer, VisibleLayers) for layer in result["layers"])
+    for snap, obs in zip(reg_snapshot, registered):
+        assert (obs.foreground.tobytes(), obs.measured.actor.tobytes(), obs.measured.prop.tobytes()) == snap
+
+    # 2. All 5 anti-cheating audit metrics + signal_purification + actor_deflicker present & JSON-serializable
+    audit_keys = (
+        "applied_to_measured_tracks",
+        "visible_region_fidelity",
+        "occlusion_hole_reduction",
+        "recomposited_coupling_delta",
+        "actor_cross_entity_pre_quant",
+        "fallback_audit",
+        "signal_purification",
+        "actor_deflicker",
+    )
+    for k in audit_keys:
+        assert k in result
+    serialized = json.dumps({k: result[k] for k in audit_keys}, allow_nan=False)
+    assert '"applied_to_measured_tracks": false' in serialized
+
+    # 3. Verify real gains on every module
+    assert result["signal_purification"]["l1_shift_xy_px"] == [1, 0]
+    assert result["signal_purification"]["holes_punched_hd_total"] > 0
+    assert result["signal_purification"]["sam_prop_holes_punched_hd_total"] > 0
+
+    assert result["fallback_audit"]["mode"] == "parametric"
+    assert result["fallback_audit"]["fallback_reason"] is None
+    assert result["visible_region_fidelity"]["mean_vt_iou"] >= 0.99
+    assert result["occlusion_hole_reduction"]["reduced_px_total"] > 0
+    assert result["occlusion_hole_reduction"]["new_hole_px_total"] == 0
+    assert result["recomposited_coupling_delta"]["delta_detach_gt2"] == 0
+    assert result["recomposited_coupling_delta"]["delta_pen_gt2"] == 0
+
+    # Pre-quantization audit MUST catch the 2 crate-colored pixels injected into actor on frame 1!
+    assert result["actor_cross_entity_pre_quant"]["measured_before_quantization"] is True
+    assert result["actor_cross_entity_pre_quant"]["total_cross_entity"] == 2
+
+    # Module C de-flicker stats
+    assert result["actor_deflicker"]["moving_ghost_px"] == 0
+    assert result["actor_deflicker"]["static_flicker_rate_after"] < result["actor_deflicker"]["static_flicker_rate_before"]
+
+
+def test_module_b_translate_vertical_amount_y_with_stationary_base():
+    stage_size = (32, 32)
+    actor_col = (40, 90, 200, 255)
+    base_col = (75, 75, 82, 255)
+    plate_col = (145, 145, 155, 255)
+
+    base = _rect_rgba(stage_size, (6, 22, 26, 26), base_col)
+    p0 = base.copy()
+    ImageDraw.Draw(p0).rectangle((8, 18, 24, 21), fill=plate_col)
+    parts = split_prop(p0, base=visible_mask(base))
+    p1 = translate(parts, (0, 3)).render()
+    a0 = _rect_rgba(stage_size, (13, 6, 19, 17), actor_col)
+
+    dys = [0, 1, 2, 3, 3]
+    registered = []
+    for i, dy in enumerate(dys):
+        prop_gt = translate(parts, (0, dy)).render()
+        actor_im = _rect_rgba(stage_size, (13, 6 + dy, 19, 17 + dy), actor_col)
+        if i in (1, 2):
+            # Actor boot overlaps top row of plate
+            ImageDraw.Draw(actor_im).rectangle((14, 18 + dy, 18, 19 + dy), fill=actor_col)
+        registered.append(_make_obs(actor_im, prop_gt))
+
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=base,
+        motion="translate",
+        pivot=None,
+        amount=0,
+        amount_y=3,
+    )
+    assert res.mode == "parametric"
+    assert res.fallback_reason is None
+    assert res.theta_path == tuple((0, dy) for dy in dys)
+    assert res.occlusion_hole_reduction > 0
+    assert res.occlusion_hole_px_new_total == 0
+
+
+def test_module_b_hinge_swing_horizontal_axis():
+    stage_size = (32, 32)
+    actor_col = (40, 90, 200, 255)
+    base_col = (75, 55, 40, 255)
+    lid_col = (170, 120, 60, 255)
+    rim_col = (95, 65, 30, 255)
+
+    base = _rect_rgba(stage_size, (10, 18, 22, 25), base_col)
+    p0 = base.copy()
+    ImageDraw.Draw(p0).rectangle((10, 15, 22, 17), fill=lid_col, outline=rim_col)
+    p1 = base.copy()
+    ImageDraw.Draw(p1).rectangle((10, 9, 22, 17), fill=lid_col, outline=rim_col)
+    parts1 = split_prop(p1, base=visible_mask(base))
+    a0 = _rect_rgba(stage_size, (2, 10, 7, 25), actor_col)
+
+    extents = [-2, -4, -6, -8, -8]
+    registered = []
+    for i, ext in enumerate(extents):
+        if i == 0:
+            prop_gt = p0.copy()
+        elif ext == -8:
+            prop_gt = p1.copy()
+        else:
+            prop_gt = hinge_swing(parts1, pivot=17, extent=ext, axis="horizontal").render()
+        registered.append(_make_obs(a0, prop_gt))
+
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=base,
+        motion="hinge_swing",
+        pivot=(10, 17),
+        amount=-8,
+        axis="horizontal",
+    )
+    assert res.mode == "parametric"
+    assert res.fallback_reason is None
+    assert res.mean_vt_iou >= 0.95
+
+
+# ---------------------------------------------------------------------------
+# Integration Tests: event_delivery.split_video & publish with COIP v2
+# ---------------------------------------------------------------------------
+
+def _build_delivery_fixture(tmp_path):
+    """Create a minimal frozen event root with 8 HD frames (magenta hole + mid-frame occlusion)."""
+    from sprite_pipeline.jsonio import atomic_write_json, sha256_file
+
+    root = tmp_path / "event"
+    root.mkdir(parents=True)
+    token = "tok123"
+    stage_size = (48, 32)
+    scale = 4
+    hd_size = (stage_size[0] * scale, stage_size[1] * scale)
+    bg = (255, 0, 255)
+    actor_dark = (40, 44, 52)
+    actor_mid = (52, 57, 67)
+    crate_wood = (175, 115, 45)
+    crate_trim = (110, 68, 25)
+
+    a0 = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+    da = ImageDraw.Draw(a0)
+    da.rectangle((6, 8, 15, 24), fill=(*actor_dark, 255))
+    da.rectangle((8, 10, 13, 14), fill=(*actor_mid, 255))
+
+    a1 = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+    a1.paste(a0, (8, 0))
+
+    p0 = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+    dp = ImageDraw.Draw(p0)
+    dp.rectangle((16, 12, 27, 24), fill=(*crate_wood, 255), outline=(*crate_trim, 255))
+    dp.rectangle((21, 17, 22, 18), fill=(0, 0, 0, 0))
+    parts = split_prop(p0)
+    p1 = translate(parts, (8, 0)).render()
+
+    m0 = Image.alpha_composite(p0, a0)
+    m1 = Image.alpha_composite(p1, a1)
+    stationary = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+
+    anchors_img = {
+        "actor-start": a0,
+        "actor-end": a1,
+        "prop-start": p0,
+        "prop-end": p1,
+        "merged-start": m0,
+        "merged-end": m1,
+        "stationary": stationary,
+    }
+    anchors_sha = {}
+    for name, im in anchors_img.items():
+        path = root / f"{name}.png"
+        im.save(path, format="PNG")
+        anchors_sha[name] = sha256_file(path)
+
+    (root / "coip-vidu" / token).mkdir(parents=True)
+    atomic_write_json(
+        root / "coip-vidu" / token / "upload.json",
+        {"background": list(bg), "tolerance": 40},
+    )
+
+    frame_dir = root / "coip-video" / token
+    frame_dir.mkdir(parents=True)
+    dxs = [0, 1, 2, 4, 5, 6, 7, 8]
+    frame_refs = []
+    pts = []
+    sam_actor_hd_list = []
+    sam_prop_hd_list = []
+
+    for i, dx in enumerate(dxs):
+        prop_gt = translate(parts, (dx, 0)).render()
+        actor_st = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+        actor_st.paste(a0, (dx, 0))
+        if 2 <= i <= 5:
+            # Hand overlaps crate left face on middle frames -> occlusion hole in raw SAM prop
+            ImageDraw.Draw(actor_st).rectangle((16 + dx, 14, 18 + dx, 20), fill=(*actor_dark, 255))
+
+        comp = Image.new("RGBA", stage_size, (*bg, 255))
+        comp.paste(prop_gt, (0, 0), prop_gt)
+        comp.paste(actor_st, (0, 0), actor_st)
+        hd = comp.resize(hd_size, Image.Resampling.NEAREST)
+        rel = f"coip-video/{token}/frame-{i:04d}.png"
+        fpath = root / rel
+        hd.save(fpath, format="PNG")
+        frame_refs.append({"path": rel, "sha256": sha256_file(fpath)})
+        pts.append(round(i / 8.0, 6))
+
+        a_m = visible_mask(actor_st)
+        p_vis = Image.fromarray(
+            ((np.array(prop_gt)[:, :, 3] > 0) & (~(np.array(actor_st)[:, :, 3] > 0))).astype(np.uint8) * 255,
+            mode="L",
+        )
+        # SAM prop mask covers the enclosed magenta window hole too
+        ImageDraw.Draw(p_vis).rectangle((21 + dx, 17, 22 + dx, 18), fill=255)
+        sam_actor_hd_list.append(a_m.resize(hd_size, Image.Resampling.NEAREST))
+        sam_prop_hd_list.append(p_vis.resize(hd_size, Image.Resampling.NEAREST))
+
+    atomic_write_json(
+        root / "coip-video" / f"{token}.json",
+        {
+            "width": hd_size[0],
+            "height": hd_size[1],
+            "fps": 8.0,
+            "pts_seconds": pts,
+            "frames": frame_refs,
+        },
+    )
+
+    record = {
+        "id": "a" * 32,
+        "anchors": anchors_sha,
+        "spec": {
+            "size": list(stage_size),
+            "actor_dx": 8,
+            "actor_dy": 0,
+            "motion": "translate",
+            "amount": 8,
+        },
+        "preview": {
+            "ground": 25,
+            "pivot": [16, 24],
+            "kinematics": {
+                "motion": "translate",
+                "pivot": [16, 24],
+                "amount": 8,
+                "amount_y": 0,
+                "axis": "vertical",
+                "tip_inset": 0,
+                "base_on_top": True,
+                "attachments": [],
+            },
+        },
+        "request": {"approval_token": token},
+    }
+    return root, record, sam_actor_hd_list, sam_prop_hd_list
+
+
+def test_event_delivery_publish_integrates_kinematic_recovery_with_mocked_sam(tmp_path, monkeypatch):
+    from sprite_pipeline.coip import event_delivery
+    from sprite_pipeline.jsonio import read_json
+
+    root, record, sam_a, sam_p = _build_delivery_fixture(tmp_path)
+    dummy_weights = root / "sam.pt"
+    dummy_python = root / "python"
+    dummy_weights.write_bytes(b"weights")
+    dummy_python.write_bytes(b"python")
+
+    class FakeBridge:
+        def __init__(self, _root):
+            self.weights = dummy_weights
+            self.python = dummy_python
+
+    class FakeGrid:
+        def native_mask(self, mask):
+            return mask
+
+    class FakeTracking:
+        def __init__(self):
+            self.grid = FakeGrid()
+
+        def owner_masks(self, _root, *, frame_index):
+            return {"actor": sam_a[frame_index], "prop": sam_p[frame_index]}
+
+    monkeypatch.setattr(event_delivery, "SamBridge", FakeBridge)
+    monkeypatch.setattr(event_delivery.dual, "track_owners", lambda *args, **kwargs: FakeTracking())
+
+    published = event_delivery.publish(root, record)
+    assert published["verdict"] == event_delivery.PASS
+    assert published["applied_to_measured_tracks"] is False
+    assert published["source"] == "sam-auto-subparts"
+    assert published["accounts"] == list(event_delivery.ACCOUNTS)
+
+    measurements = read_json(root / "measurements.json")
+    assert set(measurements["accounts"]) == set(event_delivery.ACCOUNTS)
+    assert measurements["applied_to_measured_tracks"] is False
+
+    kr = measurements["kinematic_reconstruction"]
+    assert kr["applied_to_measured_tracks"] is False
+    assert kr["delivered_source"] == "kinematic_recovery"
+    assert kr["fallback_audit"]["mode"] == "parametric"
+    assert kr["fallback_audit"]["fallback_reason"] is None
+    assert kr["visible_region_fidelity"]["mean_vt_iou"] >= 0.99
+    assert kr["occlusion_hole_reduction"]["reduced_px_total"] > 0
+    assert kr["occlusion_hole_reduction"]["new_hole_px_total"] == 0
+    assert kr["signal_purification"]["holes_punched_hd_total"] > 0
+    assert kr["actor_cross_entity_pre_quant"]["measured_before_quantization"] is True
+    assert kr["actor_deflicker"]["moving_ghost_px"] == 0
+    # Post_L1 raw measurement remained strictly untouched (occluded frame 3 still shows fewer prop pixels than delivered)
+    assert measurements["accounts"]["Post_L1"][3]["prop_pixels"] < kr["delivery_metrics"][3]["prop_pixels"]
+
+    contract, gif, media = event_delivery.inspect_delivery(root / "delivery.zip", playback=True)
+    assert contract["verdict"] == event_delivery.PASS
+    assert contract["applied_to_measured_tracks"] is False
+    assert len(gif) > 0
+    assert len(media["tracks"]["actor"]) == 8
+    assert len(media["tracks"]["prop"]) == 8
+    assert len(media["tracks"]["merged"]) == 8
+
+
+def test_event_delivery_publish_without_sam_emits_honest_fallback_stub(tmp_path, monkeypatch):
+    from sprite_pipeline.coip import event_delivery
+    from sprite_pipeline.jsonio import read_json
+
+    root, record, _, _ = _build_delivery_fixture(tmp_path)
+
+    class MissingBridge:
+        def __init__(self, r):
+            self.weights = r / "missing.pt"
+            self.python = r / "missing-python"
+
+    monkeypatch.setattr(event_delivery, "SamBridge", MissingBridge)
+
+    published = event_delivery.publish(root, record)
+    assert published["verdict"] == event_delivery.FALLBACK
+    assert published["applied_to_measured_tracks"] is False
+    assert published["source"] == "merged-only"
+
+    measurements = read_json(root / "measurements.json")
+    assert set(measurements["accounts"]) == set(event_delivery.ACCOUNTS)
+    kr = measurements["kinematic_reconstruction"]
+    assert kr["applied_to_measured_tracks"] is False
+    assert kr["delivered_source"] == "merged-only"
+    assert kr["fallback_audit"]["mode"] == "sam_fallback"
+    assert kr["fallback_audit"]["fallback_reason"] == "missing_sam_runtime"
+
+

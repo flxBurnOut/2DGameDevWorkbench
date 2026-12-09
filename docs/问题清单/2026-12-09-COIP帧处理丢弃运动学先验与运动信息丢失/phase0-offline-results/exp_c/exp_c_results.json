@@ -1,0 +1,98 @@
+[
+  {
+    "case": "crate-2101",
+    "palette_colors": 8,
+    "total_estimated_dx": 21,
+    "instant": {
+      "static_flicker_rate": 0.0025,
+      "static_flips": 17,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "naive_hyst": {
+      "static_flicker_rate": 0.005,
+      "static_flips": 34,
+      "moving_ghost_px": 172,
+      "moving_ghost_rate": 0.1168
+    },
+    "motion_gated_hyst": {
+      "static_flicker_rate": 0.0016,
+      "static_flips": 11,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c/actor_crate-2101_deflicker.png"
+  },
+  {
+    "case": "high-2101",
+    "palette_colors": 20,
+    "total_estimated_dx": 0,
+    "instant": {
+      "static_flicker_rate": 0.0092,
+      "static_flips": 394,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "naive_hyst": {
+      "static_flicker_rate": 0.0,
+      "static_flips": 1,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "motion_gated_hyst": {
+      "static_flicker_rate": 0.002,
+      "static_flips": 87,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c/actor_high-2101_deflicker.png"
+  },
+  {
+    "case": "low-2101",
+    "palette_colors": 20,
+    "total_estimated_dx": 0,
+    "instant": {
+      "static_flicker_rate": 0.0112,
+      "static_flips": 483,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "naive_hyst": {
+      "static_flicker_rate": 0.0002,
+      "static_flips": 10,
+      "moving_ghost_px": 14,
+      "moving_ghost_rate": 0.1308
+    },
+    "motion_gated_hyst": {
+      "static_flicker_rate": 0.0034,
+      "static_flips": 146,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c/actor_low-2101_deflicker.png"
+  },
+  {
+    "case": "lantern-2101",
+    "palette_colors": 20,
+    "total_estimated_dx": 0,
+    "instant": {
+      "static_flicker_rate": 0.0122,
+      "static_flips": 499,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "naive_hyst": {
+      "static_flicker_rate": 0.0019,
+      "static_flips": 76,
+      "moving_ghost_px": 232,
+      "moving_ghost_rate": 0.2392
+    },
+    "motion_gated_hyst": {
+      "static_flicker_rate": 0.0048,
+      "static_flips": 195,
+      "moving_ghost_px": 0,
+      "moving_ghost_rate": 0.0
+    },
+    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c/actor_lantern-2101_deflicker.png"
+  }
+]

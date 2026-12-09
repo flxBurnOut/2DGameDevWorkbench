@@ -129,7 +129,7 @@ class Events:
 
     def _bound(self, row):
         spec = EventSpec.model_validate(row["spec"])
-        for binding in (spec.actor, spec.prop, spec.terminal):
+        for binding in (spec.actor, spec.prop, spec.terminal, spec.surface_reference):
             if binding:
                 self.refs.resolve(binding)
         _, fixture_hash = self._fixture(spec)

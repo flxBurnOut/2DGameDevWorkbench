@@ -1,0 +1,150 @@
+[
+  {
+    "case": "lantern-2101",
+    "stage_size": [
+      128,
+      128
+    ],
+    "matte_bg": [
+      255,
+      0,
+      255
+    ],
+    "drift_frames": 23,
+    "holes_punched_hd_total": 1400,
+    "unmix_punched_hd_total": 1111,
+    "unmix_despilled_hd_total": 11736,
+    "old_magenta_px_total": 11,
+    "new_magenta_px_total": 0,
+    "old_magenta_f0_f24": [
+      2,
+      9
+    ],
+    "new_magenta_f0_f24": [
+      0,
+      0
+    ],
+    "min_prop_px_survival": 0.9836,
+    "mean_prop_px_survival": 0.9992,
+    "old_prop_px_f0_f24": [
+      475,
+      489
+    ],
+    "new_prop_px_f0_f24": [
+      473,
+      481
+    ],
+    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_a/lantern_2101_compare.png"
+  },
+  {
+    "case": "lantern-2102",
+    "stage_size": [
+      128,
+      128
+    ],
+    "matte_bg": [
+      255,
+      0,
+      255
+    ],
+    "drift_frames": 23,
+    "holes_punched_hd_total": 1379,
+    "unmix_punched_hd_total": 1198,
+    "unmix_despilled_hd_total": 11624,
+    "old_magenta_px_total": 30,
+    "new_magenta_px_total": 2,
+    "old_magenta_f0_f24": [
+      11,
+      19
+    ],
+    "new_magenta_f0_f24": [
+      2,
+      0
+    ],
+    "min_prop_px_survival": 0.9641,
+    "mean_prop_px_survival": 0.9977,
+    "old_prop_px_f0_f24": [
+      488,
+      502
+    ],
+    "new_prop_px_f0_f24": [
+      478,
+      484
+    ],
+    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_a/lantern_2102_compare.png"
+  },
+  {
+    "case": "lantern-2103",
+    "stage_size": [
+      128,
+      128
+    ],
+    "matte_bg": [
+      255,
+      0,
+      255
+    ],
+    "drift_frames": 21,
+    "holes_punched_hd_total": 6092,
+    "unmix_punched_hd_total": 9945,
+    "unmix_despilled_hd_total": 41858,
+    "old_magenta_px_total": 59,
+    "new_magenta_px_total": 2,
+    "old_magenta_f0_f24": [
+      10,
+      19
+    ],
+    "new_magenta_f0_f24": [
+      2,
+      0
+    ],
+    "min_prop_px_survival": 0.9641,
+    "mean_prop_px_survival": 0.991,
+    "old_prop_px_f0_f24": [
+      486,
+      502
+    ],
+    "new_prop_px_f0_f24": [
+      478,
+      484
+    ],
+    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_a/lantern_2103_compare.png"
+  },
+  {
+    "case": "lever-push-2101",
+    "stage_size": [
+      87,
+      45
+    ],
+    "matte_bg": [
+      0,
+      0,
+      0
+    ],
+    "drift_frames": 0,
+    "holes_punched_hd_total": 4272,
+    "unmix_punched_hd_total": 11026,
+    "unmix_despilled_hd_total": 76223,
+    "old_magenta_px_total": 8,
+    "new_magenta_px_total": 0,
+    "old_magenta_f0_f24": [
+      0,
+      1
+    ],
+    "new_magenta_f0_f24": [
+      0,
+      0
+    ],
+    "min_prop_px_survival": 0.9959,
+    "mean_prop_px_survival": 0.9987,
+    "old_prop_px_f0_f24": [
+      237,
+      247
+    ],
+    "new_prop_px_f0_f24": [
+      237,
+      246
+    ],
+    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_a/lever_push_2101_compare.png"
+  }
+]

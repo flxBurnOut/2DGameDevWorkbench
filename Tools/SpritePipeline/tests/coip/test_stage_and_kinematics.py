@@ -1,12 +1,21 @@
 """Offline G1/G2 acceptance on rectangular grids, asymmetric sprites and part masks."""
 from __future__ import annotations
 
+from collections import deque
 import socket
 
 import pytest
 from PIL import Image, ImageChops
 
-from sprite_pipeline.coip.prop_kinematics import hinge_swing, in_place, rotate_2d, split_prop, translate
+from sprite_pipeline.coip.prop_kinematics import (
+    PropParts,
+    hinge_sweep_candidates,
+    hinge_swing,
+    in_place,
+    rotate_2d,
+    split_prop,
+    translate,
+)
 from sprite_pipeline.coip.stage_ops import compose_stage, merge_layers, place_on_canvas, visible_mask
 
 
@@ -311,3 +320,214 @@ def test_one_pixel_source_at_canvas_boundary_uses_its_observed_color():
     assert end.render().getbbox() == (0, 0, 8, 6)
     assert palette(end.render()) == {GRAIN}
     assert end.render().getpixel((0, 2)) == GRAIN and end.render().getpixel((7, 0)) == GRAIN
+
+
+def _connected_components_8(image: Image.Image) -> int:
+    alpha = image.getchannel("A")
+    px = alpha.load()
+    w, h = image.size
+    seen: set[tuple[int, int]] = set()
+    count = 0
+    for y in range(h):
+        for x in range(w):
+            if px[x, y] and (x, y) not in seen:
+                count += 1
+                queue = deque([(x, y)])
+                seen.add((x, y))
+                while queue:
+                    cx, cy = queue.popleft()
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            nx, ny = cx + dx, cy + dy
+                            if 0 <= nx < w and 0 <= ny < h and px[nx, ny] and (nx, ny) not in seen:
+                                seen.add((nx, ny))
+                                queue.append((nx, ny))
+    return count
+
+
+def test_prop_parts_base_on_top_render_order_and_propagation():
+    base = solid((12, 12), (2, 2, 7, 7), PIN)
+    body = solid((12, 12), (4, 2, 9, 7), FILL)
+    attach = solid((12, 12), (5, 3, 8, 6), METAL)
+
+    on_top = PropParts(base, body, {"knob": attach})
+    assert on_top.base_on_top is True
+    rendered_top = on_top.render()
+    assert rendered_top.getpixel((4, 2)) == PIN
+    assert rendered_top.getpixel((5, 3)) == PIN
+    assert rendered_top.getpixel((7, 4)) == METAL
+    assert rendered_top.getpixel((8, 2)) == FILL
+
+    behind = PropParts(base, body, {"knob": attach}, base_on_top=False)
+    rendered_behind = behind.render()
+    assert rendered_behind.getpixel((2, 2)) == PIN
+    assert rendered_behind.getpixel((4, 2)) == FILL
+    assert rendered_behind.getpixel((5, 3)) == METAL
+    assert rendered_behind.getpixel((7, 4)) == METAL
+
+    assert in_place(behind).base_on_top is False
+    assert translate(behind, (1, 0)).base_on_top is False
+    assert rotate_2d(behind, pivot=(6, 4), degrees=90).base_on_top is False
+
+    image, base_mask, detail = panel()
+    split_behind = split_prop(image, base=base_mask, attachments={"tab": detail}, base_on_top=False)
+    assert split_behind.base_on_top is False
+    assert split_behind.render().tobytes() == image.tobytes()
+    assert hinge_swing(split_behind, pivot=13, extent=9).base_on_top is False
+
+
+@pytest.mark.parametrize("bad_ss", [0, -2, 9, True, False, 2.0, "4"])
+def test_rotate_2d_rejects_invalid_supersample(bad_ss):
+    image, base, detail = panel()
+    parts = split_prop(image, base=base, attachments={"tab": detail})
+    with pytest.raises(ValueError, match="supersample"):
+        rotate_2d(parts, pivot=(15, 12), degrees=30, supersample=bad_ss)
+
+
+def test_rotate_2d_supersample_palette_conservation_and_thin_rod_connectivity():
+    image, base, detail = panel()
+    start = split_prop(image, base=base, attachments={"tab": detail})
+    pivot = (15, 12)
+    for angle in (0, 31, 90, -53, 180):
+        explicit_one = rotate_2d(start, pivot=pivot, degrees=angle, supersample=1)
+        default_one = rotate_2d(start, pivot=pivot, degrees=angle)
+        assert explicit_one.render().tobytes() == default_one.render().tobytes()
+
+        ss4 = rotate_2d(start, pivot=pivot, degrees=angle, supersample=4)
+        assert ss4.base.tobytes() == start.base.tobytes()
+        assert palette(ss4.render()) <= palette(image)
+        assert not any(ss4.body.getchannel("A").histogram()[1:255])
+        if angle in (0, 90, 180):
+            assert ss4.body.tobytes() == default_one.body.tobytes()
+
+    # 1px-wide vertical lever shaft with alternating colors over a static base
+    canvas = (33, 33)
+    lever_base = solid(canvas, (14, 17, 19, 21), PIN)
+    lever_body = Image.new("RGBA", canvas)
+    for y in range(5, 19):
+        lever_body.putpixel((16, y), INK if y % 2 == 0 else METAL)
+    lever = PropParts(lever_base, lever_body, {}, base_on_top=False)
+    for angle in (15, 25, 37, 45, 60, 73, -33, -45):
+        rotated = rotate_2d(lever, pivot=(16, 18), degrees=angle, supersample=4)
+        assert rotated.base_on_top is False
+        assert _connected_components_8(rotated.body) == 1
+        assert palette(rotated.body) <= {INK, METAL}
+        assert not any(rotated.body.getchannel("A").histogram()[1:255])
+        assert rotated.render().getpixel((16, 18)) in {INK, METAL}
+
+    # Clipping check still fires with supersample > 1
+    small = solid((9, 5), (1, 1, 8, 3))
+    with pytest.raises(ValueError, match="clip"):
+        rotate_2d(split_prop(small), pivot=(1, 1), degrees=90, supersample=4)
+
+
+def test_hinge_swing_clip_attachments_to_base_partial_and_total_occlusion():
+    # Door body at x=14..19, static frame base at x=12..14 on rows y=8..12, handle at x=16..18
+    size = (32, 20)
+    image = solid(size, (14, 5, 20, 16), INK)
+    image.paste(FILL, (15, 6, 19, 15))
+    image.paste(PIN, (12, 8, 14, 13))
+    base_mask = solid(size, (12, 8, 14, 13)).getchannel("A")
+    handle_mask = marker_mask(size, (16, 9), (17, 9), (18, 9), (16, 10), (17, 10), (18, 10))
+    image.paste(METAL, (0, 0, *size), handle_mask)
+    parts = split_prop(image, base=base_mask, attachments={"handle": handle_mask})
+
+    # Partial overlap with base (handle at x=13..15 overlaps base x=12..13 on column 13)
+    with pytest.raises(ValueError, match="occluded"):
+        hinge_swing(parts, pivot=14, extent=5, attachment_positions={"handle": 13})
+
+    clipped = hinge_swing(
+        parts,
+        pivot=14,
+        extent=5,
+        attachment_positions={"handle": 13},
+        clip_attachments_to_base=True,
+    )
+    assert clipped.attachments["handle"].getbbox() == (14, 9, 16, 11)
+    assert not ImageChops.darker(
+        clipped.attachments["handle"].getchannel("A"),
+        clipped.base.getchannel("A"),
+    ).getbbox()
+    assert palette(clipped.render()) <= palette(image)
+    assert clipped.render().getpixel((13, 9)) == PIN
+    assert clipped.render().getpixel((14, 9)) == METAL
+
+    # Complete occlusion by base still raises even with clip_attachments_to_base=True
+    narrow_handle = marker_mask(size, (16, 9), (17, 9))
+    image2 = solid(size, (14, 5, 20, 16), INK)
+    image2.paste(FILL, (15, 6, 19, 15))
+    image2.paste(PIN, (12, 8, 14, 13))
+    image2.paste(METAL, (0, 0, *size), narrow_handle)
+    parts2 = split_prop(image2, base=base_mask, attachments={"handle": narrow_handle})
+    with pytest.raises(ValueError, match="occluded"):
+        hinge_swing(
+            parts2,
+            pivot=14,
+            extent=-3,
+            attachment_positions={"handle": 12},
+            clip_attachments_to_base=True,
+        )
+
+    # Attachment-on-attachment occlusion still raises with clip_attachments_to_base=True
+    panel_img, panel_base, detail = panel()
+    second = marker_mask(panel_img.size, (14, 9))
+    two_att = split_prop(panel_img, base=panel_base, attachments={"a": detail, "b": second})
+    with pytest.raises(ValueError, match="occluded"):
+        hinge_swing(
+            two_att,
+            pivot=13,
+            extent=12,
+            attachment_positions={"a": 17, "b": 17},
+            clip_attachments_to_base=True,
+        )
+
+
+def test_hinge_sweep_candidates_forward_and_reverse_directions():
+    # Door hinged at pivot=14; base frame covers x=12..14 on handle rows so small negative
+    # extents fully occlude the 2px handle and must be skipped while larger extents succeed.
+    size = (32, 20)
+    image = solid(size, (14, 5, 20, 16), INK)
+    image.paste(FILL, (15, 6, 19, 15))
+    image.paste(PIN, (12, 8, 14, 13))
+    base_mask = solid(size, (12, 8, 14, 13)).getchannel("A")
+    handle_mask = marker_mask(size, (16, 9), (17, 9), (16, 10), (17, 10))
+    image.paste(METAL, (0, 0, *size), handle_mask)
+    parts = split_prop(image, base=base_mask, attachments={"handle": handle_mask})
+
+    forward = hinge_sweep_candidates(parts, pivot=14, start_extent=-6, end_extent=6)
+    reverse = hinge_sweep_candidates(parts, pivot=14, start_extent=6, end_extent=-6)
+
+    fwd_extents = [ext for ext, _ in forward]
+    rev_extents = [ext for ext, _ in reverse]
+    assert fwd_extents == sorted(fwd_extents)
+    assert rev_extents == list(reversed(fwd_extents))
+    assert 0 not in fwd_extents
+    # Handle lands completely inside base x=12..13 at -2, -3, -4 and is skipped cleanly
+    for occluded_ext in (-4, -3, -2):
+        assert occluded_ext not in fwd_extents
+    # Partial overlaps at -5 (x=11..12) and -1 (x=13..14) fail without clipping, but succeed in sweep
+    for clipped_ext in (-5, -1):
+        with pytest.raises(ValueError, match="occluded"):
+            hinge_swing(parts, pivot=14, extent=clipped_ext, clip_attachments_to_base=False)
+        assert clipped_ext in fwd_extents
+    assert -6 in fwd_extents and 6 in fwd_extents
+
+    for ext, frame in forward:
+        expected = hinge_swing(parts, pivot=14, extent=ext, clip_attachments_to_base=True).render()
+        assert frame.tobytes() == expected.tobytes()
+        assert palette(frame) <= palette(image)
+
+    # Horizontal axis sweep works too
+    h_parts = split_prop(
+        image.transpose(Image.Transpose.TRANSPOSE),
+        base=base_mask.transpose(Image.Transpose.TRANSPOSE),
+        attachments={"handle": handle_mask.transpose(Image.Transpose.TRANSPOSE)},
+    )
+    h_fwd = hinge_sweep_candidates(h_parts, pivot=14, start_extent=-6, end_extent=6, axis="horizontal")
+    assert [ext for ext, _ in h_fwd] == fwd_extents
+
+    # Invalid configuration still raises immediately
+    with pytest.raises(ValueError, match="axis"):
+        hinge_sweep_candidates(parts, pivot=14, start_extent=1, end_extent=5, axis="diagonal")
+    with pytest.raises(ValueError, match="axis"):
+        hinge_sweep_candidates(parts, pivot=1, start_extent=1, end_extent=5)

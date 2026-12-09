@@ -15,7 +15,8 @@ from sprite_pipeline.asset_catalog import AssetCatalog
 from sprite_pipeline.collaboration.contracts import digest
 from sprite_pipeline.collaboration.structure_parser import PARSER_VERSION
 from sprite_pipeline.coip import event_video
-from sprite_pipeline.coip.events import Command, Events
+from sprite_pipeline.coip.event_stage import EventSpec, stage_images
+from sprite_pipeline.coip.events import Command, Events, fingerprint
 from sprite_pipeline.coip.ledger import ExperimentLedger
 from sprite_pipeline.errors import ConflictError
 from sprite_pipeline.jsonio import atomic_write_json
@@ -208,3 +209,140 @@ def test_read_only_ledger_extended_namespace(tmp_path):
         assert db.execute("select count(*) from probe").fetchone() == (0,)
         with pytest.raises(sqlite3.OperationalError):
             db.execute("insert into probe values (5)")
+
+
+def test_event_spec_serializer_omits_defaults_and_preserves_fingerprint(workspace):
+    data = draft(workspace)
+    spec = EventSpec.model_validate(data)
+    dumped = spec.model_dump(mode="json")
+    new_keys = ("amount_y", "axis", "tip_inset", "base_on_top", "attachments", "surface_reference")
+    for key in new_keys:
+        assert key not in dumped
+    legacy_spec = dict(
+        actor={**data["actor"], "box": list(data["actor"]["box"])},
+        prop={**data["prop"], "box": list(data["prop"]["box"])},
+        terminal=None, intent=data["intent"], motion="translate",
+        gap=2, amount=8, actor_dx=8, actor_dy=0, moving=None, pivot=None, side="left", size=[64, 48],
+        ground=40, sample=None,
+    )
+    assert dumped == legacy_spec
+    base = dict(id="a"*32, revision=1, request={"request_id": "req-1"}, anchors={"merged-start": "0"*64}, fixture=None)
+    assert fingerprint({**base, "spec": dumped}) == fingerprint({**base, "spec": legacy_spec})
+
+    extended = EventSpec.model_validate({
+        **data, "amount_y": 3, "axis": "horizontal", "tip_inset": 2, "base_on_top": False,
+        "attachments": {"handle": [8, 10, 10, 12]}, "surface_reference": data["prop"],
+    })
+    ext_dump = extended.model_dump(mode="json")
+    for key in new_keys:
+        assert key in ext_dump
+    assert EventSpec.model_validate(ext_dump) == extended
+
+
+def test_vertical_translate_preview_and_freeze(workspace):
+    data = {
+        **draft(workspace),
+        "motion": "translate",
+        "amount": 0,
+        "amount_y": 3,
+        "actor_dx": 0,
+        "actor_dy": 3,
+        "intent": "The actor lowers the block downward.",
+    }
+    preview = workspace.handle(Command(operation="preview", spec=data))
+    assert preview["valid"] and preview["start"] != preview["end"]
+    assert preview["terminal_contact"]["distance_px"] == preview["contact"]["distance_px"]
+    assert preview["kinematics"]["motion"] == "translate"
+    assert preview["kinematics"]["amount"] == 0 and preview["kinematics"]["amount_y"] == 3
+    assert preview["kinematics"]["attachments"] == []
+
+    spec = EventSpec.model_validate(data)
+    images, stage_data = stage_images(workspace.refs, spec)
+    assert set(images) == {"actor-start", "prop-start", "actor-end", "prop-end", "merged-start", "merged-end", "stationary"}
+    sbox, ebox = images["prop-start"].getbbox(), images["prop-end"].getbbox()
+    assert (ebox[0] - sbox[0], ebox[1] - sbox[1]) == (0, 3)
+
+    ori = event_video._orientation_args(spec, images, stage_data)
+    x, y = stage_data["contact"]["closest_pair"][1]
+    assert "--to" in ori
+    idx = ori.index("--to")
+    assert ori[idx + 1:idx + 3] == [str(x), str(y + 3)]
+
+    if shutil.which("ffmpeg"):
+        row = workspace.handle(Command(operation="freeze", revision=0, spec=data))
+        assert row["state"] == "frozen"
+        assert row["spec"]["amount_y"] == 3
+        assert row["preview"]["kinematics"]["amount_y"] == 3
+        assert set(row["anchors"]) == set(images)
+
+
+def test_hinge_swing_with_attachments_and_surface_reference(workspace):
+    bare = Image.new("RGBA", (32, 32))
+    ImageDraw.Draw(bare).rectangle((4, 6, 15, 25), fill=(40, 90, 200, 255))
+    door = bare.copy()
+    handle_color = (240, 200, 30, 255)
+    ImageDraw.Draw(door).rectangle((11, 14, 12, 15), fill=handle_color)
+
+    def register(image, role):
+        out = io.BytesIO()
+        image.save(out, "PNG")
+        rec = workspace.handle(Command(operation="reference", role=role, png=base64.b64encode(out.getvalue()).decode()))
+        return {k: rec[k] for k in ("sha256", "version", "box", "part")}
+
+    actor_ref = ref(workspace, "actor", "green")
+    door_ref = register(door, "prop")
+    surface_ref = register(bare, "terminal")
+    data = dict(
+        actor=actor_ref,
+        prop=door_ref,
+        surface_reference=surface_ref,
+        intent="The actor swings the hinged door panel open.",
+        motion="hinge_swing",
+        gap=2,
+        amount=6,
+        axis="vertical",
+        tip_inset=1,
+        moving=[4, 6, 16, 26],
+        attachments={"handle": [11, 14, 13, 16]},
+        size=[64, 48],
+        ground=40,
+    )
+    preview = workspace.handle(Command(operation="preview", spec=data))
+    assert preview["valid"] and preview["start"] != preview["end"]
+    assert preview["kinematics"]["motion"] == "hinge_swing"
+    assert preview["kinematics"]["axis"] == "vertical"
+    assert preview["kinematics"]["tip_inset"] == 1
+    assert preview["kinematics"]["attachments"] == ["handle"]
+
+    spec = EventSpec.model_validate(data)
+    images, stage_data = stage_images(workspace.refs, spec)
+    end_pixels = images["prop-end"].load()
+    handle_coords = [
+        (x, y)
+        for y in range(images["prop-end"].height)
+        for x in range(images["prop-end"].width)
+        if end_pixels[x, y] == handle_color
+    ]
+    assert len(handle_coords) == 4
+    xs = [p[0] for p in handle_coords]
+    ys = [p[1] for p in handle_coords]
+    assert (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1) == (2, 2)
+
+    horiz_data = {**data, "axis": "horizontal", "amount": -6, "ground": 40}
+    horiz_spec = EventSpec.model_validate(horiz_data)
+    horiz_images, horiz_stage = stage_images(workspace.refs, horiz_spec)
+    horiz_ori = event_video._orientation_args(horiz_spec, horiz_images, horiz_stage)
+    assert "--hinge-axis" in horiz_ori and horiz_ori[horiz_ori.index("--hinge-axis") + 1] == "horizontal"
+    hx, _ = horiz_stage["contact"]["closest_pair"][1]
+    _, hpy = horiz_stage["pivot"]
+    assert horiz_ori[horiz_ori.index("--to") + 1:horiz_ori.index("--to") + 3] == [str(hx), str(hpy - 6)]
+
+    if shutil.which("ffmpeg"):
+        row = workspace.handle(Command(operation="freeze", revision=0, spec=data))
+        assert row["state"] == "frozen"
+        assert row["preview"]["kinematics"]["attachments"] == ["handle"]
+        assert "surface_reference" in row["spec"]
+        # Mutating the surface_reference source image must invalidate the frozen record on get.
+        (workspace.refs.folder / (surface_ref["sha256"] + ".png")).write_bytes(b"corrupted")
+        stale = workspace.handle(Command(operation="get", id=row["id"]))
+        assert stale["state"] == "stale"

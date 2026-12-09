@@ -9,7 +9,7 @@ from PIL import UnidentifiedImageError
 from typing import Literal
 
 from PIL import Image, ImageChops, ImageDraw
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_serializer
 
 from ..collaboration.structure_parser import PARSER_VERSION
 from ..collaboration.structures import VisualStructures
@@ -50,6 +50,30 @@ class EventSpec(Input):
     size: tuple[StrictInt, StrictInt] = (128, 128)
     ground: StrictInt | None = None
     sample: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    amount_y: StrictInt = Field(default=0, ge=-512, le=512)
+    axis: Literal["vertical", "horizontal"] = "vertical"
+    tip_inset: StrictInt = Field(default=0, ge=0, le=128)
+    base_on_top: StrictBool = True
+    attachments: dict[str, Box] | None = None
+    surface_reference: Binding | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        # Preserve original JSON bytes and approval fingerprints when new fields keep defaults.
+        if self.amount_y == 0:
+            data.pop("amount_y", None)
+        if self.axis == "vertical":
+            data.pop("axis", None)
+        if self.tip_inset == 0:
+            data.pop("tip_inset", None)
+        if self.base_on_top is True:
+            data.pop("base_on_top", None)
+        if self.attachments is None:
+            data.pop("attachments", None)
+        if self.surface_reference is None:
+            data.pop("surface_reference", None)
+        return data
 
 
 def png(image: Image.Image) -> str:
@@ -171,11 +195,17 @@ def stage_images(refs: References, spec: EventSpec):
         raise ValueError("请输入交互意图")
     actor, effector = refs.resolve(spec.actor)
     prop, target = refs.resolve(spec.prop)
+    prop_source_size = prop.size
     if spec.terminal and spec.motion != "in_place":
         raise ValueError("独立终态图仅用于原位状态切换")
     prop_masks = {"target": target}
     if spec.moving:
         prop_masks["body"] = validate_box(prop, spec.moving)
+    if spec.attachments:
+        for name, box in spec.attachments.items():
+            if not name or not name.strip():
+                raise ValueError("附件名称不能为空")
+            prop_masks[f"attachment:{name}"] = validate_box(prop, box)
     if spec.sample:
         if actor.size != spec.size or prop.size != spec.size or spec.gap != 0:
             raise ValueError("归档参考图需在已登记的原始舞台预览")
@@ -183,33 +213,58 @@ def stage_images(refs: References, spec: EventSpec):
         offsets = [(0, 0), (0, 0)]
         ground = spec.ground if spec.ground is not None else max(actor.getbbox()[3], prop.getbbox()[3])
     else:
-        delta = spec.amount if spec.motion in ("translate", "hinge_swing") else 0
+        if spec.motion == "translate":
+            stage_motion = (spec.amount, spec.amount_y)
+        elif spec.motion == "hinge_swing":
+            stage_motion = (spec.amount, 0) if spec.axis == "vertical" else (0, spec.amount)
+        else:
+            stage_motion = (0, 0)
         stage = compose_stage(actor, prop, size=spec.size, gap=spec.gap, ground_y=spec.ground,
-                              motion=(delta, 0), actor_side=spec.side, actor_masks={"effector": effector},
+                              motion=stage_motion, actor_side=spec.side, actor_masks={"effector": effector},
                               prop_masks=prop_masks)
         actor, prop = stage.actor.image, stage.prop.image
         effector, prop_masks = stage.actor.masks["effector"], stage.prop.masks
         offsets = [stage.actor.offset, stage.prop.offset]
         start, ground = stage.merged_start, stage.ground_y
-    parts = motion.split_prop(prop, body=prop_masks.get("body"))
+    attachment_masks = {name: prop_masks[f"attachment:{name}"] for name in (spec.attachments or ())}
+    body_mask = prop_masks.get("body")
+    if body_mask is not None and attachment_masks:
+        for mask in attachment_masks.values():
+            body_mask = ImageChops.subtract(body_mask, mask)
+    parts = motion.split_prop(prop, body=body_mask, attachments=attachment_masks or None,
+                              base_on_top=spec.base_on_top)
     if not parts.body.getbbox():
         raise ValueError("可动区域没有覆盖可见像素")
     l, t, r, b = parts.body.getbbox()
-    pivot = ((spec.pivot[0]+offsets[1][0], spec.pivot[1]+offsets[1][1]) if spec.pivot
-             else (l if spec.amount >= 0 else r-1, b-1))
+    if spec.pivot:
+        pivot = (spec.pivot[0]+offsets[1][0], spec.pivot[1]+offsets[1][1])
+    elif spec.motion == "hinge_swing" and spec.axis == "horizontal":
+        pivot = (l, t if spec.amount >= 0 else b-1)
+    else:
+        pivot = (l if spec.amount >= 0 else r-1, b-1)
     if not (0 <= pivot[0] < w and 0 <= pivot[1] < h):
         raise ValueError("转轴超出舞台")
     if spec.motion == "translate":
-        end = motion.translate(parts, (spec.amount, 0)).render()
+        end = motion.translate(parts, (spec.amount, spec.amount_y)).render()
     elif spec.motion == "rotate_2d":
         end = motion.rotate_2d(parts, pivot=pivot, degrees=spec.amount).render()
     elif spec.motion == "hinge_swing":
-        end = motion.hinge_swing(parts, pivot=pivot[0], extent=spec.amount).render()
+        if spec.axis not in ("vertical", "horizontal"):
+            raise ValueError("铰链轴向必须是 vertical 或 horizontal")
+        hinge_pivot = pivot[0] if spec.axis == "vertical" else pivot[1]
+        surface_ref = None
+        if spec.surface_reference:
+            source, _ = refs.resolve(spec.surface_reference)
+            if source.size != prop_source_size:
+                raise ValueError("底面参考图须与物件初态使用同一网格")
+            surface_ref = place_on_canvas(source, spec.size, offsets[1])
+        end = motion.hinge_swing(parts, pivot=hinge_pivot, extent=spec.amount, axis=spec.axis,
+                                 tip_inset=spec.tip_inset, surface_reference=surface_ref).render()
     else:
         end = motion.in_place(parts).render()
         if spec.terminal:
             source, _ = refs.resolve(spec.terminal)
-            if source.size != refs.lookup(spec.prop.sha256)[0].size:
+            if source.size != prop_source_size:
                 raise ValueError("终态图须与物件初态使用同一网格")
             end = place_on_canvas(source, spec.size, offsets[1])
     end_actor = place_on_canvas(actor, spec.size, (spec.actor_dx, spec.actor_dy))
@@ -220,12 +275,23 @@ def stage_images(refs: References, spec: EventSpec):
     terminal_contact = None
     if spec.motion == "translate" and not spec.moving:
         final_effector = place_on_canvas(effector, spec.size, (spec.actor_dx, spec.actor_dy))
-        final_target = place_on_canvas(prop_masks["target"], spec.size, (spec.amount, 0))
+        final_target = place_on_canvas(prop_masks["target"], spec.size, (spec.amount, spec.amount_y))
         last = check_contact(final_effector, final_target, max_distance_px=2)
         terminal_contact = dict(**last.measurements, codes=list(last.codes))
+    kinematics = dict(
+        motion=spec.motion,
+        pivot=list(pivot),
+        amount=spec.amount,
+        amount_y=spec.amount_y,
+        axis=spec.axis,
+        tip_inset=spec.tip_inset,
+        base_on_top=spec.base_on_top,
+        attachments=sorted(spec.attachments) if spec.attachments else [],
+    )
     return ({"actor-start": actor, "prop-start": prop, "actor-end": end_actor, "prop-end": end,
              "merged-start": start, "merged-end": merged, "stationary": parts.base},
             dict(offsets=offsets, ground=ground, pivot=pivot, terminal_contact=terminal_contact,
+                 kinematics=kinematics,
                  contact=dict(**check.measurements, codes=list(check.codes),
                               scope="initial", evidence="region" if spec.actor.part or spec.prop.part else "box")))
 

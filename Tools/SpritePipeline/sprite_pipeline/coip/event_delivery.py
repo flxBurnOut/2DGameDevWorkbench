@@ -17,6 +17,7 @@ from . import dual_track as dual
 from .backends.tokenhub_video import boundary_foreground, resample_indices
 from .contracts import FileRef
 from .frame_ops import L1Budget
+from .kinematic_recovery import run_kinematic_recovery
 from .sam_bridge import SamBridge
 from .stage_ops import visible_mask
 
@@ -120,7 +121,18 @@ def _metrics(layers, registered):
                 contact="unknown")
 
 
-def split_video(root, token, anchors, ground, actor_delta):
+def _gate_reasons(rows):
+    reasons = []
+    if any(min(item["actor_pixels"], item["prop_pixels"]) == 0 for item in rows):
+        reasons.append("至少一帧缺少可见主体。")
+    if any(item["unresolved_ratio"] > .12 for item in rows):
+        reasons.append("单帧未定区域超过 12%。")
+    if any(min(row["endpoint_iou"]) < .88 for row in (rows[0], rows[-1])):
+        reasons.append("起止主体轮廓与独立原图的重合度低于 88%。")
+    return reasons
+
+
+def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
     """Track at native resolution, retain measurement and L1, then repair only a copy."""
     native = read_json(root / "coip-video" / (token + ".json"))
     frames = [FileRef.model_validate(f) for f in native["frames"]]
@@ -130,19 +142,25 @@ def split_video(root, token, anchors, ground, actor_delta):
     size = a0.size
     matte = read_json(root / "coip-vidu" / token / "upload.json")
     bridge = SamBridge(root)
-    reasons = []
+    base_reasons = []
     tracking = None
     if bridge.weights.is_file() and bridge.python.is_file():
         tracking = dual.track_owners(bridge, frames, a0, p0, native["fps"], mode="auto-subparts")
     else:
-        reasons.append("本机缺少 SAM 2.1 运行时或权重，使用合体轨道。")
+        base_reasons.append("本机缺少 SAM 2.1 运行时或权重，使用合体轨道。")
     observed = []
+    hd_frames = []
+    sam_actor_masks = []
+    sam_prop_masks = []
     for i, ref in enumerate(frames):
         with Image.open(BytesIO(ref.read_bytes(root))) as image:
             witness = boundary_foreground(image, tuple(matte["background"]), matte["tolerance"])
             if tracking:
                 masks = tracking.owner_masks(root, frame_index=i)
                 actor, prop = (tracking.grid.native_mask(masks[k]) for k in ("actor", "prop"))
+                hd_frames.append(image.convert("RGBA"))
+                sam_actor_masks.append(actor)
+                sam_prop_masks.append(prop)
             else:
                 actor = prop = Image.new("L", image.size)
             observed.append(dual.project_visible(dual.measure_visible(image, actor, prop, witness), size))
@@ -170,19 +188,59 @@ def split_video(root, token, anchors, ground, actor_delta):
         for name, layers in zip(ACCOUNTS, (observed[i].measured, frame.measured, repaired.layers)):
             accounts[name].append(dict(index=i, pts=pts[i], **_metrics(layers, endpoint)))
         accounts[ACCOUNTS[-1]][-1]["static_writes"] = _count(repaired.static_writes)
-    final = accounts[ACCOUNTS[-1]]
-    if any(min(item["actor_pixels"], item["prop_pixels"]) == 0 for item in final):
-        reasons.append("至少一帧缺少可见主体。")
-    if any(item["unresolved_ratio"] > .12 for item in final):
-        reasons.append("单帧未定区域超过 12%。")
-    if any(min(row["endpoint_iou"]) < .88 for row in (final[0], final[-1])):
-        reasons.append("起止主体轮廓与独立原图的重合度低于 88%。")
+    legacy_gate_reasons = _gate_reasons(accounts[ACCOUNTS[-1]])
+    delivered_tracks = tracks
+    reasons = list(base_reasons) + list(legacy_gate_reasons)
+    if tracking:
+        recovery = run_kinematic_recovery(
+            hd_frames,
+            sam_actor_masks,
+            sam_prop_masks,
+            registered,
+            alignment.l1_shift_xy_px,
+            a0=a0,
+            p0=p0,
+            p1=p1,
+            stationary=anchors.get("stationary"),
+            kinematics=kinematics,
+            base_background=tuple(matte["background"]),
+            base_tolerance=matte["tolerance"],
+        )
+        if recovery.get("applied_to_measured_tracks", False) is not False:
+            raise ValueError("运动学重建不能写入测量层")
+        recovered_layers = recovery["layers"]
+        delivery_metrics = []
+        for i, layers in enumerate(recovered_layers):
+            endpoint = (a0, p0) if i == 0 else (a1, p1) if i == len(recovered_layers)-1 else None
+            delivery_metrics.append(dict(index=i, pts=pts[i], **_metrics(layers, endpoint)))
+        v2_gate_reasons = _gate_reasons(delivery_metrics)
+        kinematic_audit = {k: v for k, v in recovery.items() if k != "layers"}
+        kinematic_audit["delivery_metrics"] = delivery_metrics
+        kinematic_audit["delivery_gate_reasons"] = v2_gate_reasons
+        kinematic_audit["legacy_gate_reasons"] = legacy_gate_reasons
+        # Never regress a passing legacy delivery into FALLBACK_MERGED.
+        if v2_gate_reasons and not legacy_gate_reasons:
+            kinematic_audit["delivered_source"] = "after_local_repair_fallback"
+        else:
+            delivered_tracks = recovered_layers
+            reasons = list(base_reasons) + list(v2_gate_reasons)
+            kinematic_audit["delivered_source"] = "kinematic_recovery"
+    else:
+        kinematic_audit = {
+            "applied_to_measured_tracks": False,
+            "delivered_source": "merged-only",
+            "fallback_audit": {
+                "mode": "sam_fallback",
+                "fallback_reason": "missing_sam_runtime",
+                "motion": (kinematics or {}).get("motion", "in_place"),
+            },
+        }
     indices = resample_indices(pts, 8)
     origin = a0.getbbox()[:2]
     finish = tuple(x+d for x,d in zip(origin, actor_delta))
     with TemporaryDirectory(dir=root) as temp:
         folder = Path(temp) / "tracks"
-        dual.export_dual_tracks(folder, [tracks[i] for i in indices], [observed[i].foreground for i in indices], p1,
+        dual.export_dual_tracks(folder, [delivered_tracks[i] for i in indices], [observed[i].foreground for i in indices], p1,
                                 native_size=(native["width"],native["height"]), source_indices=indices,
                                 pts_seconds=[pts[i] for i in indices], fps=8., ground_y=ground,
                                 actor_origins=(origin, finish), sweep=sweep, verdict=FALLBACK if reasons else PASS)
@@ -192,7 +250,8 @@ def split_video(root, token, anchors, ground, actor_delta):
                     z.write(file, file.relative_to(folder).as_posix())
         (folder.parent / "delivery.zip").replace(root / "delivery.zip")
     return dict(accounts=accounts, reasons=reasons, registration=list(alignment.l1_shift_xy_px),
-                source="sam-auto-subparts" if tracking else "merged-only")
+                source="sam-auto-subparts" if tracking else "merged-only",
+                kinematic_reconstruction=kinematic_audit)
 
 
 def file_descriptor(path, key):
@@ -214,8 +273,20 @@ def publish(root, record, replay=None):
         shutil.copyfile(replay / "dual-track.zip", pack)
         score = read_json(replay / "measurements.json")
     else:
+        kinematics = record.get("preview", {}).get("kinematics")
+        if kinematics is None:
+            kinematics = {
+                "motion": spec.get("motion", "in_place"),
+                "pivot": record.get("preview", {}).get("pivot"),
+                "amount": spec.get("amount", 0),
+                "amount_y": spec.get("amount_y", 0),
+                "axis": spec.get("axis", "vertical"),
+                "tip_inset": spec.get("tip_inset", 0),
+                "base_on_top": spec.get("base_on_top", True),
+                "attachments": sorted(spec["attachments"]) if spec.get("attachments") else [],
+            }
         score = split_video(root, record["request"]["approval_token"], anchors, record["preview"]["ground"],
-                            (spec["actor_dx"], spec["actor_dy"]))
+                            (spec["actor_dx"], spec["actor_dy"]), kinematics=kinematics)
     contract, gif, _ = inspect_delivery(pack)
     stage = contract["stage"]
     if (stage["size"] != spec["size"] or stage["actor_delta"] != [spec["actor_dx"], spec["actor_dy"]]

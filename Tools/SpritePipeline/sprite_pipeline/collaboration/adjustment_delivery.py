@@ -40,7 +40,7 @@ def adopt_stage(manager,task):
             r.review_history.append(r.review or {});r.active_frames=proposed;r.accepted=None;r.state='awaiting_review'
             r.adjustment_history.append(adoption_note(task))
             token=Checkpoints(s).evidence(job,index,stage)['token']
-            r.review={**bound_review(task),'token':token}
+            r.review={**bound_review(task),'token':token,'reviewed_at':utc_now().isoformat()}
             candidate.status=CandidateStatus.created;candidate.error=None
             job.plan_control.enabled=False;job.plan_control.message='已采用备选；检查结论已绑定，请确认本段后继续'
             s._refresh_job_status(job);job.touch('motion_adjustment_adopted',adjustment_id=task['id'],candidate_index=index,stage=stage)

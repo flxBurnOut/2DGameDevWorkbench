@@ -8,12 +8,19 @@ Server 同时暴露只读资源 `workbench://manifest`，实际工具版本与�
 
 ### 交互事件
 
-MCP 工具 `workbench_interaction_event`、CLI `node scripts/workbench.mjs agent interaction-event --input command.json --json` 和 Bridge `POST /v1/agent/interaction-event` 接收相同的命令对象。Web 使用同源 `/api/workbench/interaction-event`。可先发送 `{"operation":"list"}` 核对工作区与离线标识。
+创建双主体动画、查看和恢复依据[交互事件指南](../workbench/guides/interaction-event.md)。MCP 用 `workbench_interaction_event`，CLI 用 `node scripts/workbench.mjs agent interaction-event --input command.json --json`，Bridge 用 `POST /v1/agent/interaction-event`，Web 使用同源 `/api/workbench/interaction-event`。四个入口复用事件 `id`、修订号 `revision` 和授权规则。跨客户端接手时先 `get`，核对原版本与回执。
 
-- 两次 `reference` 分别指定 `role=actor` 和 `role=prop`。传 `assetId` 与 `assetRevision`，或传无 data URI 前缀的 PNG base64 字段 `png`。复读使用 `sha256`。从返回值提取 `sha256, version, part, box` 作为绑定，手改框后设 `part=null`。矩形为左上闭、右下开。
-- 先发 `{operation:"preview",spec}`。spec 至少含 actor、prop 绑定及 intent。可选 motion 为 translate、rotate_2d、hinge_swing、in_place，其他字段见 [事件输入](../lib/workbench/adapters/interaction-event.mjs)。本地预览合法后发 `{operation:"freeze",revision:0,spec}`。后续操作带回 id 和 revision。输入改变先 invalidate，再以当前修订号重新 freeze。并发版本冲突时 get 最新记录。
-- 展示服务端返回的 spec、preview、request 与预计费用。取得用户对这一个请求的明确授权后，才可传 `{operation:"submit",id,revision,spec,approval,authorized:true}`。原样转交冻结 spec 与本版 approval，不能复用其他事件的授权。不要在对话或日志里输出凭据。
-- 使用 `get` 或 `poll` 查看原作业。提交中断或 unknown 时仅 `recover` 原 ID，不能补发。缺少原始回执时保留 unknown 待对账。交付完成后按 `viewPath` 打开详情，用 `playback` 读取帧和三账，按 `result.assetId` 读取已登记文件。不要把离线回放称作新生成。
+以下为 MCP 专用选项。传给 CLI、HTTP 或事件 `spec` 前应移除。
+
+| 字段 | 用法 |
+| --- | --- |
+| `media="images"` | PNG 作为 MCP 图片内容块返回，结构化结果 `images` 中按顺序标明角色和帧索引 |
+| `media="metadata"` | 略去图片，保留绑定、冻结参数、状态和交付信息，适合轮询和纯文本客户端 |
+| `media="raw"` | 原始 JSON，可能含很长的 Base64。不要与 `track` 同用 |
+| `track` | 只用于 `playback`。默认 `merged`，独立双轨可分别选 `actor` 和 `prop`。独立物件终态 `terminal` 单列，不计入动画帧数 |
+| `previewPolicy` | 只在 WorkBuddy 提交且符合[预览例外策略](agent-preview-follow.md)时使用，不替代本次请求授权 |
+
+Codex、Antigravity 和 WorkBuddy 默认在 `reference`、`preview`、`freeze`、`playback` 返回图片，其余操作只返回数据。未识别的通用客户端省略上述选项时沿用原始 JSON。图片块是否可见取决于客户端。要看指定事件，在 `workbench_present` 中传 `eventId`，使用事件返回的 `id`，不要填任务 ID 或带 `event:` 前缀的资产 ID。
 
 ### 发现、指导与环境
 
@@ -46,7 +53,7 @@ MCP 工具 `workbench_interaction_event`、CLI `node scripts/workbench.mjs agent
 | `workbench_get_asset_manifest` | 返回所选资产的交接清单（不复制文件） |
 | `workbench_get_result` | 只读查询 `taskId` 或 `jobId` 的结果与精确候选链接 |
 | `workbench_read_artifact` | 读取任务登记图片（GIF 仅返回首帧，需完整序列时按帧读取） |
-| `workbench_present` | 在前端展示指定作品/任务/能力；WorkBuddy 返回宿主开页动作 |
+| `workbench_present` | 按事件、作品、任务、编辑记录或能力 ID 在前端定位，WorkBuddy 按会话返回开页动作 |
 | `workbench_get_frontend_context` | 只读查询活跃页面状态与展示到达确认 |
 
 ### 共享交互物工程
@@ -89,7 +96,8 @@ MCP 工具 `workbench_interaction_event`、CLI `node scripts/workbench.mjs agent
 
 ## 选择执行入口与幂等恢复
 
-- 不熟悉的能力先调 `list` / `describe`，会话内可复用已确认 schema。目标与参数明确时直接 `run`，需要提前校验时用 `prepare`；纯讨论和只读查询不建任务。
+- **交互事件**用专用工具和原事件的 `id`、`revision`。预览、冻结、提交分开执行。不要用通用任务 ID 代替事件 ID，也不要在提交不明时切到另一个入口再发一次。
+- **通用任务**先用 `list` / `describe` 了解陌生的能力，会话内可复用已确认的 schema。已授权且参数明确时用 `run`，需要提前校验时用 `prepare`。纯讨论和只读查询不建任务。
 - 付费或异步调用前可传入稳定的 `commandId`：相同 `commandId` 与输入可推进同一 `prepared` 任务或找回已提交任务；应答丢失时调 `workbench_get_task({commandId})` 恢复。首次 `plan-motion` 默认用本地任务 ID 作为原生 `request_key`，同样可按原键查询回执。
 - 任务查询默认返回精简入参，需查看完整入参时传 `detail: true`。共享文档与图片会话统一通过长驻 Runtime Bridge 执行，遵循 `revision`/`hash` 与 `commandId` 契约，详见[连接器契约](connector-contract.md#2-公共任务模型)。
 

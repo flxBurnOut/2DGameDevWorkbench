@@ -71,7 +71,7 @@ npm run dev
 | [PixelProp](Tools/PixelProp/README.zh-CN.md) | 在本机把独立物品原图转换成透明像素图，提供配方和像素校验 |
 | [VisualStructure](Tools/VisualStructure/README.zh-CN.md) | 在独立环境中运行 SAM 2.1，提供部件分割与跨帧跟踪 |
 
-WorkBuddy、Codex 等客户端可按 [MCP 接入说明](docs/agent-clients.md)加载 [项目配置](.mcp.json)。[资产制作 Skill](.agents/skills/2d-game-workbench/SKILL.md)负责制作与检查，[游戏工程 Skill](.agents/skills/forge-game-engineering/SKILL.md)负责将已有成果接入目标工程。Web、MCP 工具 `workbench_interaction_event` 和 [Forge CLI](docs/agent-client-tools.md#交互事件)共用事件记录与授权规则。查看事件参数可运行以下只读命令。
+[MCP 接入说明](docs/agent-clients.md)提供 Codex 和 Antigravity 的项目配置生成命令，以及 WorkBuddy 的连接与预览步骤。[资产制作 Skill](.agents/skills/2d-game-workbench/SKILL.md)负责制作与检查，[游戏工程 Skill](.agents/skills/forge-game-engineering/SKILL.md)负责将已有成果接入目标工程。Web、MCP 工具 `workbench_interaction_event` 和 [Forge CLI](docs/agent-client-tools.md#交互事件)共用事件记录与授权规则。查看事件参数可运行以下只读命令。
 
 ```sh
 node scripts/workbench.mjs describe interaction-event --json

@@ -10,6 +10,7 @@ import { imageEditInputs, imageEditTools } from '../lib/workbench/image-edit-con
 import { mcpContent } from '../lib/workbench/presentation.mjs';
 import { previewInputs, previewTools } from '../lib/workbench/preview-follow-contract.mjs';
 import { WorkBuddyPreview } from '../lib/workbench/workbuddy-preview.mjs';
+import { clientEnvironment, eventMedia } from '../lib/workbench/mcp-client.mjs';
 import { guidanceTopics } from '../lib/workbench/agent-guidance.mjs';
 import { queuePresentation } from '../lib/workbench/preview-follow.mjs';
 import { KINDS } from '../features/interactable-editor/contract.mjs';
@@ -30,18 +31,19 @@ import {
 
 import {gameExportInputs,gameExportTools} from '../lib/workbench/game-export-contract.mjs';
 
+const version = '0.13.0';
 const server = new McpServer(
   {
     name: '2d-game-workbench',
-    version: '0.12.1',
+    version,
   },
   {
     instructions: [
-      'Forge provides asset production, versioned editing and Godot delivery. Discover an unfamiliar capability and its schema; reuse confirmed schemas during the session.',
-      'list_capabilities returns a short overview and topic index. Read workbench_get_guidance(topic) only for the current task; production and engineering are workflow routers.',
+      'For one character interacting with a prop in a new animation, use workbench_interaction_event and guidance topic interaction-event. Single-subject motion uses sprite-generator. Existing-clip preview and Godot integration require no generation.',
+      'workbench_list_capabilities returns the guide index. Read workbench_get_guidance(topic) for the current workflow. Freeze an event and show the anchors, request and budget before obtaining explicit approval for that exact revision. Never resubmit unknown paid operations.',
       'Continue within the user\'s existing scope and budget, including delegated inspection and selection. Ask for unresolved consequential choices or scope changes. Read-only discussion creates no production task; prepare_task optionally saves input validation for authorized work.',
       'Poll the original task/job. Resolve unknown paid submissions using their saved receipts and provider IDs before a new attempt. Shared editing uses current version/hash guards and stable commandId.',
-      'On the first WorkBuddy user message, check workbench_get_environment; start offline frontend services once, poll readiness for at most 60 seconds and stop on conflicts. Follow guidance topic presentation for host opening. WorkBuddy requires a visible preview for this session before production: discover the host present_files schema, open preview.hostAction and confirm the session page. preview_required creates no task or provider call; continue with the same parameters after connecting. Use previewPolicy only for an explicit user refusal/dismissal or verified host-tool failure. Use workbench_present at step/selection changes and workbench_get_frontend_context to confirm arrival. Respect paused, closed and unsaved pages. Other clients remain headless unless they present. Page acknowledgement confirms arrival, not artwork quality.',
+      'WorkBuddy only: on the first message call workbench_get_environment and follow the presentation guide for the session preview. preview_required means no submission. Codex and Antigravity can run headless. For a requested preview, use workbench_present with the exact ID, check workbench_get_frontend_context, and use available host UI or a link. Respect paused, closed and unsaved pages.',
       'Explicit webpage requests can use available host browser tools. Report actual assets, checks and target-engine evidence with appropriate detail.',
     ].join(' '),
   },
@@ -129,11 +131,13 @@ function registerTool(name, options, handler) {
   const inputSchema = typeof options.inputSchema.safeParse === 'function' ? options.inputSchema : z.strictObject(options.inputSchema);
   server.registerTool(name, { ...options, inputSchema }, async (input) => {
     try {
-      if (name === 'workbench_run_task' && workbuddyPreview.enabled) {
+      const eventSubmission = name === 'workbench_interaction_event' && input.operation === 'submit';
+      if ((name === 'workbench_run_task' || eventSubmission) && workbuddyPreview.enabled) {
         workbuddyPreview.configure(input.previewPolicy);
         const manifest = await loadManifest();
-        const capability = findAgentCapability(manifest, input.capabilityId);
-        const blocked = await workbuddyPreview.beforeRun(manifest, capability.ui.route);
+        const capability = findAgentCapability(manifest, eventSubmission ? 'interaction-event' : input.capabilityId);
+        const route = eventSubmission && input.id ? capability.ui.route + '?event=' + input.id : capability.ui.route;
+        const blocked = await workbuddyPreview.beforeRun(manifest, route, name);
         if (blocked) return success(blocked, name);
         following = !workbuddyPreview.disabledReason;
       }
@@ -147,7 +151,7 @@ function registerTool(name, options, handler) {
         const kind = target.target.targetRef.kind;
         const moduleId = 'interactable-editor';
         const route = kind === 'image-task' ? manifest.agentAssets.assetCatalog.route : [...manifest.capabilities, ...manifest.editorModules].find(module => module.id === moduleId)?.ui?.route;
-        const blocked = await workbuddyPreview.beforeRun(manifest, route || '/');
+        const blocked = await workbuddyPreview.beforeRun(manifest, route || '/', name);
         if (blocked) return success(blocked, name);
         following = !workbuddyPreview.disabledReason;
       }
@@ -216,7 +220,7 @@ registerTool(
   'workbench_get_guidance',
   {
     title: 'Read a workbench guidance topic',
-    description: 'Read one registered workflow or reference without creating tasks or contacting a provider. Omit topic for the overview and topic index.',
+    description: 'Read workflow guidance offline. Use interaction-event for coordinated character + object animation, motion for one subject, or engineering for Godot. Omit topic for the index.',
     inputSchema: { topic: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).optional().describe('Topic ID returned by list_capabilities, or overview.') },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -350,13 +354,13 @@ const discoveryTools = [
   [
     'workbench_start_frontend',
     'frontend',
-    'Start or reuse the local frontend and runtime bridge without generation, installing dependencies, or opening a browser. Query get_environment until frontend.ready, then let WorkBuddy call the host-native present_files using the returned session-specific preview.hostAction.arguments. Stop if blocked.',
+    'Start or reuse the local frontend and runtime bridge without generation, installing dependencies, or opening a browser. Check workbench_get_environment for frontend.ready. WorkBuddy alone uses preview.hostAction. Stop if blocked.',
     {},
   ],
   [
     'workbench_get_environment',
     'environment',
-    'Check installed runtime, live service compatibility and saved PixelLab key status; no generation or balance request.',
+    'Check local services. pipeline.capabilities.interactionEvent verifies the event endpoint. pipeline.keyConfigured refers only to PixelLab. No generation or balance request.',
     {},
   ],
   [
@@ -412,10 +416,20 @@ const discoveryTools = [
   ],
 ];
 registerTool('workbench_interaction_event', {
-  description: 'One actor + prop event. Start with list or reference (role and PNG base64 or assetId + assetRevision). Bind sha256, version, box, part in spec. Preview locally, then freeze with revision 0. Submit only with explicit user approval matching id, revision, complete spec, authorized=true and approval. Use get, poll or recover on the same id. Never resubmit unknown requests. Playback returns tracks and measurements.',
-  inputSchema: eventInput,
+  title: '交互事件 · Coordinated character and object animation',
+  description: 'Generate one interaction, such as a character opening a door. Read guidance interaction-event. Register both references, preview locally and freeze revision 0. Only submit with explicit user consent bound to id, revision, exact spec, approval and authorized=true. Use get, poll or recover on the original id. Never resubmit unknown requests. Inspect playback by track and respect the verdict.',
+  inputSchema: eventInput.extend({
+    media: z.enum(['images','metadata','raw']).optional().describe('MCP only. images returns PNG blocks with role metadata, metadata omits pixels, raw preserves original JSON.'),
+    track: z.enum(['merged','actor','prop']).optional().describe('Playback only. Select one ordered track plus the independent terminal image. Default merged.'),
+    previewPolicy: z.enum(['auto','user-declined','user-dismissed','host-unavailable']).optional().describe('WorkBuddy submit only. See guidance topic presentation.'),
+  }),
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-}, async input => agentRequest(await loadManifest(), 'interaction-event', input));
+}, async ({ media, track, previewPolicy: _policy, ...input }) => {
+  if (track && (input.operation !== 'playback' || media === 'raw'))
+    throw new Error('track requires playback in images or metadata mode.');
+  const result = await agentRequest(await loadManifest(), 'interaction-event', input);
+  return eventMedia(result, { operation: input.operation, media, track }, workbuddyPreview.profile);
+});
 for (const [name,operation,description] of gameExportTools) {
   registerTool(name,{description,inputSchema:gameExportInputs[operation],annotations:{readOnlyHint:['game-exports','game-export'].includes(operation),destructiveHint:false,idempotentHint:true,openWorldHint:false}},async input=>agentRequest(await loadManifest(),operation,input));
 }
@@ -473,6 +487,7 @@ for (const [name, operation, description, inputSchema] of discoveryTools) {
           input,
         );
         if (['workbench_get_environment','workbench_start_frontend','workbench_get_result'].includes(name)) value = await workbuddyPreview.decorate(await loadManifest(), value, value.presentation?.actions?.[0]?.viewPath || value.presentation?.viewPath || '/');
+        if (['environment','frontend','start'].includes(operation)) value = clientEnvironment(value, workbuddyPreview.profile, version);
         if (value.imageBase64) {
           const { imageBase64, ...metadata } = value;
           const result = success(metadata, name);

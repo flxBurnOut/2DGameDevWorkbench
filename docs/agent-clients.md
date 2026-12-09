@@ -1,12 +1,13 @@
 # Agent 客户端接入
 
-Codex、WorkBuddy 等外部客户端负责理解需求、调用工具和执行已授权任务；Web 工作台负责可视化编辑、预览与检查。实际工具能力与参数以 `workbench/manifest.json` 及运行时 discovery 为准。
+Codex、Antigravity 和 WorkBuddy 通过同一个 `2d-game-workbench` 服务使用 Forge。三个客户端共用[对话指南](../workbench/conversation-guide.md)、工具和任务记录。浏览器展示由各自宿主处理。
 
 ## 快速导航
 
 | 需求 | 文档 |
 | --- | --- |
 | 按任务选入口 | [工作台文档入口](README.md) |
+| 人物与物件共同完成一次动作 | [交互事件指南](../workbench/guides/interaction-event.md) |
 | 资产制作与交付流程 | [资产制作 Skill](../.agents/skills/2d-game-workbench/SKILL.md) |
 | Godot 资源与代码接入 | [游戏工程 Skill](../.agents/skills/forge-game-engineering/SKILL.md) |
 | 工具清单、任务状态与分页读取 | [工具与任务语义](agent-client-tools.md) |
@@ -17,30 +18,38 @@ Codex、WorkBuddy 等外部客户端负责理解需求、调用工具和执行�
 
 ## MCP 配置
 
-仓库根目录提供通用配置 `.mcp.json`，以下为 JSON 与本机 Codex TOML 示例：
+在已[安装依赖](../README.md#开始使用)的仓库根目录执行所在客户端的一条命令。默认只打印配置，适合检查或合并到现有配置。
 
-```json
-{
-  "mcpServers": {
-    "2d-game-workbench": {
-      "command": "node",
-      "args": ["scripts/workbench-mcp.mjs"]
-    }
-  }
-}
+```powershell
+node scripts/agent-mcp-config.mjs codex
+node scripts/agent-mcp-config.mjs antigravity
 ```
 
-```toml
-[mcp_servers."2d-game-workbench"]
-command = "node"
-args = ["scripts/workbench-mcp.mjs"]
-required = false
-startup_timeout_sec = 10
-tool_timeout_sec = 300
-default_tools_approval_mode = "writes"
-```
+首次配置且目标文件不存在时，在对应命令末尾加 `--write`。也可以执行 `npm run mcp:config -- codex --write` 或 `npm run mcp:config -- antigravity --write`。脚本使用本机 Node、服务脚本与仓库根目录的绝对路径。它只新建项目配置，遇到已有文件会停止。保留其他服务器和原有审批策略，只合并 Forge 条目。迁移仓库或升级 Node 后核对路径。
 
-手工配置时填：名称 `2d-game-workbench`、传输 `STDIO`、命令 `node`、参数 `scripts/workbench-mcp.mjs`、**工作目录为仓库根目录**。终端运行 `npm run workbench:mcp` 后停在等待消息状态属正常现象。
+这两份配置只在本机保存。模型密钥留在 Forge 服务端，配置中无需添加。不要为了解决工具不可见而关闭宿主审批。支持相对工作目录的其他客户端可参考 [STDIO 配置](../.mcp.json)，请将工作目录设为仓库根。手动启动 `npm run workbench:mcp` 后等待协议消息是正常行为。
+
+### Codex
+
+1. 在受信任的仓库中使用 `.codex/config.toml`，服务器表名为 `[mcp_servers."2d-game-workbench"]`。已有用户级同名配置时核对生效的工作目录和启用状态。见 [Codex MCP 配置](https://developers.openai.com/codex/mcp/)。
+2. 在项目根运行 `codex mcp get 2d-game-workbench` 检查生效配置。在 CLI 用 `/mcp` 查看工具。桌面端更新配置后重新连接该服务，按需新开对话刷新工具列表。
+
+### Antigravity
+
+1. IDE 和 CLI 支持项目级 `.agents/mcp_config.json`，条目在 `mcpServers` 下。IDE 可从 `MCP Servers → Manage MCP Servers → View raw config` 查看配置，CLI 用 `/mcp` 查看连接。见 [Antigravity MCP 配置](https://antigravity.google/docs/mcp/)。
+2. 在 Antigravity App 中打开 `Customizations → Installed → MCP Servers`，用 `Copy Config File Path` 确认当前实际读取的文件。若项目条目未加载，将生成的 `2d-game-workbench` 条目合并到该文件的 `mcpServers`，避免同名重复注册。对该服务执行 `Restart`。
+
+### 验证连接与工具
+
+在客户端中直接调用以下只读工具，区分宿主挂载、服务兼容性和实际页面到达。**无需提交任何生成请求。**
+
+| 步骤 | 应观察到的结果 |
+| --- | --- |
+| `workbench_get_environment({})` | 项目配置下的 Codex / Antigravity 返回 `mcp.host` 和 `mcp.version`。检查 `pipeline.online`、`pipeline.capabilities.interactionEvent.compatible`。`keyConfigured` 仅指 PixelLab |
+| `workbench_list_capabilities({})` 和 `workbench_get_guidance({"topic":"interaction-event"})` | 列表包含交互事件，能读到冻结、授权、恢复与交付说明 |
+| `workbench_interaction_event({"operation":"list"})` | 返回 `items` 和 `offline`。空列表也可说明入口可用，不能证明模型已开通 |
+
+如果只有部分工具可用，检查客户端允许或禁用的工具列表、是否仍连接旧进程，再按[验收场景](agent-client-validation.md)复查。CLI 后备成功只能证明运行时可用。Codex 和 Antigravity 支持无页面工作，按需[显示指定事件](agent-preview-follow.md)。
 
 ### WorkBuddy 识别与重信任
 
@@ -63,6 +72,8 @@ default_tools_approval_mode = "writes"
 
 ```powershell
 npm run workbench -- list --json
+node scripts/workbench.mjs agent guidance --input-json '{"topic":"interaction-event"}' --json
+node scripts/workbench.mjs agent interaction-event --input-json '{"operation":"list"}' --json
 npm run workbench -- agent interactable-template --input-json '{"kind":"toggle","name":"门"}' --json
 npm run workbench -- describe interactable-editor --json
 npm run workbench -- run interactable-editor --input examples/requests/interactable-export.json --json
@@ -72,6 +83,8 @@ npm run workbench -- status <task-id> --json
 共享交互物工程可用 `npm run workbench -- agent documents --json` 发现，并用 `agent document-get|document-create|document-save|document-apply|document-restore|document-validate|document-simulate|document-adopt-image|document-motion-bindings` 配合 `--input <json-file>` 操作（经由 Runtime Bridge 执行，Bridge 离线时报错退出）。
 
 关于 Browser WebMCP 页面级工具以及本地回环与远端托管的网络边界，见[系统架构](architecture.md#1-服务拓扑与调用边界)。
+
+若终端会改写 JSON 引号，可把参数对象存成临时 JSON 文件，使用 `--input 文件名.json` 代替 `--input-json`。MCP 专用的展示选项不传给 CLI。
 
 ## 常见问题排查
 

@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import { access, readFile, readdir } from 'node:fs/promises';
 import { loadManifest } from '../lib/workbench/workbench-manifest.mjs';
 import { agentRequest } from '../lib/workbench/agent-api.mjs';
+import { imageEditOperationSchema } from '../lib/workbench/image-edit-contract.mjs';
+import { clientProfile, clientEnvironment } from '../lib/workbench/mcp-client.mjs';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..');
@@ -69,6 +71,38 @@ try {
 
   const listed = await client.listTools();
   const names = listed.tools.map((tool) => tool.name);
+  const byName = (a, b) => a.localeCompare(b);
+  assert.deepEqual([...names].sort(byName), [...(await loadManifest()).agentAssets.mcpServer.tools].sort(byName));
+  for (const [clientName, expected] of [['codex-mcp-client', 'codex'], ['Antigravity IDE', 'antigravity'],
+    ['agy', 'antigravity'], ['CodeBuddy', 'workbuddy'], ['other', 'generic']]) {
+    assert.equal(clientProfile(clientName, ''), expected);
+  }
+  const starting = {status:'starting', frontend:{ready:false, hostAction:{tool:'present_files'}}, message:'WorkBuddy'};
+  for (const host of ['codex', 'antigravity']) {
+    const named = clientEnvironment({environment:starting}, host, 'test');
+    assert.equal(named.mcp.host, host);
+    assert.equal(named.environment.frontend.ready, false);
+    assert.doesNotMatch(JSON.stringify(named), /WorkBuddy|present_files/);
+  }
+  assert.equal(clientEnvironment(starting, 'workbuddy', 'test'), starting);
+  const fill = rgba => imageEditOperationSchema.safeParse({type:'fill', x:1, y:1, rgba}).success;
+  assert(fill([0, 1, 2, 255]));
+  for (const invalid of [[0,1,2], [0,1,2,3,4], [0,1,2,256], [-1,1,2,3], [0,1.5,2,3]]) assert(!fill(invalid));
+  for (const {name, inputSchema} of listed.tools) {
+    // Some hosts filter the entire tool when items is positional.
+    const inspect = schema => {
+      if (!schema || typeof schema !== 'object') return;
+      assert(!Array.isArray(schema.items), name + ' requires one items schema');
+      for (const child of Object.values(schema)) inspect(child);
+    };
+    inspect(inputSchema);
+  }
+  const spec = listed.tools.find(t => t.name === 'workbench_interaction_event').inputSchema.properties.spec.properties;
+  for (const [schema, count] of [[spec.actor.properties.box, 4], [spec.size, 2]]) {
+    assert.equal(schema.minItems, count);
+    assert.equal(schema.maxItems, count);
+    assert.equal(schema.items.type, 'integer');
+  }
   assert.equal(
     listed.tools.find((tool) => tool.name === 'workbench_start_frontend')
       .annotations.readOnlyHint,
@@ -95,6 +129,10 @@ try {
   assert.equal(guide.topic, 'overview');
   const manifest = await loadManifest();
   assert.deepEqual(guide.topics, manifest.agentAssets.guidanceTopics);
+  const eventGuide = guide.topics.find(t => t.id === 'interaction-event');
+  assert.equal(eventGuide.capabilityId, 'interaction-event');
+  const eventDescription = await client.callTool({ name: 'workbench_describe_capability', arguments: {capabilityId: 'interaction-event'} });
+  assert.deepEqual(eventDescription.structuredContent.guidanceTopics, [eventGuide]);
   assert.equal(guide.text, await readFile(path.join(repositoryRoot, guide.source), 'utf8'));
   const taskDirectory = path.join(repositoryRoot, manifest.workspace.taskDirectory);
   const tasksBeforeGuidance = await readdir(taskDirectory).catch(() => []);
@@ -107,6 +145,10 @@ try {
     const value = response.structuredContent;
     assert.equal(value.source, topic.source);
     assert.equal(value.text, await readFile(path.join(repositoryRoot, topic.source), 'utf8'));
+    if (topic.id === 'agent-tools') {
+      const documented = new Set(value.text.match(/\bworkbench_[a-z0-9_]+\b/g));
+      assert.deepEqual(documented, new Set(names), 'Keep the public MCP tool index in sync with discovery.');
+    }
     assert.equal(value.topics, undefined, 'a requested topic does not reload all guidance');
     assert.equal(value.createsTask, false);
     assert.equal(value.providerCalled, false);

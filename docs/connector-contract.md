@@ -65,6 +65,8 @@ get/status: running ───→ 刷新同一上游任务后保持或进入终�
 | 方法与路径 | 用途 |
 | --- | --- |
 | `GET /health` | 返回服务名、协议版本与工作区指纹 |
+| `GET /v1/paid-workspace` | 核对 Bridge 工作区与付费存储身份，浏览器经 Web 代理读取 |
+| `POST /v1/agent/interaction-event` | 处理[事件命令](#交互事件命令与恢复)，经事件适配器连接 SpritePipeline |
 | `GET /v1/tasks` / `GET /v1/tasks/<id>` | 任务列表与单条查询（支持 `refresh`、`detail`、`commandId`、`since`） |
 | `POST /v1/tasks/prepare` / `POST /v1/tasks` | 准备或运行任务 |
 | `GET /v1/artifacts?path=outputs/...` | 下载 `outputs/` 内的受控文件 |
@@ -80,13 +82,34 @@ get/status: running ───→ 刷新同一上游任务后保持或进入终�
 
 ### 浏览器付费工作区配对
 
+以下的 `commandId` 日志规则适用于通用付费任务。事件也校验浏览器工作区身份，使用独立的提交与恢复协议。
+
 - 浏览器提交付费任务前先调 `GET /api/workbench/paid-tasks` 获取 64 位十六进制 `workspaceId`（同时绑定 Bridge 工作区、任务目录与图片编辑目录中的 `.paid-workspace-id`），连同原载荷与 `commandId` 存入本地日志；恢复数据目录时须连同该标识一并恢复。
 - 提交与查询（`POST/GET /api/workbench/paid-tasks`）在 `x-forge-workspace` 头携带该标识；Web 代理经 `GET /v1/paid-workspace` 校验后，向 `/paired/v1/paid/v1/...` 同时发送公共工作区头与 `x-forge-paid-workspace` 二次校验。旧浏览器经通用任务入口提交带 `commandId` 的付费请求返回 `409`。
 - 升级前缺少工作区标识的旧日志仅做只读回执核对（`commandId` 与载荷 SHA-256 匹配且已启动才恢复），动画规划草稿另绑定原生工作区 ID。
 
+### 交互事件命令与恢复
+
+**传输层。** [网页入口](../app/api/workbench/interaction-event/route.ts)为 `POST /api/workbench/interaction-event`，经 Bridge 转发。冻结和重新打开待确认版本时，浏览器通过 `GET /api/workbench/paid-tasks` 取得付费工作区身份。只有 `submit` 必须带相应 `x-forge-workspace`。缺失或配对不符时先处理冲突，再读原版本。该标识不能替代授权。
+
+[Forge 适配器](../lib/workbench/adapters/interaction-event.mjs)也供 CLI 和 MCP 共用。Python [事件服务](../Tools/SpritePipeline/sprite_pipeline/coip/events.py)接收 `POST /v1/interaction-events`，成功响应为 `{ok:true,data:…}`。适配器解出 `data`，MCP 另可选择[图片或纯数据返回](agent-client-tools.md#交互事件)。不要把客户端展示选项或资产库 ID 直接发给 Python。
+
+| 操作 | 关键输入和结果 |
+| --- | --- |
+| `list` / `get` | `list` 返回事件、`offline` 和可用样例。用 32 位小写十六进制 `id` 读取原事件，检查当前 `revision`、`state`、`receipt`、`viewPath` |
+| `reference` | 指定 `role=actor/prop/terminal`。适配器可按 `assetId + assetRevision` 读取原图，或使用无前缀 PNG Base64 的 `png`、已登记的 `sha256`，来源三选一。绑定仅保留 `sha256`、`version`、`box`、`part`。手改框后置 `part=null` |
+| `sample` | 仅当离线模式与服务端样例同时启用时，按已登记样例名读取并校验。客户端不能指定本机任意文件路径 |
+| `preview` | 传 `spec`，本机计算首末图、站位和接触证据。`valid=false` 时先处理几何错误。网页可用占位文字显示预览，正式冻结必须有非空意图 |
+| `freeze` / `invalidate` | 首次冻结传 `revision=0`。修改冻结输入时用原 `id + revision` 作废确认，重新预览并冻结。保留服务返回的完整规范化 `spec`、新修订号与对应请求，冲突时先 `get` |
+| `submit` | 取得用户针对该版本的明确授权后，传回 `id`、`revision`、原样 `spec`、顶层 `approval` 与 `authorized=true`。服务复核来源、锚图、模式和原生请求。内部 `request.approval_token` 不可替代顶层确认 |
+| `poll` / `recover` | 带原 `id + revision`。已受理时查询原作业。`unknown` 需要 `recover` 根据原始提交证明对账，证据不足继续保留未知。`attention_required` 可恢复本机交付，均不补发生成 |
+| `playback` | 按已完成事件的 `id` 校验包并取帧、独立终态和测量。`PASS_DUAL_TRACK` 可读角色、物件与合体轨。`FALLBACK_MERGED` 只读合体轨和终态，原因在 `result.reasons` |
+
+**恢复边界。** 首次接受生成前先持久化未知状态，再由原生执行器登记单笔请求。连接中断不等于未提交。原版本的 `ledger.db`、视频会话与回执要一起保留。冻结时可编辑的事件进入 `submitted` 后不再允许原地换输入。`completed` 表示交付已形成，实际可用轨道仍以判定为准。目录 ID `event:<id>`、页面参数 `?event=<id>`、MCP 展示参数 `eventId` 与原事件 `id` 的使用位置不同。恢复顺序见[用户操作](operations-manual.md#恢复原作业)。
+
 ## 5. SpritePipeline 适配器
 
-默认连接 `http://127.0.0.1:7860`（可通过 `SPRITE_PIPELINE_API_URL` 与 `SPRITE_PIPELINE_API_TOKEN` 连接受保护部署）。适配器将 manifest 的 camelCase 转换为 Python API 的 snake_case。
+默认连接 `http://127.0.0.1:7860`（可通过 `SPRITE_PIPELINE_API_URL` 与 `SPRITE_PIPELINE_API_TOKEN` 连接受保护部署）。开放动作与原生作业按各自适配器映射字段。事件使用独立的 `spec` 与命令结构。
 
 ### 基础作业操作与 `request_key` 恢复
 
@@ -140,6 +163,6 @@ get/status: running ───→ 刷新同一上游任务后保持或进入终�
 
 ## 10. Agent 共享操作、通用 HTTP 与安全
 
-- **`agentRequest` 操作分组**：覆盖发现/结果、展示/交付、共享文档、图片局部编辑、部件计划与复核以及资产目录（`assets` / `asset` / `asset-manifest`，涵盖 `character`、`prop`、`animation`、`interactable` 四类）。完整 MCP 工具名与结果分页协议见[工具索引](agent-client-tools.md#工具索引)和[结果与展示数据](agent-client-tools.md#结果与展示数据)。
+- **`agentRequest` 操作分组**：覆盖发现/结果、展示/交付、共享文档、图片局部编辑、部件计划与复核、交互事件以及资产目录（`assets` / `asset` / `asset-manifest`，涵盖 `character`、`prop`、`animation`、`interactable`、`event` 五类）。完整 MCP 工具名与结果分页协议见[工具索引](agent-client-tools.md#工具索引)和[结果与展示数据](agent-client-tools.md#结果与展示数据)。
 - **兼容通用 HTTP Connector**：运行时保留 manifest `http` 兼容路径（从 `urlEnv` 读地址、以可选 Bearer token 发 `{taskId, capabilityId, input}`，缺地址入 `awaiting_configuration`）；新能力优先实现本地适配器。
 - **安全约束**：凭据仅从服务端环境或受保护配置读取，严禁写入入参、日志或浏览器存储；本地输入输出路径须解析至受控目录；远程部署 Bridge 须独立加认证、TLS、限流与审计；导入数据与上游错误一律视为不可信数据。

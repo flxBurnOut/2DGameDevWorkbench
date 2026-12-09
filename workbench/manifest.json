@@ -155,6 +155,12 @@
         "source": ".agents/skills/2d-game-workbench/SKILL.md"
       },
       {
+        "id": "interaction-event",
+        "title": "Coordinated actor and prop animation, one-request approval, recovery and playback",
+        "source": "workbench/guides/interaction-event.md",
+        "capabilityId": "interaction-event"
+      },
+      {
         "id": "reference-art",
         "title": "Character images and local import",
         "source": "docs/reference-art.md",

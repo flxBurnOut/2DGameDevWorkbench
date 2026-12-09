@@ -1,4 +1,4 @@
 interface:
   display_name: "Forge 游戏工程"
-  short_description: "按目标 Godot 项目接入已有资产，完成动画、交互物与脚本连接"
-  default_prompt: "Use $forge-game-engineering to integrate the selected Forge assets into my Godot project and verify the requested behavior."
+  short_description: "在目标 Godot 项目中接入已有素材、双轨交互事件或合体降级包并验证脚本"
+  default_prompt: "Use $forge-game-engineering to integrate an existing Forge event package into my Godot project and verify playback, interruption and persistence."

@@ -61,6 +61,7 @@ tests/game-engineering/__pycache__/
 CLAUDE.md
 /CONTRIBUTING.md
 /.codex/
+/.agents/mcp_config.json
 /.claude/
 /.aws/
 /.sites-runtime/
@@ -109,6 +110,7 @@ logs/
 # Public documentation allowlist: new work notes remain local by default
 /docs/*
 !/docs/README.md
+!/docs/coip-evidence.md
 !/docs/agent-clients.md
 !/docs/agent-preview-follow.md
 !/docs/architecture.md

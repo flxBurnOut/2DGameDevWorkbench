@@ -1,6 +1,6 @@
 ---
 name: forge-game-engineering
-description: Integrate ready Forge assets and implement Godot game code in the selected target project. Use for animation imports, interactable integration, interaction wiring and project-specific architecture.
+description: Integrate ready Forge assets and COIP dual-track or merged event packages into a selected Godot game, including playback, triggers and project-specific scripts. Use 2d-game-workbench for new art.
 ---
 
 # Forge game engineering
@@ -9,12 +9,13 @@ Complete the requested integration or playable slice using the target project's 
 
 ## Interaction event delivery
 
-For a Forge event archive follow [the dual-track handoff](../../../docs/godot-delivery.md#交互事件播放包). Verify both manifests and every relative FileRef. Use a shared clock and stage, and branch on verdict. Only PASS_DUAL_TRACK permits independent playback of the actor and prop layers. FALLBACK_MERGED uses the merged comparator during interaction. On completion apply actor_delta once to the idle actor and retain P_S1 on its independent node. Verify interruption, occlusion and persistence after departure in Godot 4.7. Never install this playback archive as a standalone Godot project or infer a new paid generation request.
+For a Forge event archive follow [the dual-track handoff](../../../docs/godot-delivery.md#交互事件播放包). Use guidance topics `delivery` and `interaction-event`. Verify the outer asset manifest, inner `dual-track.zip` and every relative FileRef before loading. Use a shared clock and stage, and branch on verdict. Only PASS_DUAL_TRACK permits independent playback of the actor and prop layers. On interruption, return the actor to idle and keep the interrupted prop frame. FALLBACK_MERGED plays only the composite during interaction. If interrupted, restore the last confirmed object state. On completion apply actor_delta once to the idle actor and retain P_S1 on its independent node. Verify interruption, occlusion and persistence after departure in Godot 4.7. Never install this playback archive as a standalone Godot project or infer a new paid generation request.
 
 ## Route the task
 
 | Work | Read |
 | --- | --- |
+| Existing event, including a merged fallback | [Event playback contract](../../../docs/godot-delivery.md#交互事件播放包) · topic `delivery` |
 | One animation or a character's visual resources | [Frames and actions](references/frames.md) · topic `engineering-frames` |
 | A Forge delivery selected for an existing game | [Delivery](../../../docs/godot-delivery.md) · topic `delivery` |
 | Producing or adjusting art | [Asset production Skill](../2d-game-workbench/SKILL.md), then return with the chosen result |
@@ -48,6 +49,7 @@ Run the target project's own Godot executable and report its version. Forge's ex
 | A clip | Resource loads and plays with expected order, FPS, and loop |
 | Controller behavior | Repeated actions, interruption, and state switching |
 | Interactables | Interaction signals and resulting state changes |
+| Event playback | Correct verdict branch, shared FPS and frame order, interruption, layer occlusion, final offset once, and terminal prop persistence after the actor walks away |
 
 Headless import checks resource parsing only; verify visual playback and gameplay whenever the engine and media are available, and note any unverified items if they are missing. After changing this Skill's helper scripts, run `npm run test:engineering` (`GODOT_47_BIN` selects Godot 4.7.x).
 

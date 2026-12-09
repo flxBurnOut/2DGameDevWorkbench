@@ -1,5 +1,7 @@
 # 开放动作：从对象到交付
 
+本主题适用于单个角色或物件。角色与物件需要协同生成时，转到[交互事件](interaction-event.md)（MCP 主题 `interaction-event`），共用一次事件计划与确认。只叠放已有作品时使用[联合预览](../../docs/sprite-generator.md#联合预览)，不提交新的生成任务。
+
 本指南用于创建新动作、继续分段制作、复核检查与导出。精确参数以 `sprite-generator` 当前 schema 为准；模型配置、界面详情与旧作业排错见[序列帧文档](../../docs/sprite-generator.md)，局部选帧调整见[选帧调整](../../docs/motion-adjustments.md)。
 
 ## 1. 规划与开始制作

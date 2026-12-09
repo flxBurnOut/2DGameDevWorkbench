@@ -20,6 +20,7 @@
     "sprite-pipeline:api": "node scripts/run-sprite-pipeline.mjs api",
     "workbench": "node scripts/workbench.mjs",
     "workbench:mcp": "node scripts/workbench-mcp.mjs",
+    "mcp:config": "node scripts/agent-mcp-config.mjs",
     "workbench:http": "node scripts/workbench-http.mjs",
     "test:agent-acceptance": "node tests/agent-acceptance/run.mjs",
     "test:reference-art": "node tests/reference-art/run.mjs && node tests/reference-art/selection.mjs",

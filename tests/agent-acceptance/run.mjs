@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { verifyEventClients } from './events.mjs';
 
 const root = process.cwd();
 await mkdir(path.join(root, 'work'), { recursive: true });
@@ -124,6 +125,7 @@ try {
   report.checks.push(
     'fresh MCP discovery, live compatibility, missing-key state, reuse service',
   );
+  await verifyEventClients({ root, directory, env, python, report });
 
   const presets = value(await call('workbench_list_presets'));
   const character = presets.characters.find(

@@ -1,57 +1,43 @@
 # 系统架构
 
-本页说明 COIP 工作台的服务、数据和功能入口。接口字段见[连接器契约](connector-contract.md)，研究目标见[研究说明](../RESEARCH.md)。
+Forge 在同一个工作台提供两类动画制作。单个角色或物件使用开放动作工作区。角色和物件需要在生成时配合则使用交互事件工作区。两者共用素材和服务，分别维护作品、授权与恢复记录。
 
-Forge 是本地优先的 2D 资产制作工作台：Node 负责接入、任务调度、共享编辑与交付；Python SpritePipeline 负责原图、序列帧生产、检查点与备选，并经独立包 `PixelProp` 做物品图像素化转换。本分支保留角色与交互物序列帧、物品原图、图片局部调整、交互物编辑器与 Godot 交付；地图拼接与场景组装归档在 `new-arch` 分支。
+[启动与配置](operations-manual.md#安装与启动) · [连接器契约](connector-contract.md) · [交互事件工作区](workbench-interface.md#交互事件) · [研究边界](../RESEARCH.md)
 
 ## 1. 服务拓扑与调用边界
 
 ```mermaid
 flowchart TB
-    User["用户"] --> Web
-    Agent["外部 Agent<br/>Codex / WorkBuddy"] --> Entry
-
-    subgraph Node["Node / TypeScript"]
-        Web["Web 工作台 · 3000<br/>React 19 + Vinext / Vite"]
-        Entry["STDIO MCP / CLI"]
-        Bridge["HTTP Bridge · 8790<br/>共享文档与图片会话的唯一写入端"]
-        Core["共用业务模块<br/>agent-api · task-runtime · adapters"]
-        Web -->|"工作台 Web API"| Bridge
-        Entry -->|"任务调用"| Core
-        Entry -->|"共享编辑请求"| Bridge
-        Bridge --> Core
-    end
-
-    Pipeline["Python SpritePipeline · 7860<br/>FastAPI / Uvicorn + Gradio 原生 UI"]
-    Web -->|"动画白名单代理"| Pipeline
-    Core -->|"原图与动画适配器"| Pipeline
-    Core -->|"静态图生成与编辑"| Image["GPT Image"]
-    Pipeline -->|"像素原图与动画"| PixelLab["PixelLab"]
-    Core --> Vision["规划与视觉模型"]
-    Pipeline --> Vision
-    Pipeline -.-> Worker["可选本地分割与追踪 worker"]
-
-    Bridge --> SharedData[("共享文档 / 图片会话")]
-    Core --> TaskData[("工作台任务 / 产物")]
-    Pipeline --> SpriteData[("作品版本 / Job / 真实帧<br/>检查点 / 备选")]
-    Web --> Drafts[("浏览器草稿 · IndexedDB")]
+    Web["Forge 网页 · 3000"] -->|"同源 API"| Proxy["Web 服务端代理"]
+    Proxy -->|"事件、资产和任务"| Bridge["Runtime Bridge · 8790"]
+    Proxy -->|"开放动作白名单"| Pipeline["SpritePipeline · 7860"]
+    Host["WorkBuddy / Codex / Antigravity"] --> MCP["STDIO MCP"]
+    MCP --> Core["共享操作与适配器"]
+    CLI["Forge CLI"] --> Core
+    MCP -->|"共享编辑"| Bridge
+    CLI -->|"共享编辑"| Bridge
+    Bridge --> Core
+    Bridge --> Shared[("共享文档与图片会话")]
+    Core -->|"事件、原图和动画"| Pipeline
+    Core --> Image["静态图片服务"]
+    Core --> Tasks[("通用任务、资产目录与交付索引")]
+    Pipeline --> Event["COIP 事件服务"]
+    Pipeline --> Single["单主体工作区"]
+    Event -->|"逐笔授权"| Vidu["TokenHub Vidu"]
+    Event -->|"本机拆层"| SAM["VisualStructure / SAM 2.1"]
+    Event --> Records[("事件版本、账本和播放包")]
+    Single --> Models["规划、绘图与视觉服务"]
+    Single --> Works[("动作作品、候选与检查点")]
+    Web --> Drafts[("浏览器编辑器草稿")]
 ```
 
-`npm run dev`（[scripts/dev.mjs](../scripts/dev.mjs)）启动或复用三个本地服务（`npm run dev:interactable` 跳过 SpritePipeline）：
+[启动器](../scripts/dev.mjs)按 Bridge → SpritePipeline → Web 的顺序启动或复用服务。默认地址分别为 `127.0.0.1:8790`、`127.0.0.1:7860` 和 `localhost:3000`。外部端点、API-only 模式与各进程的配置来源见[操作手册](operations-manual.md#自定义路径与端口)。
 
-| 服务 | 默认地址 | 职责 |
-| --- | --- | --- |
-| Web | `http://localhost:3000` | React 19 工作台、Vinext/Vite 与同源代理路由 |
-| HTTP Bridge | `http://127.0.0.1:8790` | `scripts/workbench-http.mjs`；任务 API、共享文档、图片会话、资产与交付 |
-| SpritePipeline | `http://127.0.0.1:7860` | FastAPI/Uvicorn + Gradio 原生 UI；原图、开放动作、派生素材、检查点与导出（支持 API-only 启动） |
-
-### 调用路径与网络边界
-
-1. **能力任务**：MCP、CLI 与 Bridge 复用 `agent-api`、`task-runtime` 与适配器。
-2. **动画原生工作区**：Web 经[开放动作白名单路由](../app/api/workbench/open-motion/route.ts)访问 Python；MCP/CLI 适配器直连同一服务。
-3. **共享编辑唯一写入端**：所有共享文档与图片会话请求（含刷新候选读取）均经同一个 Runtime Bridge 执行；Bridge 离线时直接报错，不回退直写文件。同一数据目录仅允许一个写入 Bridge。
-4. **本地配对与远端托管边界**：本地 Web/CLI/MCP 先核对 Bridge 健康响应的服务名、协议版本与工作区路径 SHA-256 指纹（远端代理可设 `WORKBENCH_RUNTIME_WORKSPACE_ID`）。远端托管的 Web 页面无法访问开发者本机的回环服务或浏览器存储，远程运行必须独立部署带认证、TLS 与访问控制的 runtime。
-5. **Browser WebMCP**：仅在宿主支持 `document.modelContext` 且页面打开时暴露当前页面级工具，不替代仓库级 STDIO MCP。
+- **交互事件**　[Web 代理](../app/api/workbench/interaction-event/route.ts) → [Bridge](../scripts/workbench-http.mjs) → `agentRequest` → [事件适配器](../lib/workbench/adapters/interaction-event.mjs) → `POST /v1/interaction-events`。MCP 和 Forge CLI 可直接从 `agentRequest` 进入同一适配器。三个客户端指向同一份服务和数据时，能按原事件 ID 接手。
+- **单主体与通用任务**　Web 经[开放动作白名单代理](../app/api/workbench/open-motion/route.ts)访问 Python。通用任务入口通过 `task-runtime` 保存任务并调用适配器。工作台任务号与 Python 作业号分开使用。
+- **共享编辑**　共享文档与图片会话经长驻 Bridge 操作。每个数据目录只用一个写入 Bridge。连接失败时停止共享写入，浏览器草稿保留在原来源。
+- **连接与授权**　使用 Bridge 的请求核对服务名、协议与工作区指纹。Web 提交事件还要核对付费数据目录身份。Python 独立核验事件版本、冻结输入和逐笔授权。见[事件命令与恢复](connector-contract.md#交互事件命令与恢复)。
+- **宿主与部署**　Browser WebMCP 依赖打开的页面和宿主的 `document.modelContext`。仓库 STDIO MCP 可独立运行。远程服务不能直接访问用户电脑上的回环服务与浏览器草稿。独立部署需另行提供认证、TLS 与访问控制。
 
 ## 2. 模块分层与注册能力
 
@@ -62,7 +48,8 @@ flowchart TB
 | 接入层 | `scripts/workbench*.mjs`、`app/api/workbench/` | STDIO MCP、CLI、HTTP Bridge 与 Web 同源代理 |
 | 共用业务层 | `lib/workbench/agent-api.mjs`、`task-runtime.mjs`、`adapters/` | Agent 操作分派、任务校验持久化与异步恢复 |
 | Web 外壳与界面 | `components/workbench/`、`components/ui/`、`app/`、`features/` | 统一顶栏与首页、交互状态、主题同步、图形编辑与预览（页面细节见[界面说明](workbench-interface.md)） |
-| 动画生产层 | `Tools/SpritePipeline/sprite_pipeline/`（开放动作在 `collaboration/`） | 对象预设、规划编译、生成、QA、复核、检查点、修正与导出 |
+| 交互事件层 | `components/interaction-event/`、`Tools/SpritePipeline/sprite_pipeline/coip/` | 预览、冻结、授权、恢复、分层和交付 |
+| 单主体生产层 | `Tools/SpritePipeline/sprite_pipeline/`（开放动作在 `collaboration/`） | 对象预设、规划编译、生成、QA、复核、检查点、修正与导出 |
 | 像素化工具 | `Tools/PixelProp/`（独立包 `forge-pixel-prop`） | 确定性 64/128 px 像素化转换、配方哈希与对比图 |
 | 共享编辑与交付 | `lib/workbench/editor-documents.mjs`、`image-edits.mjs`、`asset-*.mjs`、`game-export.mjs` | 文档事务、图片会话、资产目录、回收站与 Godot 交付 |
 
@@ -77,11 +64,13 @@ flowchart TB
 
 ## 3. 数据与持久化模型
 
-核心生产记录持久化在文件系统，未提交编辑草稿存在浏览器 IndexedDB：
+下表采用仓库启动器的默认布局。交互物编辑器有浏览器草稿。交互事件以服务端冻结版本为保存边界，未冻结的界面输入不会自动保存。
 
 | 数据对象 | 含义 | 默认位置 |
 | --- | --- | --- |
 | runtime Task（`taskId`） | 一次工作台能力调用、回执与声明产物 | `work/tasks/<task-id>.json`，产物在 `outputs/<task-id>/` |
+| 交互事件原图（SHA-256） | 透明原图按内容寻址，部件绑定指向来源和结构版本 | `work/sprite-pipeline/coip/sources/` |
+| 交互事件（`id` + `revision`） | `event.json` 保存当前状态，各版本子目录隔离锚图、视频会话、`ledger.db`、原片和交付 | `work/sprite-pipeline/coip/events/<id>/` |
 | 动画 Work（`workId` + revision） | 原始需求、参考快照、冻结规划与作品版本 | `work/sprite-pipeline/open-motion/` |
 | 原生 Job（`jobId`） | 候选、真实帧、技术 QA、复核与检查点 | `work/sprite-pipeline/jobs/` |
 | 交互物 Document（`documentId` + revision） | 已提交共享工程与不可变历史快照 | `work/editor-documents/` |
@@ -89,11 +78,41 @@ flowchart TB
 | 浏览器 Draft | 未提交本地编辑与笔划恢复副本 | IndexedDB `workbench-production-v1` |
 | 导入、回收站与交付 | 素材包收件、可见性索引、安装计划与证据 | `work/imported-assets/`、`work/asset-package-imports/`、`work/asset-trash/`、`work/game-exports/` |
 
-> 独立启动 SpritePipeline 时默认使用系统用户数据目录（由 `SPRITE_PIPELINE_DATA_DIR` / `SPRITE_PIPELINE_HOME` 控制）；`npm run dev` 启动器将其指向仓库 `work/sprite-pipeline/` 与 `outputs/sprite-pipeline/`。
+> 仓库的 `npm run dev`、`npm run sprite-pipeline` 与 `npm run sprite-pipeline:api` 默认使用 `work/sprite-pipeline/` 和 `outputs/sprite-pipeline/`。直接启动独立 Python 工具时默认使用系统用户目录。`SPRITE_PIPELINE_HOME` 为旧便携布局，优先级高于 `SPRITE_PIPELINE_DATA_DIR`。迁移时见[备份与迁移](operations-manual.md#备份与迁移)。
 
 任务生命周期状态（`prepared` / `running` / `awaiting_configuration` / `attention_required` / `completed` / `failed`）、摘要缓存 `.summaries-v1/` 及历史分页契约详见[连接器契约](connector-contract.md#2-公共任务模型)。
 
 ## 4. 核心生产与交付数据流
+
+### 交互事件
+
+```mermaid
+flowchart TD
+    Input["角色图、物件图、交互意图"] --> Bind["绑定原图与部件框"]
+    Bind --> Preview["本机首末帧预览"]
+    Preview -->|"越界或重叠"| Bind
+    Preview -->|"几何通过且意图非空"| Freeze["冻结事件版本和请求"]
+    Freeze -->|"修改输入，原确认失效"| Bind
+    Freeze -->|"确认本次请求"| Ledger["逐笔账本"]
+    Ledger -->|"已受理"| Poll["查询原作业"]
+    Ledger -->|"状态不明"| Receipt["核对原请求回执"]
+    Receipt -->|"取得原作业证据"| Poll
+    Receipt -->|"证据不足"| Unknown["保留 unknown，停止提交"]
+    Poll -->|"视频已取回"| Decode["原生帧与时间戳"]
+    Decode --> Check{"本机拆层与交付检查"}
+    Check -->|"通过"| Dual["角色轨、物件轨与合体对照"]
+    Check -->|"缺少 SAM 或未通过分层检查"| Merged["合体降级与原因"]
+    Dual --> Package["共享时钟、独立终态和测量记录"]
+    Merged --> Package
+    Package --> Library["事件回放与资产库 ZIP"]
+```
+
+1. [舞台计算](../Tools/SpritePipeline/sprite_pipeline/coip/event_stage.py)把两张原图放到同一网格，根据平移、平面旋转、铰接展开或原位切换计算终态。复用结构时校验原图哈希、解析版本、修订和掩码。界面按最新输入接收预览。首帧最近距离不能证明中段已经发生接触。
+2. [事件状态](../Tools/SpritePipeline/sprite_pipeline/coip/events.py)与[视频请求](../Tools/SpritePipeline/sprite_pipeline/coip/event_video.py)共同处理冻结、一次性授权与回执恢复。在线默认提交一次合体首尾帧视频。离线模拟使用 FFmpeg，已登记的归档样例允许只读复用签收的原片和分轨。
+3. [交付服务](../Tools/SpritePipeline/sprite_pipeline/coip/event_delivery.py)核验轨道、时间、位移与终态。逐帧归属、整体校准和局修副本分别记为 `Pre_Calibration`、`Post_L1` 和 `after_local_repair`。局修不覆盖测量层，无法判读的值保持未知。工作台判定与[研究门禁](coip-evidence.md#研究门禁与安全写入)的检查范围不同。
+4. 有有效合体结果但分层不可靠时，按 `FALLBACK_MERGED` 交付。打包本身失败时保留 `attention_required`，等待恢复本地处理。两种成功交付都按[素材包契约](asset-packages.md#交互事件包)保留独立终态，游戏接入遵循[双轨与降级协议](godot-delivery.md#交互事件播放包)。
+
+### 单主体动作和交互物工程
 
 ```mermaid
 flowchart TD
@@ -127,5 +146,5 @@ flowchart TD
 
 - **凭据隔离**：密钥仅存于环境变量或 OS 受保护存储，不回显到页面，不写入任务、产物或日志。
 - **受控代理与路径校验**：Bridge 与默认 Python 监听回环地址；Web 代理严格按路径与方法白名单转发；所有读取、上传、产物与安装路径均校验位于受控目录内并核对哈希。
-- **幂等与版本保护**：跨层写入必须带来源 ID、当前 `revision`/`hash` 与稳定 `commandId`；未知付费提交先查回执恢复，不换 ID 重发。
+- **幂等与版本保护**　通用任务和共享编辑按各自契约使用稳定的 `commandId`、修订或哈希。事件专用命令绑定 `id`、`revision`、冻结输入和授权值。未知付费提交只恢复原作业。
 - **单一实现**：扩展能力时分别维护适配器、manifest 与对应契约，不把业务规则复制散落在 Web、MCP、CLI 与 Python 之间。

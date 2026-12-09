@@ -24,6 +24,13 @@ assert.equal(before.presentation, null);
 for (const input of [{}, { taskId: 'x', capabilityId: 'reference-art' }, { capabilityId: 'unknown' },
   { capabilityId: 'reference-art', candidateIndex: 2 }, { capabilityId: 'reference-art', url: 'https://evil.invalid' }]) await assert.rejects(present(input));
 for (const url of ['//evil.invalid', '/api/secret', '/tools/interactable-editor?apiKey=secret', '/tools/interactable-editor#secret', '/\\evil.invalid']) assert.throws(() => previewPath(manifest, url));
+for (const url of ['/tools/interaction-event?event=invalid', '/assets?event=' + 'b'.repeat(32),
+  '/tools/interaction-event?event=' + 'a'.repeat(32) + '&event=' + 'b'.repeat(32)]) {
+  assert.throws(() => previewPath(manifest, url));
+  assert(!previewSnapshotPath(url).includes('event='));
+}
+await assert.rejects(present({eventId:'not-an-event'}));
+await assert.rejects(present({eventId:'a'.repeat(32), assetId:'asset'}));
 assert.equal(previewPath(manifest, '/tools/interactable-editor?imageTask=image-a'), '/tools/interactable-editor?imageTask=image-a');
 assert.equal(previewPath(manifest, '/tools/interactable-editor?document=prop-a&imageEdit=edit-a&imageCandidate=2'), '/tools/interactable-editor?document=prop-a&imageCandidate=2&imageEdit=edit-a');
 assert.equal(previewPath(manifest, '/tools/interactable-editor?document=shared-object'), '/tools/interactable-editor?document=shared-object');
@@ -62,6 +69,7 @@ assert.equal(decision({ currentPath: '/tools/sprite-generator?job=j&candidate=2'
 const identityManifest = { ...manifest, workspace: { ...manifest.workspace, presentationDirectory: `${manifest.workspace.presentationDirectory}/identities` } };
 const identityPage = { ...page, pageId: randomUUID(), dirty: false };
 for (const viewPath of [
+  '/tools/interaction-event?event=' + 'b'.repeat(32),
   '/tools/sprite-generator?work=motion-a&version=2&candidate=1',
   '/tools/interactable-editor?document=prop-a&object=door-a&imageEdit=edit-a&imageCandidate=2',
   '/tools/interactable-editor?imageTask=image-a',

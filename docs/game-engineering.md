@@ -6,6 +6,7 @@
 
 | 输入或任务 | 参考 |
 | --- | --- |
+| 交互事件播放包 | [核对外层包](asset-packages.md#交互事件包)及[内层轨道、终态和判定](godot-delivery.md#交互事件播放包)。按 `PASS_DUAL_TRACK` 或 `FALLBACK_MERGED` 选择播放方式，分别验证打断和离场留存 |
 | 选定动画、PNG 或 atlas | [帧与动作](../.agents/skills/forge-game-engineering/references/frames.md)，topic engineering-frames |
 | 已选择目标项目的 Forge 交付 | [Godot 交付](godot-delivery.md)，topic delivery |
 

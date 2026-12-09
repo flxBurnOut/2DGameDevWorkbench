@@ -60,6 +60,10 @@ try {
  const call = async(name,args={})=>{const r=await client.callTool({name,arguments:args});assert.ok(!r.isError,JSON.stringify(r));return r;};
  const discovery=(await call('workbench_list_capabilities')).structuredContent;
  assert.ok(discovery.preview.sessionId);assert.ok(discovery.preview.requiresHostAction);
+ const waiting=(await call('workbench_interaction_event',{operation:'submit',id:'a'.repeat(32)})).structuredContent;
+ assert.equal(waiting.status,'preview_required');
+ assert.equal(waiting.providerCalled,false);
+ assert.match(waiting.next,/workbench_interaction_event/);
  const template=(await call('workbench_interactable_template',{name:'会话跟随测试'})).structuredContent;
  const input={capabilityId:'interactable-editor',input:{operation:'save-project',project:template.project}};
  const before=await readdir(path.join(repositoryRoot,manifest.workspace.taskDirectory)).catch(()=>[]);

@@ -2,6 +2,8 @@
 
 [仓库首页与安装](../README.md) · [免费试一次交互预览](../README.md#免费试一次交互预览) · [COIP 研究说明](../RESEARCH.md)
 
+[实验数据与评测口径](coip-evidence.md)收录合体与分轨对照、高低把手反事实、逐种子结果、拆层消融、静态止损和引擎验证。
+
 ## 我该用哪个入口？
 
 | 你手里有什么 | 想做什么 | 从哪里开始 |
@@ -24,10 +26,12 @@
 
 | 说明 | 适用范围 |
 | --- | --- |
-| [使用与操作手册](operations-manual.md) | 服务启动、密钥配置、单主体制作、备份与常见问题 |
+| [使用与操作手册](operations-manual.md) | 安装启动、[免费首末图预览](operations-manual.md#第一次做交互事件)、单主体制作和两种交付方式 |
+| [模型与运行配置](operations-manual.md#模型与运行配置) · [环境变量样例](../.env.example) | TokenHub、PixelLab、图片服务、独立数据目录与本机离线演练 |
+| [恢复原作业](operations-manual.md#恢复原作业) · [故障排查](operations-manual.md#常见故障排查) · [备份](operations-manual.md#备份与迁移) | 冻结置灰、旧版本冲突、回执未知、拆层降级和换机 |
 | [工作台界面](workbench-interface.md) | 顶栏、四张首页工具卡、制作记录、草稿与页面路由 |
 | [桌面兼容性](desktop-compatibility.md) | Windows 与 macOS 的凭据、路径和迁移 |
-| [系统架构](architecture.md) · [连接器契约](connector-contract.md) | Web、Runtime Bridge、Python 服务的分工，任务状态与适配器 |
+| [系统架构](architecture.md) · [连接器契约](connector-contract.md) | 服务拓扑与生产流程图、[事件授权和恢复协议](connector-contract.md#交互事件命令与恢复)、通用任务与适配器 |
 | [安全策略](../SECURITY.md) · [第三方声明](../THIRD_PARTY_NOTICES.md) | 凭据隔离、公开范围、依赖与许可 |
 
 ## 三个本地工具
@@ -42,6 +46,6 @@
 
 ## Agent 接入
 
-- [客户端接入](agent-clients.md)与[客户端验收](agent-client-validation.md)覆盖 MCP 配置、连接和基础对话。
-- [工具索引](agent-client-tools.md)与[页面跟随](agent-preview-follow.md)说明工具选择、任务查询和 WorkBuddy 内部预览。
+- [客户端接入](agent-clients.md)与[客户端验收](agent-client-validation.md)覆盖 Codex、Antigravity 和 WorkBuddy 的 MCP 配置、连接与跨客户端接手。
+- [工具索引](agent-client-tools.md)与[页面跟随](agent-preview-follow.md)说明工具选择、任务查询、事件定位和宿主预览。
 - [资产制作 Skill](../.agents/skills/2d-game-workbench/SKILL.md)用于制作与检查。[游戏工程 Skill](../.agents/skills/forge-game-engineering/SKILL.md)用于在选定工程中接入已有资产。

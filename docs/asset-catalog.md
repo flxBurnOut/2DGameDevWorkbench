@@ -38,10 +38,12 @@ MCP、CLI `agent` 与 HTTP `POST /v1/agent/<operation>` 共用 [asset-contract.m
 
 ## 4. 关联工作流入口
 
+- **交互事件**　制作中、待确认或待对账的版本从交互事件页的「制作记录」找回。完成后按 `kind=event` 搜索，原事件的 `event:<id>` 可打开 `/tools/interaction-event?event=<id>`。通过素材包导入的条目只回读已交付内容。两种播放判定都提供[实际文件](asset-packages.md#交互事件包)。
+
 - **物品原图生成与本地处理**：GPT Image 与 `process-image` 详情直达 `/tools/interactable-editor?imageTask=<taskId>`，规则见[物品原图](prop-art.md)。
 - **图片局部调整**：可用、未回收的 `image:` 详情页提供 **局部调整图片** 按钮，完整操作与恢复见[图片局部调整](image-editing.md)。
 - **内部跨模块导入**：资产库中的图片、动画与工程可直接导入交互物编辑器，详见[内部素材导入](internal-imports.md)。
-- **交付到 Godot 游戏**：详情页可将已有 Godot ZIP 交付到目标项目，详见[Godot 交付](godot-delivery.md)与[游戏工程](game-engineering.md)。
+- **交付到 Godot 游戏**：已有标准 Godot ZIP 可从详情页交付到目标项目。交互事件包按[事件播放协议](godot-delivery.md#交互事件播放包)接入，详见[Godot 交付](godot-delivery.md)与[游戏工程](game-engineering.md)。
 
 ## 5. 可恢复回收站
 

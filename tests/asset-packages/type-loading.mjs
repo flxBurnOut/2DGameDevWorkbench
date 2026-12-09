@@ -9,7 +9,7 @@ import { packageKinds } from '../../lib/workbench/asset-package-contract.mjs';
 import { inspectAssetPackage, commitAssetPackages } from '../../lib/workbench/asset-packages.mjs';
 import { createProject, createObject } from '../../features/interactable-editor/contract.mjs';
 
-assert.deepEqual(registeredAssetKinds, ['character', 'prop', 'animation', 'interactable']);
+assert.deepEqual(registeredAssetKinds, ['character', 'prop', 'animation', 'interactable', 'event']);
 assert.deepEqual(ASSET_KINDS, registeredAssetKinds);
 assert.deepEqual(packageKinds, registeredAssetKinds);
 for (const kind of registeredAssetKinds) assert.equal(assetInputs.assets.parse({ kind }).kind, kind);

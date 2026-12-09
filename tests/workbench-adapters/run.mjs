@@ -47,6 +47,13 @@ const server = http.createServer(async (request, response) => {
   });
   response.setHeader('content-type', 'application/json');
 
+  if (request.method === 'POST' && request.url === '/v1/interaction-events') {
+    // FastAPI rejects duplicate or comma-joined content-type values.
+    assert.equal(contentType, 'application/json');
+    const state = body.operation === 'poll' ? 'completed' : body.id.startsWith('f') ? 'unknown' : 'submitted';
+    response.end(JSON.stringify({ ok: true, data: { state, id: body.id, revision: 2 } }));
+    return;
+  }
   if (request.method === 'POST' && request.url === '/v1/jobs') {
     response.statusCode = 201;
     response.end(
@@ -219,6 +226,26 @@ try {
     assert.ok(output.width * output.height >= 655360 && output.width * output.height <= 3686400);
     assert.ok(imageAspectMatches(width, height, output.width, output.height));
   }
+  const event = findCapability(manifest, 'interaction-event');
+  const actor = { sha256: 'c'.repeat(64), version: 'alpha-v1', box: [0,0,8,8] };
+  const submit = {
+    operation:'submit', authorized:true, approval:'a'.repeat(64), id:'e'.repeat(32), revision:2,
+    spec:{ intent:'Turn the wheel', actor, prop:{...actor,sha256:'d'.repeat(64)} },
+  };
+  assert.deepEqual(validateInput(event, submit), []);
+  assert.ok(validateInput(event, {...submit,authorized:false}).length);
+  assert.ok(validateInput(event, {...submit,model:'other'}).length);
+  const active = await runConnector(manifest,event,submit);
+  assert.equal(active.task.status, 'running');
+  const done = await refreshTask(manifest,active.task.id);
+  assert.equal(done.task.status, 'completed');
+  assert.equal(done.task.adapter.eventId, submit.id);
+  const uncertain = await runConnector(manifest,event,{...submit,id:'f'.repeat(32)});
+  assert.equal(uncertain.task.status, 'attention_required');
+  assert.equal((await refreshTask(manifest,uncertain.task.id)).task.status,'attention_required');
+  assert.deepEqual(requests.filter(r=>r.url==='/v1/interaction-events').map(r=>r.body.operation),
+    ['submit','get','poll','submit','get']);
+
   assert.throws(() => planImageGenerationSize(0, 100), /无效/);
   assert.throws(() => planImageGenerationSize(400, 100), /3:1/);
   assert.equal(imageAspectMatches(1024, 1024, 2048, 1024), false);

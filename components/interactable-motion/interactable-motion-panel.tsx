@@ -385,6 +385,7 @@ function InteractableMotionPanel({ workId, version, objectId: initialObject, ini
         <li key={name} aria-current={phase === i ? 'step' : undefined} data-done={i < phase || undefined}>
           <span>{i < phase ? <Check size={13} /> : i + 1}</span>{name}{i < panelPhases.length - 1 && <ChevronRight size={14} className="motion-step-chevron" />}
         </li>)}</ol>
+      <button className="wb-button" onClick={() => void wb.navigate('/tools/interaction-event')}>交互事件</button>
       <span className="motion-save">{work ? `版本 ${work.revision} · 已保存本机` : '状态图保存在浏览器，制定方案后才提交'}</span>
       <details className="motion-popover">
         <summary><History size={16} />最近作品</summary>

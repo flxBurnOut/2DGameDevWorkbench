@@ -8,7 +8,7 @@ import { publishEditorSession, removeEditorSession } from '@/lib/workbench/edito
 import { packageSelectionKey as keyFor, packageSelections, remainingPackageChoices, type Parameters, type Inspection, type Submission, type Receipt } from '@/lib/workbench/asset-package-selection';
 const recoveryKey = 'forge-package-import-recovery-v1';
 const statuses = { editable: '可完整编辑', material: '仅素材可用', 'needs-input': '需要补充信息', incomplete: '文件不完整' };
-const kinds: Record<string, string> = { character: '角色原图', prop: '物品原图', animation: '动画', interactable: '交互物' };
+const kinds: Record<string, string> = { character: '角色原图', prop: '物品原图', animation: '动画', interactable: '交互物', event: '交互事件' };
 
 function PackageCandidatePreview({ url, frames, fps, loop, durations }: { url: string; frames: number; fps?: number; loop?: boolean; durations?: number[] }) {
   const [frame, setFrame] = useState(0);

@@ -146,6 +146,8 @@ def create_api(
     from .asset_catalog import create_asset_router
 
     app.include_router(create_asset_router(service))
+    from .coip.events import create_event_router
+    app.include_router(create_event_router(service))
     from .collaboration.api import create_router as create_open_motion_router
     motion_router = create_open_motion_router(service)
     app.include_router(motion_router)

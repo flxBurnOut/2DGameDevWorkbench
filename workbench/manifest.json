@@ -305,6 +305,7 @@
         "workbench_list_assets",
         "workbench_get_asset",
         "workbench_get_asset_manifest",
+        "workbench_interaction_event",
         "workbench_list_game_exports",
         "workbench_get_game_export",
         "workbench_export_to_game",
@@ -368,6 +369,54 @@
     }
   },
   "capabilities": [
+    {
+      "id": "interaction-event",
+      "name": "交互事件",
+      "shortName": "交互事件",
+      "description": "角色与物件共用舞台、首末帧和时间轴。通过 workbench_interaction_event 预览、冻结、逐笔授权及恢复，交付双轨或明确标记的合体降级包。",
+      "category": "production",
+      "workflow": "workbench/workflows/interaction-event.json",
+      "ui": {
+        "embedded": true,
+        "icon": "frames",
+        "productionLine": "player",
+        "entryTitle": "交互事件",
+        "starterHint": "选取角色与物件原图，描述一次交互。",
+        "stages": ["摆位", "确认请求", "联合预览"],
+        "accent": "cyan",
+        "status": "beta",
+        "route": "/tools/interaction-event",
+        "surface": "editor",
+        "capabilities": ["像素摆位", "合体生成", "独立分轨"]
+      },
+      "connector": {
+        "type": "local-adapter",
+        "adapter": "interaction-event",
+        "urlEnv": "SPRITE_PIPELINE_API_URL",
+        "defaultUrl": "http://127.0.0.1:7860",
+        "tokenEnv": "SPRITE_PIPELINE_API_TOKEN"
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": ["operation"],
+        "additionalProperties": false,
+        "properties": {
+          "operation": { "type": "string", "enum": ["list", "sample", "reference", "preview", "freeze", "invalidate", "submit", "get", "poll", "recover", "playback"] },
+          "id": { "type": "string" },
+          "revision": { "type": "integer" },
+          "sample": { "type": "string" },
+          "role": { "type": "string" },
+          "png": { "type": "string" },
+          "assetId": { "type": "string" },
+          "assetRevision": { "type": "string" },
+          "sha256": { "type": "string" },
+          "spec": { "type": "object", "description": "actor and prop each bind sha256, version, part and box=[left,top,right,bottom]. Supply intent, motion, gap, amount and optional terminal." },
+          "authorized": { "type": "boolean" },
+          "approval": { "type": "string" }
+        }
+      },
+      "outputs": ["coip-dual-track-v1", "measurements.json", "prop-end.png"]
+    },
     {
       "id": "image-assets",
       "name": "图片生成",

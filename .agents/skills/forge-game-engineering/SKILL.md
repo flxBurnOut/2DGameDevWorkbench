@@ -7,6 +7,10 @@ description: Integrate ready Forge assets and implement Godot game code in the s
 
 Complete the requested integration or playable slice using the target project's own code and instructions. Planning requests end with a design; implementation requests continue through file changes and validation, deciding names, paths, and wiring from the actual project files.
 
+## Interaction event delivery
+
+For a Forge event archive follow [the dual-track handoff](../../../docs/godot-delivery.md#交互事件播放包). Verify both manifests and every relative FileRef. Use a shared clock and stage, and branch on verdict. Only PASS_DUAL_TRACK permits independent playback of the actor and prop layers. FALLBACK_MERGED uses the merged comparator during interaction. On completion apply actor_delta once to the idle actor and retain P_S1 on its independent node. Verify interruption, occlusion and persistence after departure in Godot 4.7. Never install this playback archive as a standalone Godot project or infer a new paid generation request.
+
 ## Route the task
 
 | Work | Read |

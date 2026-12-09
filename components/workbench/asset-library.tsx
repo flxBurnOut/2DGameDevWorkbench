@@ -50,6 +50,7 @@ const labels: Record<string, string> = {
   character: '角色原图',
   prop: '物品原图',
   animation: '动画',
+  event: '交互事件',
   interactable: '交互物',
 };
 

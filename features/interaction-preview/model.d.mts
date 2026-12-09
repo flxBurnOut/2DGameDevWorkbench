@@ -1,4 +1,5 @@
 export type Point = {x:number;y:number};
+export function interactionClock(count:number,fps:number,seconds:number):{time:number;frame:number};
 export type Placement = {position:Point;origin:Point;scale:number;flip_x:boolean;facing:'left'|'right'|'unknown';depth:number};
 export type Anchor = {id:string;name:string;part:string;provenance:'manual'|'confirmed_structure';evidence:string;samples:{frame:number;state:'visible'|'inferred'|'unknown'|'occluded';point:Point|null}[]};
 export type ObjectFrame = {raw_index:number;sha256:string;png_base64:string;duration:number;width:number;height:number;region:{x:number;y:number;width:number;height:number}|null};

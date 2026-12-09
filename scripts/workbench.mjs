@@ -83,6 +83,7 @@ Commands:
   run <capability-id> --input <json-file> [--command-id <id>] [--json]
   status <task-id>|--command-id <id> [--detail] [--json]
 
+Interaction events: agent interaction-event --input <event-command.json> --json
 Image editing agent operations: image-inspect, image-resolve,
   image-part-context, image-part-suggest, image-part-get, image-plan-prepare, image-plan-get,
   image-review-record, image-critic-prepare, image-critic-get, image-critic-run, image-edit,

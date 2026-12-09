@@ -6,6 +6,15 @@
 
 Server 同时暴露只读资源 `workbench://manifest`，实际工具版本与参数以当前 discovery 为准。
 
+### 交互事件
+
+MCP 工具 `workbench_interaction_event`、CLI `node scripts/workbench.mjs agent interaction-event --input command.json --json` 和 Bridge `POST /v1/agent/interaction-event` 接收相同的命令对象。Web 使用同源 `/api/workbench/interaction-event`。可先发送 `{"operation":"list"}` 核对工作区与离线标识。
+
+- 两次 `reference` 分别指定 `role=actor` 和 `role=prop`。传 `assetId` 与 `assetRevision`，或传无 data URI 前缀的 PNG base64 字段 `png`。复读使用 `sha256`。从返回值提取 `sha256, version, part, box` 作为绑定，手改框后设 `part=null`。矩形为左上闭、右下开。
+- 先发 `{operation:"preview",spec}`。spec 至少含 actor、prop 绑定及 intent。可选 motion 为 translate、rotate_2d、hinge_swing、in_place，其他字段见 [事件输入](../lib/workbench/adapters/interaction-event.mjs)。本地预览合法后发 `{operation:"freeze",revision:0,spec}`。后续操作带回 id 和 revision。输入改变先 invalidate，再以当前修订号重新 freeze。并发版本冲突时 get 最新记录。
+- 展示服务端返回的 spec、preview、request 与预计费用。取得用户对这一个请求的明确授权后，才可传 `{operation:"submit",id,revision,spec,approval,authorized:true}`。原样转交冻结 spec 与本版 approval，不能复用其他事件的授权。不要在对话或日志里输出凭据。
+- 使用 `get` 或 `poll` 查看原作业。提交中断或 unknown 时仅 `recover` 原 ID，不能补发。缺少原始回执时保留 unknown 待对账。交付完成后按 `viewPath` 打开详情，用 `playback` 读取帧和三账，按 `result.assetId` 读取已登记文件。不要把离线回放称作新生成。
+
 ### 发现、指导与环境
 
 | 工具 | 用途 |

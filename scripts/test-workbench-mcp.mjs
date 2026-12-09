@@ -15,6 +15,7 @@ const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..');
 const expectedTools = [
   'workbench_list_capabilities',
+  'workbench_interaction_event',
   'workbench_get_guidance',
   'workbench_describe_capability',
   'workbench_prepare_task',

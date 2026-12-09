@@ -12,6 +12,19 @@ from .contracts import BackendResult, CompiledRequest, Contract, FailureEvidence
 State = Literal["reserved", "submitted", "unknown", "failed", "completed"]
 
 
+def readonly_uri(file: Path) -> str:
+    """SQLite treats the '?' in a Windows extended I/O path as a URI host."""
+    path = file.resolve(strict=True)
+    absolute = path.as_posix()
+    if absolute.startswith("//?/"):
+        local = absolute[4:]
+        path = Path("//" + local[4:] if local.startswith("UNC/") else local)
+    uri = path.as_uri()
+    if uri.startswith("file://") and not uri.startswith("file:///"):
+        uri = "file:////" + uri[7:]  # UNC paths are paths, not SQLite authorities.
+    return uri + "?mode=ro"
+
+
 class LedgerConflict(ValueError):
     pass
 
@@ -133,7 +146,7 @@ class ExperimentLedger:
     @classmethod
     def read_completed(cls, file: Path, request_id: str) -> tuple[CompiledRequest, BackendResult]:
         """Read one immutable terminal result without initializing or writing an archived ledger."""
-        uri = file.resolve(strict=True).as_uri() + "?mode=ro"
+        uri = readonly_uri(file)
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             row = cls._latest(db, request_id)

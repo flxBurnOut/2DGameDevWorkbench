@@ -57,3 +57,12 @@
 ## 6. 验证
 
 运行 `npm run test:game-export`，并按需结合 `test:interactable`、`test:asset-import`、`test:assets`、`test:engineering` 回归。
+
+## 交互事件播放包
+
+从资产库下载交互事件，先校验[外包清单](asset-packages.md#交互事件包)，再读取 `dual-track.zip` 内的 `manifest.json` 和引用的舞台文件。此包使用 `coip-dual-track-v1`，需要由目标工程的加载器挂载。不要直接传给 `forge-godot-export` 安装器。
+
+- 使用 Godot 4.7 的最近邻采样和同一舞台坐标。角色、物件分别挂在独立节点，初态来自外包内 `actor-start.png`、`prop-start.png`。按 `fps` 共用一个槽位时钟，保留 `source_indices`、`pts_seconds` 以追溯原始采样。
+- `PASS_DUAL_TRACK` 同步播放 `F_A`、`F_P`。中断时角色回到待机，物件暂停在实际中断帧。遮挡物可放在物件与角色的 z_index 之间。
+- `FALLBACK_MERGED` 仅显示 `merged_comparator`，隐藏两个独立节点。中断时退出合体播放并恢复此前已确认的物件状态。不能把降级包内的诊断层当作可独立播放的双轨。
+- 正常完成后均恢复独立节点。角色一次性应用 `actor_delta` 后播放待机，物件长期显示独立 `P_S1`。角色离开后逐像素检查终态，避免重复位移或恢复初态。

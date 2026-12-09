@@ -244,6 +244,13 @@ class ExperimentRunner:
             updated.append(row)
         return tuple(updated)
 
+    def submission_proof(self, step_id: str) -> FileRef:
+        """Read the adapter's original acknowledgement, without making a submission."""
+        row = next(item for item in self.preview() if item.step_id == step_id)
+        if not row.compiled or not row.receipt:
+            raise LedgerConflict("No original reservation")
+        return self._steps[step_id].backend.submission_proof(row.compiled)
+
     def usage(self) -> dict[Arm, ArmUsage]:
         """A reservation consumes its slot even after uncertain acceptance. Count reported USD once per job."""
         report = {}

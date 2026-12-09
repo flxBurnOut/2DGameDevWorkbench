@@ -71,6 +71,34 @@
   "assetCatalogRoute": "/assets",
   "modules": [
     {
+      "id": "interaction-event",
+      "name": "交互事件",
+      "shortName": "交互事件",
+      "description": "角色与物件共用舞台、首末帧和时间轴。通过 workbench_interaction_event 预览、冻结、逐笔授权及恢复，交付双轨或明确标记的合体降级包。",
+      "executable": true,
+      "ui": {
+        "embedded": true,
+        "icon": "frames",
+        "productionLine": "player",
+        "entryTitle": "交互事件",
+        "starterHint": "选取角色与物件原图，描述一次交互。",
+        "stages": [
+          "摆位",
+          "确认请求",
+          "联合预览"
+        ],
+        "accent": "cyan",
+        "status": "beta",
+        "route": "/tools/interaction-event",
+        "surface": "editor",
+        "capabilities": [
+          "像素摆位",
+          "合体生成",
+          "独立分轨"
+        ]
+      }
+    },
+    {
       "id": "image-assets",
       "name": "图片生成",
       "shortName": "图片生成",

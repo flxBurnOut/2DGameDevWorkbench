@@ -7,6 +7,10 @@ description: Create, edit, inspect and deliver Forge artwork, animations and int
 
 Complete the requested asset workflow through the shared workbench runtime. Load only the topic needed for the current task. For ambiguous requests and delegation rules, see [conversation guidance](../../../workbench/conversation-guide.md).
 
+## Coupled actor and object events
+
+When the user describes one actor interacting with one prop, start with [the event workspace](../../../docs/workbench-interface.md#交互事件). Use `workbench_interaction_event` and [the shared commands](../../../docs/agent-client-tools.md#交互事件). Keep both originals registered. Read their part bindings, preview on the local stage, freeze once and show the actual request, images and budget. Submit only after explicit approval bound to that revision. Invalidate on edits. For an interrupted or unknown request, read and recover its original event ID without submitting again. Open the returned viewPath, report the verdict and provide the event download. Keep unknown measurements unknown and label fixture replays as offline.
+
 ## Choose an entry
 
 | Task | Route | Topic / Guide |

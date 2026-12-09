@@ -14,6 +14,8 @@
 
 ## 资产制作与模块参考
 
+[交互事件工作区](workbench-interface.md#交互事件) · [Web、MCP 与 CLI 的事件操作](agent-client-tools.md#交互事件) · [Godot 交接](godot-delivery.md#交互事件播放包)
+
 | 文档 | 内容 |
 | --- | --- |
 | [角色原图](reference-art.md) | PixelLab 角色原图生成、本地导入与动画移送 |

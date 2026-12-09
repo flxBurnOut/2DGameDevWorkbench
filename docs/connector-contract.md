@@ -4,13 +4,14 @@
 
 ## 1. 注册能力与适配器
 
-当前注册 4 项 `local-adapter`，由 `lib/workbench/task-runtime.mjs` 统一执行输入校验、任务持久化、状态维护与输出核验；适配器只做协议转换：
+当前注册 5 项 `local-adapter`。通用任务由 `lib/workbench/task-runtime.mjs` 执行输入校验、任务持久化、状态维护与输出核验。交互事件另有原生事件 ID 和逐笔账本。
 
 | 能力 | 适配器 | 依赖服务 |
 | --- | --- | --- |
 | `image-assets` | `image-assets` | GPT Image 2.6（透明物品生成与蒙版编辑；`process-image` 纯本地） |
 | `reference-art` | `reference-art` | PixelLab（经 SpritePipeline 共享凭据；导入与 PixelProp 转换纯本地） |
 | `sprite-generator` | `sprite-pipeline` | 本地或自管 SpritePipeline 服务 |
+| `interaction-event` | `interaction-event` | SpritePipeline `/v1/interaction-events`，按[事件操作](agent-client-tools.md#交互事件)分别预览、冻结、授权和恢复 |
 | `interactable-editor` | `interactable-editor` | 纯本地校验与 Godot 打包 |
 
 CLI、HTTP 与 MCP 均校验完整 JSON 对象；无效分页或 JSON 返回 `400`，过期分页快照返回 `409`。

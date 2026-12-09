@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import * as z from 'zod/v4';
 import { assetInputs, assetTools } from '../lib/workbench/asset-contract.mjs';
+import { eventInput } from '../lib/workbench/adapters/interaction-event.mjs';
 import { documentInputs, documentTools } from '../lib/workbench/document-contract.mjs';
 import { imageEditInputs, imageEditTools } from '../lib/workbench/image-edit-contract.mjs';
 import { mcpContent } from '../lib/workbench/presentation.mjs';
@@ -410,6 +411,11 @@ const discoveryTools = [
     { taskId: z.string().min(1), artifactPath: z.string().min(1) },
   ],
 ];
+registerTool('workbench_interaction_event', {
+  description: 'One actor + prop event. Start with list or reference (role and PNG base64 or assetId + assetRevision). Bind sha256, version, box, part in spec. Preview locally, then freeze with revision 0. Submit only with explicit user approval matching id, revision, complete spec, authorized=true and approval. Use get, poll or recover on the same id. Never resubmit unknown requests. Playback returns tracks and measurements.',
+  inputSchema: eventInput,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+}, async input => agentRequest(await loadManifest(), 'interaction-event', input));
 for (const [name,operation,description] of gameExportTools) {
   registerTool(name,{description,inputSchema:gameExportInputs[operation],annotations:{readOnlyHint:['game-exports','game-export'].includes(operation),destructiveHint:false,idempotentHint:true,openWorldHint:false}},async input=>agentRequest(await loadManifest(),operation,input));
 }

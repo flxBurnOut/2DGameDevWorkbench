@@ -6,7 +6,7 @@ export type AssetLocation = {
   snapshot: string;
   asset: string;
 };
-const kinds = new Set(['', 'character', 'prop', 'animation', 'interactable']);
+const kinds = new Set(['', 'character', 'prop', 'animation', 'interactable', 'event']);
 export function readAssetLocation(search: string): AssetLocation {
   const params = new URLSearchParams(search);
   const offset = Number(params.get('offset') || 0);

@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw
 from ..jsonio import inside
 from .contracts import FileRef
 from .evaluator import Scorecard, evaluate
-from .ledger import ExperimentLedger, LedgerConflict
+from .ledger import ExperimentLedger, LedgerConflict, readonly_uri
 
 
 def compare_heights(high: Scorecard, low: Scorecard) -> dict:
@@ -100,7 +100,7 @@ def _study_receipts(root: Path, ledger: ExperimentLedger, cards: list[Scorecard]
         return []  # Imported/manual test receipts have no registered trial budget.
     selected = {key for card in cards for clip in card.case.clips for key in clip.segment_ids or (clip.request_id,)}
     trials = []
-    with closing(sqlite3.connect(design_db.as_uri()+"?mode=ro",uri=True)) as db:
+    with closing(sqlite3.connect(readonly_uri(design_db), uri=True)) as db:
         for (snapshot,) in db.execute("SELECT manifest FROM trials ORDER BY id"):
             design = json.loads(snapshot)
             if (root/design["ledger"]).resolve() != ledger.file.resolve():

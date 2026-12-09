@@ -8,6 +8,7 @@ from sprite_pipeline.collaboration.adjustments import Adjustments, drawing_promp
 from sprite_pipeline.collaboration.adjustment_import import register_saved_alternative
 from sprite_pipeline.collaboration.contracts import digest
 from sprite_pipeline.errors import ConflictError
+from sprite_pipeline.jsonio import windows_io_path
 
 
 def test_explicit_request_uses_originals_without_masks_or_old_advice(setup):
@@ -52,7 +53,7 @@ def test_register_only_exact_complete_saved_candidate(setup,tmp_path,mode):
     t=m.create(w.id,request(m,w));t=m.advance(w.id,t['id'],p)
     assert t['state']=='ready'
     source=m.folder(t);target=tmp_path/'saved-alternative'
-    assert source.resolve().is_relative_to(tmp_path.resolve())
+    assert windows_io_path(source.resolve()).is_relative_to(windows_io_path(tmp_path.resolve()))
     source.rename(target)
     kwargs=dict(work_id=w.id,revision=1,candidate=1,stage=0,source_token=t['source_token'])
     original_job=(s.store.job_dir(w.job_id)/'job.json').read_bytes()

@@ -12,6 +12,7 @@
 | `prop` | `image:<taskId>`、`reference:<taskId>`、`motion-state:<job>:<候选>:<序>`、`motion-derived:<work>:<id>` | GPT Image 物品、本地处理变体、PixelLab 物品图、已确认状态图及人工接受的派生状态图 |
 | `animation` | `animation:<jobId>:<candidateIndex>`、`motion-transition:...`、`motion-derived:...` | 角色与交互物动画候选（含 `objectId`/`objectType`）、已接受过渡及人工接受的派生过渡 |
 | `interactable` | `projectId` + `definitionId` | 已保存的交互物工程（部分导出不删其余物件） |
+| `event` | `event:<32hex>` | 已交付的交互事件，原生记录可返回双轨或合体降级详情，并下载[实际播放包](asset-packages.md#交互事件包) |
 | 导入资产 | `imported:<32hex>` | 通过素材包导入的本地资产，原服务离线仍可预览、下载与复用 |
 
 - 同源不同候选独立列出；同一候选的多次查询、检查或导出不增加资产数；不同独立生成即使像素相同也不合并。

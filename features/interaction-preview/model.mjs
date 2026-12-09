@@ -55,9 +55,13 @@ export function objectAt(context, seconds) {
   return { state, frame, image: state.frames[frame], state_started: start };
 }
 
+export function interactionClock(count, fps, seconds) {
+  const time = Math.max(0, Math.min(seconds, count / fps - 1e-8));
+  return { time, frame: Math.floor(time * fps + 1e-9) };
+}
+
 export function sampleAt(source, context, seconds) {
-  const time = Math.max(0, Math.min(seconds, source.frames.length / source.fps - 1e-8));
-  const frame = Math.floor(time * source.fps + 1e-9);
+  const {time, frame} = interactionClock(source.frames.length, source.fps, seconds);
   return { time, actor: source.frames[frame], object: objectAt(context, time) };
 }
 

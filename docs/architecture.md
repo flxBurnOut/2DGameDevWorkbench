@@ -66,7 +66,9 @@ flowchart TB
 | 像素化工具 | `Tools/PixelProp/`（独立包 `forge-pixel-prop`） | 确定性 64/128 px 像素化转换、配方哈希与对比图 |
 | 共享编辑与交付 | `lib/workbench/editor-documents.mjs`、`image-edits.mjs`、`asset-*.mjs`、`game-export.mjs` | 文档事务、图片会话、资产目录、回收站与 Godot 交付 |
 
-`workbench/manifest.json` 注册 4 项 `local-adapter` 能力（由 [adapters/index.mjs](../lib/workbench/adapters/index.mjs) 绑定）；交互物动画面板 `interactable-motion` 登记在 `editorModules` 中，共用 `sprite-generator` 作品数据。共享文档、图片会话、资产与交付则通过各自的类型化 `*-contract.mjs` 与 `agentRequest` 暴露（完整工具表见[工具与任务语义](agent-client-tools.md)）。
+`workbench/manifest.json` 注册 5 项 `local-adapter` 能力（由 [adapters/index.mjs](../lib/workbench/adapters/index.mjs) 绑定）；交互物动画面板 `interactable-motion` 登记在 `editorModules` 中，共用 `sprite-generator` 作品数据。共享文档、图片会话、资产与交付则通过各自的类型化 `*-contract.mjs` 与 `agentRequest` 暴露（完整工具表见[工具与任务语义](agent-client-tools.md)）。
+
+- `interaction-event` 经共享的事件适配器连接 SpritePipeline。参考图按内容哈希存放在数据目录 `coip/sources`，事件按 `coip/events/<id>/<revision>` 隔离。每版保留舞台锚图、原生 Vidu 会话、独立账本、三账及交付文件。模型凭据仅在服务端读取。
 
 - `reference-art`：PixelLab 角色/物品原图生成、本地 PNG 导入、PixelProp 转换与对象移送。
 - `sprite-generator`：角色与交互物开放动作规划、生成、检查、修改与导出。

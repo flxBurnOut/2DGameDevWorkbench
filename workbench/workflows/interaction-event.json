@@ -1,0 +1,8 @@
+{
+  "id": "interaction-event",
+  "capabilityId": "interaction-event",
+  "steps": ["reference", "preview", "freeze", "submit", "poll", "playback"],
+  "recovery": ["get", "recover", "poll"],
+  "delivery": "coip-dual-track-v1",
+  "approval": "Freeze again on a changed input. Confirm one current request only."
+}

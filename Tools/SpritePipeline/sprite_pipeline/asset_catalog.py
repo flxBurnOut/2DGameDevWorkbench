@@ -46,6 +46,9 @@ class AssetCatalog:
         rows.extend(self._state_row(saved, job) for job in summaries.values() for saved in job.get("state_assets", []))
         from .collaboration.derived_assets import DerivedAssets
         rows.extend(DerivedAssets(self.service).catalog_rows())
+        from .coip.events import Events
+        events = Events(self.service)
+        rows.extend(events.asset(row) for row in events.rows() if row["state"] == "completed")
         return {"assets": rows, "issues": [{"source": "sprite-pipeline", "message": "部分作业摘要损坏，作品目录可能不完整。"}] if any(j.get("status") == "invalid" for j in summaries.values()) else []}
 
     def _artwork_row(self, row, job):
@@ -124,6 +127,10 @@ class AssetCatalog:
         return files
 
     def file(self, asset_id, key):
+        if asset_id.startswith("event:"):
+            from .coip.events import Events
+            events = Events(self.service)
+            return events.file(events.record(asset_id[6:]), key)
         if asset_id.startswith(MOTION_PREFIXES):
             _, registered = self._motion_asset(asset_id)
             if key not in registered:
@@ -144,6 +151,9 @@ class AssetCatalog:
         return value
 
     def detail(self, asset_id):
+        if asset_id.startswith("event:"):
+            from .coip.events import Events
+            return Events(self.service).detail(asset_id[6:])
         if asset_id.startswith(MOTION_PREFIXES):
             return self._native_motion_detail(asset_id)
         try:

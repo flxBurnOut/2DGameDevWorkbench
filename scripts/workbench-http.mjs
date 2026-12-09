@@ -322,6 +322,10 @@ const server = http.createServer(async (request, response) => {
       if(['export-to-game','install-game-export','complete-game-export'].includes(operation))requireGameToken(request);
       try {
         const input = await readJsonBody(request, operation.startsWith('document-') ? 350 * 1024 * 1024 : maxRequestBytes);
+        if (operation === 'interaction-event' && input?.operation === 'submit' && paired && !paid) {
+          sendJson(response, 409, { error: '请在原工作区核对交互事件的提交授权。' });
+          return;
+        }
         if (webImageEdit && input?.operation?.type === 'ai-edit' &&
             (url.pathname !== '/v1/web/image-edit/paid' || !paid)) {
           sendJson(response, 409, { code: 'IMAGE_SUBMISSION_UNKNOWN', error: '请刷新页面，在原工作区恢复 AI 修改请求。' });

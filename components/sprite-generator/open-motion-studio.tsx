@@ -600,7 +600,6 @@ function OpenMotionStudio({
             </button>
           ))}
         </nav>
-        <button className="wb-button" onClick={() => void wb.navigate('/tools/interaction-event')}>交互事件</button>
         <span className="motion-save">
           {work ? `版本 ${work.revision} · 已保存本机` : '准备阶段不创建任务'}
         </span>

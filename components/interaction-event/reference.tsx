@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Upload, Library } from 'lucide-react';
 import {
   eventCall,
+  selectEventAsset,
   imageUrl,
   type Art,
   type Role,
@@ -29,29 +30,31 @@ type Asset = {
   id: string;
   title: string;
   previewUrl: string;
-  availability: string;
-  primaryMime: string;
+  primaryMime?: string | null;
 };
 
 function LibraryPicker({
   role,
   onSelect,
-  onError,
   close,
 }: {
   role: Role;
   onSelect: (art: Art) => void;
-  onError: (s: string) => void;
   close: () => void;
 }) {
   const [items, setItems] = useState<Asset[]>([]);
   const [query, setQuery] = useState('');
   const [offset, setOffset] = useState(0);
   const [more, setMore] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [pending, setPending] = useState<Asset>();
+  const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
+  const selection = useRef<AbortController | null>(null);
   useEffect(() => {
     dialog.current?.showModal();
+    return () => selection.current?.abort();
   }, []);
   useEffect(() => {
     const abort = new AbortController();
@@ -62,99 +65,147 @@ function LibraryPicker({
       offset: String(offset),
       availability: 'available',
     });
-    void fetch('/api/workbench/assets?' + params, { signal: abort.signal })
-      .then(async (res) => {
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]);
+    async function load() {
+      setLoading(true);
+      setError('');
+      setItems([]);
+      setMore(false);
+      try {
+        const res = await fetch('/api/workbench/assets?' + params, {
+          signal,
+          cache: 'no-store',
+        });
         const value = (await res.json()) as {
           assets: Asset[];
-          error?: string;
           nextOffset: number | null;
         };
-        if (!res.ok) throw new Error(value.error);
-        if (!abort.signal.aborted) {
+        if (!res.ok || !Array.isArray(value.assets)) throw new Error();
+        if (!signal.aborted) {
           setItems(value.assets);
           setMore(value.nextOffset != null);
         }
-      })
-      .catch((err) => {
-        if (!abort.signal.aborted) onError(err.message);
-      });
-    return () => abort.abort();
-  }, [role, query, offset, onError]);
-  async function select(asset: Asset) {
-    setBusy(true);
-    try {
-      const res = await fetch(
-        '/api/workbench/assets?' + new URLSearchParams({ assetId: asset.id }),
-      );
-      const { asset: current } = (await res.json()) as {
-        asset?: { revision: string };
-      };
-      if (!res.ok || !current?.revision) throw new Error('素材版本已变化');
-      const art = await eventCall<Art>({
-        operation: 'reference',
-        role,
-        assetId: asset.id,
-        assetRevision: current.revision,
-      });
-      onSelect(art);
-    } catch (err) {
-      onError((err as Error).message);
-      close();
+      } catch {
+        if (!abort.signal.aborted)
+          setError('资产库暂时无法读取，请检查本机工作台服务。');
+      } finally {
+        if (!abort.signal.aborted) setLoading(false);
+      }
     }
+    void load();
+    return () => abort.abort();
+  }, [role, query, offset, reload]);
+
+  async function select(asset: Asset) {
+    if (selection.current) return;
+    const abort = new AbortController();
+    selection.current = abort;
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]);
+    setPending(asset);
+    setError('');
+    try {
+      const art = await selectEventAsset(role, asset.id, signal);
+      if (!signal.aborted) onSelect(art);
+    } catch (err) {
+      if (!abort.signal.aborted) {
+        setError(
+          signal.aborted
+            ? '读取素材超时，请检查本机服务后再选。'
+            : (err as Error).message,
+        );
+      }
+    } finally {
+      selection.current = null;
+      if (!abort.signal.aborted) setPending(undefined);
+    }
+  }
+  function dismiss() {
+    selection.current?.abort();
+    close();
   }
   return (
     <dialog
       className="ev-dialog"
       ref={dialog}
+      aria-label={'选择' + names[role] + '原图'}
       onCancel={(e) => {
         e.preventDefault();
-        if (!busy) close();
+        dismiss();
       }}
     >
       <div className="ev-line">
         <h2>选择{names[role]}原图</h2>
-        <button className="wb-button" onClick={close} disabled={busy}>
+        <button type="button" className="wb-button" onClick={dismiss}>
           关闭
         </button>
       </div>
       <input
         type="search"
         placeholder="搜索资产库"
+        disabled={!!pending}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);
           setOffset(0);
         }}
       />
-      <div className="ev-items">
-        {items.map((a) => (
+      {error && (
+        <div className="ev-line ev-warning" role="alert">
+          <span>{error}</span>
           <button
-            key={a.id}
-            onClick={() => void select(a)}
-            disabled={busy || a.primaryMime !== 'image/png'}
+            type="button"
+            className="wb-button"
+            onClick={() => setReload((v) => v + 1)}
           >
-            <img alt="" src={a.previewUrl} />
-            {a.title}
+            刷新列表
           </button>
-        ))}
+        </div>
+      )}
+      {loading ? (
+        <output>正在读取资产库…</output>
+      ) : pending ? (
+        <output>正在读取「{pending.title}」…</output>
+      ) : (
+        !error && !items.length && <p>未找到匹配的素材，可直接导入透明 PNG。</p>
+      )}
+      <div className="ev-items">
+        {items.map((a) => {
+          const unsupported = !!a.primaryMime && a.primaryMime !== 'image/png';
+          return (
+            <button
+              type="button"
+              key={a.id}
+              onClick={() => void select(a)}
+              aria-busy={pending?.id === a.id}
+              disabled={!!pending || unsupported}
+            >
+              <img alt="" src={a.previewUrl} />
+              {a.title}
+              {unsupported && <small>仅支持透明 PNG</small>}
+            </button>
+          );
+        })}
       </div>
-      {!items.length && <p>未找到匹配的素材，可直接导入透明 PNG。</p>}
-      <div className="ev-line">
-        <button
-          className="wb-button"
-          disabled={busy || !offset}
-          onClick={() => setOffset(offset - 20)}
-        >
-          上一页
-        </button>
-        <button
-          className="wb-button"
-          disabled={busy || !more}
-          onClick={() => setOffset(offset + 20)}
-        >
-          下一页
-        </button>
-      </div>
+      {(more || offset > 0) && (
+        <div className="ev-line">
+          <button
+            type="button"
+            className="wb-button"
+            disabled={loading || !!pending || !offset}
+            onClick={() => setOffset(offset - 20)}
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            className="wb-button"
+            disabled={loading || !!pending || !more}
+            onClick={() => setOffset(offset + 20)}
+          >
+            下一页
+          </button>
+        </div>
+      )}
     </dialog>
   );
 }
@@ -345,7 +396,6 @@ export function Reference({
             setLibrary(false);
             onSelect(next);
           }}
-          onError={onError}
           close={() => setLibrary(false)}
         />
       )}

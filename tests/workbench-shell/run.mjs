@@ -17,7 +17,7 @@ const test = (name, run) => tests.push({ name, run });
 try {
   const { workbenchModules: modules, productionLines: lines } =
     await server.ssrLoadModule('/lib/workbench/modules.ts');
-  const { workspaceGroups, currentWorkbenchPage, assetReturnHref } =
+  const { workspaceGroups, currentWorkbenchPage, assetReturnHref, headerTools } =
     await server.ssrLoadModule('/lib/workbench/navigation.ts');
   const { taskWorkItems, spriteWorkItem, mergeWorkItems, interactableItemId } =
     await server.ssrLoadModule('/lib/workbench/work-items.ts');
@@ -33,18 +33,61 @@ try {
   );
   const { restoreTaskProject } = await server.ssrLoadModule('/features/interactable-editor/task-project.ts');
   test('shared navigation names every tool once and resolves compatibility deep links', () => {
-    assert.deepEqual(workspaceGroups.flatMap((group) => group.tools.map((tool) => tool.id)).sort(), modules.map((tool) => tool.id).sort());
-    assert.deepEqual(new Set(modules.map((tool) => tool.name)), new Set(['角色原图', '角色动画', '交互物动画', '交互物编辑']));
+    assert.deepEqual(headerTools.map(tool => tool.id).sort(), modules.map(tool => tool.id).sort());
+    assert.deepEqual(headerTools.map(tool => tool.name), ['角色原图', '角色动画', '交互物动画', '交互物编辑', '交互事件']);
+    assert.deepEqual(workspaceGroups.flatMap(group => group.tools.map(tool => tool.id)).sort(),
+      modules.filter(tool => !tool.headerOnly).map(tool => tool.id).sort());
+    assert.equal(currentWorkbenchPage('/tools/interaction-event').group, undefined);
     for (const tool of modules) {
       assert.equal(tool.name, tool.shortName);
       assert.equal(tool.name, tool.entryTitle);
       assert.equal(currentWorkbenchPage(tool.href).tool.id, tool.id);
-      assert.equal(currentWorkbenchPage(tool.href).group.id, tool.productionLine);
+      if (!tool.headerOnly) assert.equal(currentWorkbenchPage(tool.href).group.id, tool.productionLine);
     }
     assert.equal(currentWorkbenchPage('/player').name, '角色制作总览');
     assert.equal(currentWorkbenchPage('/tools/interactable-editor').group.id, 'interactable');
     assert.equal(currentWorkbenchPage('/tools/interactable-motion').tool.id, 'interactable-motion');
     assert.deepEqual(workspaceGroups.find((group) => group.id === 'interactable').tools.map((tool) => tool.id), ['interactable-motion', 'interactable-editor']);
+  });
+  const { selectEventAsset } = await server.ssrLoadModule('/components/interaction-event/client.ts');
+  test('event picker binds the current asset revision, reports rejection, and accepts the next selection', async () => {
+    const previous = globalThis.fetch;
+    const controller = new AbortController();
+    const revision = '7'.repeat(64);
+    const calls = [];
+    let status = 422;
+    let mime;
+    try {
+      globalThis.fetch = async (url, init) => {
+        assert.equal(init.signal, controller.signal);
+        if (url.startsWith('/api/workbench/assets?')) {
+          assert.equal(init.cache, 'no-store');
+          assert.equal(new URL(url, 'http://localhost').searchParams.get('assetId'), 'reference:sample');
+          return Response.json({ asset: { revision, primaryMime: mime } });
+        }
+        assert.equal(url, '/api/workbench/interaction-event');
+        const cmd = JSON.parse(init.body);
+        calls.push(cmd);
+        return status === 422
+          ? Response.json({ error: 'Adapter returned HTTP 422: request validation failed' }, { status })
+          : Response.json({ role: cmd.role, png: 'original' });
+      };
+      const choose = role => selectEventAsset(role, 'reference:sample', controller.signal);
+      await assert.rejects(choose('actor'), /重启本机工作台服务/);
+      status = 200;
+      assert.equal((await choose('actor')).png, 'original');
+      mime = 'image/png';
+      assert.equal((await choose('prop')).role, 'prop');
+      assert.equal((await choose('terminal')).role, 'terminal');
+      mime = 'image/jpeg';
+      await assert.rejects(choose('actor'), /透明背景的 PNG/);
+      mime = 'image/png';
+      controller.abort();
+      await assert.rejects(choose('actor'), { name: 'AbortError' });
+      assert.deepEqual(calls, ['actor','actor','prop','terminal'].map(role => ({
+        operation:'reference',role,assetId:'reference:sample',assetRevision:revision,
+      })));
+    } finally { globalThis.fetch = previous; }
   });
   test('asset return links preserve list and detail state and reject other navigation targets', () => {
     const source = '/assets?q=城门&kind=interactable&scope=active&offset=40&asset=example#selected';

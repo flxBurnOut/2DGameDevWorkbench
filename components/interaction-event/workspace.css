@@ -181,6 +181,22 @@
   width: 100%;
   image-rendering: pixelated;
 }
+.ev-items button:not(:disabled):hover,
+.ev-items button[aria-busy='true'] {
+  border-color: var(--theme-accent);
+  background: var(--theme-accent-soft);
+}
+.ev-dialog output {
+  display: block;
+}
+.ev-dialog output,
+.ev-dialog [role='alert'] {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.ev-items small {
+  display: block;
+}
 .ev-draw img,
 .ev-canvas img,
 .ev-anchor img {

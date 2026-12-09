@@ -149,13 +149,44 @@ export async function eventCall<T>(
   const answer = await res.json();
   if (!res.ok) {
     const { error } = answer as { error?: string | { message?: string } };
+    const message = typeof error === 'string' ? error : error?.message;
+    if (res.status === 422 && message?.includes('request validation failed')) {
+      throw new Error(
+        '工作台未能识别交互事件请求。请重启本机工作台服务后重试。',
+      );
+    }
     throw new Error(
-      (typeof error === 'string' ? error : error?.message) ||
+      message?.replace(/^Adapter returned HTTP \d+: /, '') ||
         '请查看当前作业状态',
     );
   }
   return answer as T;
 }
+// Catalog summaries may not know the MIME until the original file is read.
+// Bind the authoritative revision, never the gallery thumbnail.
+export async function selectEventAsset(
+  role: Role,
+  assetId: string,
+  signal: AbortSignal,
+): Promise<Art> {
+  const res = await fetch(
+    '/api/workbench/assets?' + new URLSearchParams({ assetId }),
+    { cache: 'no-store', signal },
+  );
+  const { asset } = (await res.json()) as {
+    asset?: { revision?: string; primaryMime?: string | null };
+  };
+  if (!res.ok || !asset?.revision)
+    throw new Error('素材已变化或暂不可读，请刷新列表后重新选择。');
+  if (asset.primaryMime && asset.primaryMime !== 'image/png')
+    throw new Error('请改选带透明背景的 PNG 原图。');
+  signal.throwIfAborted();
+  return eventCall<Art>(
+    { operation: 'reference', role, assetId, assetRevision: asset.revision },
+    signal,
+  );
+}
+
 export async function bridgeIdentity(): Promise<string> {
   const resp = await fetch('/api/workbench/paid-tasks', { cache: 'no-store' });
   const data = (await resp.json()) as { workspaceId?: string };

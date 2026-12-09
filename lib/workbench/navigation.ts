@@ -11,16 +11,21 @@ export const workbenchDestinations = {
 export const workspaceGroups = productionLines.map((line) => ({
   ...line,
   // Stable: tools without navOrder keep manifest order after ordered ones.
-  tools: workbenchModules.filter((tool) => tool.productionLine === line.id)
+  tools: workbenchModules.filter((tool) => !tool.headerOnly && tool.productionLine === line.id)
     .map((tool, index) => ({ tool, index }))
     .sort((a, b) => (a.tool.navOrder ?? Infinity) - (b.tool.navOrder ?? Infinity) || a.index - b.index)
     .map(({ tool }) => tool),
 }));
 
+export const headerTools = [
+  ...workspaceGroups.flatMap((group) => group.tools),
+  ...workbenchModules.filter((tool) => tool.headerOnly),
+];
+
 export function currentWorkbenchPage(pathname: string) {
   const route = pathname;
   const tool = workbenchModules.find((entry) => entry.href === route);
-  const group = workspaceGroups.find((entry) => entry.id === tool?.productionLine || entry.href === route);
+  const group = tool?.headerOnly ? undefined : workspaceGroups.find((entry) => entry.id === tool?.productionLine || entry.href === route);
   const destination = Object.values(workbenchDestinations).find((entry) => 'href' in entry && entry.href === route);
   return { tool, group, name: tool?.name || group?.name || destination?.name || '工作台' };
 }

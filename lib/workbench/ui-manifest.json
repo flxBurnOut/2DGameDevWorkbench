@@ -77,8 +77,8 @@
       "description": "角色与物件共用舞台、首末帧和时间轴。通过 workbench_interaction_event 预览、冻结、逐笔授权及恢复，交付双轨或明确标记的合体降级包。",
       "executable": true,
       "ui": {
-        "embedded": true,
-        "icon": "frames",
+        "headerOnly": true,
+        "icon": "interaction-event",
         "productionLine": "player",
         "entryTitle": "交互事件",
         "starterHint": "选取角色与物件原图，描述一次交互。",

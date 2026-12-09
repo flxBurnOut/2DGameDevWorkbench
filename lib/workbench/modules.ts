@@ -4,6 +4,7 @@ export type WorkbenchModuleIcon =
   | 'frames'
   | 'interactable'
   | 'interactable-motion'
+  | 'interaction-event'
   | 'reference';
 
 export type WorkbenchModule = {
@@ -25,6 +26,8 @@ export type WorkbenchModule = {
   stages: readonly string[];
   /** Position inside its production line in the header; unset keeps manifest order. */
   navOrder?: number;
+  /** Standalone cross-tool pages follow the two tool groups in the shared header. */
+  headerOnly?: boolean;
 };
 
 /**
@@ -44,7 +47,9 @@ export const workbenchModules: readonly WorkbenchModule[] = manifest.modules.fil
   stages: capability.ui.stages,
   href: capability.ui.route,
   icon: capability.ui.icon === 'reference' ? 'reference' : capability.ui.icon === 'interactable' ? 'interactable'
-    : capability.ui.icon === 'interactable-motion' ? 'interactable-motion' : 'frames',
+    : capability.ui.icon === 'interactable-motion' ? 'interactable-motion'
+    : capability.ui.icon === 'interaction-event' ? 'interaction-event' : 'frames',
+  headerOnly: 'headerOnly' in capability.ui && capability.ui.headerOnly === true,
   navOrder: 'navOrder' in capability.ui && typeof capability.ui.navOrder === 'number' ? capability.ui.navOrder : undefined,
   accent: capability.ui.accent === 'cyan' ? 'cyan' : 'violet',
   capabilities: capability.ui.capabilities,

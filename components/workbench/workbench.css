@@ -1056,14 +1056,17 @@
   .wb-tool-lines {
     grid-template-columns: 1fr;
   }
-}
-@media (max-width: 700px) {
-  .wb-brand strong {
+  .wb-brand > span {
     display: none;
   }
   .wb-nav {
     overflow-x: auto;
   }
+  .wb-nav a {
+    padding-inline: 7px;
+  }
+}
+@media (max-width: 700px) {
   .wb-page {
     padding: 24px 16px;
   }

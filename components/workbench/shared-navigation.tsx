@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from 'react';
 import { Archive, CircleHelp, Layers3, Settings2, Undo2 } from 'lucide-react';
 import { Tooltip } from '@/components/ui/tooltip';
-import { assetReturnHref, currentWorkbenchPage, workbenchDestinations, workspaceGroups } from '@/lib/workbench/navigation';
+import { assetReturnHref, currentWorkbenchPage, headerTools, workbenchDestinations } from '@/lib/workbench/navigation';
 import { useWorkbench } from './workbench-provider';
 import { WorkbenchBrand } from './workbench-brand';
 import { ThemeToggle } from './theme-toggle';
@@ -35,7 +35,7 @@ export function useRecordSummary() {
 }
 
 /**
- * One header on every page: the three tools and the asset library on the
+ * One header on every page: the tools and the asset library on the
  * left, records and the icon utilities on the right. The current page is
  * underlined; the item being opened shows as pressed until the page leaves.
  */
@@ -44,11 +44,11 @@ export function SharedWorkbenchNavigation() {
   const current = currentWorkbenchPage(wb.pathname);
   const records = useRecordSummary();
   const destinations = [
-    ...workspaceGroups.flatMap((group) => group.tools.map((tool) => ({
+    ...headerTools.map((tool) => ({
       id: tool.id, name: tool.name, href: tool.href, accent: tool.accent,
       icon: <ModuleIcon icon={tool.icon} className="size-4" />,
       active: current.tool?.id === tool.id,
-    }))),
+    })),
     {
       id: 'assets', name: workbenchDestinations.assets.name, href: workbenchDestinations.assets.href, accent: 'violet' as const,
       icon: <Archive size={16} aria-hidden="true" />,

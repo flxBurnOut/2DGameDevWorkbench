@@ -377,8 +377,8 @@
       "category": "production",
       "workflow": "workbench/workflows/interaction-event.json",
       "ui": {
-        "embedded": true,
-        "icon": "frames",
+        "headerOnly": true,
+        "icon": "interaction-event",
         "productionLine": "player",
         "entryTitle": "交互事件",
         "starterHint": "选取角色与物件原图，描述一次交互。",

@@ -9,6 +9,8 @@ export function ContextHelp() {
   const { tool, name } = currentWorkbenchPage(wb.pathname);
   const help = tool?.id === 'sprite-generator'
     ? '选择角色并描述动作，确认方案后开始制作。最近动作只列出当前动作流程；顶部“制作记录”可查看各工具作品。'
+      : tool?.id === 'interaction-event'
+        ? '先为角色和交互物各选一张透明 PNG，再描述要完成的动作。拖动部件框和滑块检查首末帧，确认后再生成。'
       : tool?.id === 'interactable-editor'
         ? '新建或打开工程，先添加物件外观，再配置状态、行为和碰撞。已有图片、动画和交互物项目可从资产库选用。'
           : tool?.id === 'reference-art'
@@ -22,6 +24,7 @@ export function ContextHelp() {
     ? '当前保存需要处理，请先查看页面错误提示。'
     : session?.busy ? '当前操作进行中，完成后再离开。'
       : tool?.id === 'sprite-generator' && active ? '当前动作任务由本机服务保存；准备表单另存为当前浏览器草稿。'
+      : tool?.id === 'interaction-event' ? '冻结后的事件保存在本机，可通过交互事件页的制作记录打开。未冻结的修改不会自动保存。'
       : session?.dirty ? '当前修改正在保存，离开前会检查保存结果。'
         : active?.savedAt ? '当前本机草稿已保存。' : '当前还没有可恢复的本机草稿。';
   return <Dialog open={wb.helpOpen} onOpenChange={wb.setHelpOpen}>

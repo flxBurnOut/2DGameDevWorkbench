@@ -67,6 +67,14 @@ jobs:
         working-directory: Tools/SpritePipeline
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare FFmpeg for offline video fixtures and event playback
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

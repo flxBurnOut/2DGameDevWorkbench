@@ -47,7 +47,7 @@ export async function verifyEventClients({
   assert.throws(() => projectConfig('other'));
   const clients = [];
   try {
-    for (const host of ['codex', 'antigravity']) {
+    for (const host of ['codex', 'antigravity', 'opencode']) {
       const file = await installConfig(host, directory);
       await assert.rejects(installConfig(host, directory), /已存在/);
       assert.equal(
@@ -68,8 +68,25 @@ export async function verifyEventClients({
                 { input: text, encoding: 'utf8', windowsHide: true },
               ),
             ).mcp_servers
-          : JSON.parse(text).mcpServers;
-      const server = config['2d-game-workbench'];
+          : host === 'opencode'
+            ? JSON.parse(text).mcp.servers
+            : JSON.parse(text).mcpServers;
+      const rawServer = config['2d-game-workbench'];
+      const server =
+        host === 'opencode'
+          ? (() => {
+              assert.equal(rawServer.type, 'local');
+              assert.equal(rawServer.protocol, 'legacy');
+              assert(rawServer.timeout.execution > 360_000);
+              return {
+                cwd: rawServer.cwd,
+                command: rawServer.command[0],
+                args: rawServer.command.slice(1),
+                env: rawServer.environment,
+                timeoutSeconds: rawServer.timeout.execution / 1000,
+              };
+            })()
+          : rawServer;
       assert.equal(server.cwd, root);
       assert.equal(server.command, process.execPath);
       assert.deepEqual(server.args, [
@@ -108,7 +125,7 @@ export async function verifyEventClients({
         true,
       );
     }
-    const [codex, agy] = clients;
+    const [codex, agy, opencode] = clients;
     const bind = async (role, file) => {
       const png = (await readFile(path.join(root, file))).toString('base64');
       const { sha256, version, box, part } = await call(
@@ -136,6 +153,12 @@ export async function verifyEventClients({
     assert.equal(pair.valid, true);
     assert.deepEqual(
       pair.images.map((i) => i.role),
+      ['start', 'end'],
+    );
+    const opencodePair = await call(opencode, tool, preview, false, 2);
+    assert.equal(opencodePair.valid, true);
+    assert.deepEqual(
+      opencodePair.images.map((i) => i.role),
       ['start', 'end'],
     );
     assert.equal(
@@ -202,7 +225,7 @@ export async function verifyEventClients({
       example,
     );
     report.checks.push(
-      'Codex TOML and Antigravity JSON launch, event references and cross-client preview',
+      'Codex TOML, Antigravity JSON and OpenCode JSON launch, event references and cross-client preview',
     );
     if (
       !['ffmpeg', 'ffprobe'].every(

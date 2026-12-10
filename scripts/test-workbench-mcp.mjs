@@ -74,11 +74,11 @@ try {
   const byName = (a, b) => a.localeCompare(b);
   assert.deepEqual([...names].sort(byName), [...(await loadManifest()).agentAssets.mcpServer.tools].sort(byName));
   for (const [clientName, expected] of [['codex-mcp-client', 'codex'], ['Antigravity IDE', 'antigravity'],
-    ['agy', 'antigravity'], ['CodeBuddy', 'workbuddy'], ['other', 'generic']]) {
+    ['agy', 'antigravity'], ['opencode', 'opencode'], ['OpenCode Desktop', 'opencode'], ['CodeBuddy', 'workbuddy'], ['other', 'generic']]) {
     assert.equal(clientProfile(clientName, ''), expected);
   }
   const starting = {status:'starting', frontend:{ready:false, hostAction:{tool:'present_files'}}, message:'WorkBuddy'};
-  for (const host of ['codex', 'antigravity']) {
+  for (const host of ['codex', 'antigravity', 'opencode']) {
     const named = clientEnvironment({environment:starting}, host, 'test');
     assert.equal(named.mcp.host, host);
     assert.equal(named.environment.frontend.ready, false);

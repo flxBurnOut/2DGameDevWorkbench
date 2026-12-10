@@ -63,6 +63,9 @@ CLAUDE.md
 /.codex/
 /.agents/mcp_config.json
 /.claude/
+/.opencode/
+/opencode.json
+/opencode.jsonc
 /.aws/
 /.sites-runtime/
 

@@ -145,6 +145,46 @@ export async function verifyEventClients({
     assert((await call(codex, tool, { ...preview, media: 'raw' })).start);
     await call(agy, tool, { ...preview, track: 'actor' }, true);
     await call(agy, tool, { ...preview, spec: { ...spec, size: [128] } }, true);
+    const verticalPreview = await call(
+      agy,
+      tool,
+      {
+        operation: 'preview',
+        spec: {
+          ...spec,
+          motion: 'translate',
+          amount: 0,
+          amount_y: -4,
+          actor_dy: -4,
+          base_on_top: false,
+        },
+      },
+      false,
+      2,
+    );
+    assert.equal(verticalPreview.valid, true);
+    assert.equal(verticalPreview.kinematics.amount_y, -4);
+    assert.equal(verticalPreview.kinematics.base_on_top, false);
+    const hingePreview = await call(
+      codex,
+      tool,
+      {
+        operation: 'preview',
+        spec: {
+          ...spec,
+          motion: 'hinge_swing',
+          amount: -6,
+          axis: 'horizontal',
+          tip_inset: 1,
+        },
+      },
+      false,
+      2,
+    );
+    assert.equal(hingePreview.valid, true);
+    assert.equal(hingePreview.kinematics.axis, 'horizontal');
+    assert.equal(hingePreview.kinematics.tip_inset, 1);
+    await call(agy, tool, { operation: 'preview', spec: { ...spec, tip_inset: -1 } }, true);
     const example = {
       tracks: { actor: ['a'], prop: ['p'], merged: ['m'] },
       terminal: 'end',

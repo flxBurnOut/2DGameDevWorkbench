@@ -1,4 +1,4 @@
-export type Role = 'actor' | 'prop' | 'terminal';
+export type Role = 'actor' | 'prop' | 'terminal' | 'surface_reference';
 export type Point = [number, number];
 export type Box = [number, number, number, number];
 export type Source = {
@@ -19,16 +19,22 @@ export type EventSpec = {
   actor: Source;
   prop: Source;
   terminal: Source | null;
+  surface_reference?: Source | null;
   gap: number;
   amount: number;
+  amount_y?: number;
   actor_dx: number;
   actor_dy: number;
   motion: 'translate' | 'rotate_2d' | 'hinge_swing' | 'in_place';
+  axis?: 'vertical' | 'horizontal';
+  tip_inset?: number;
+  base_on_top?: boolean;
   size: Point;
   ground: number | null;
   side: 'left' | 'right';
   pivot: Point | null;
   moving: Box | null;
+  attachments?: Record<string, Box> | null;
   sample: string | null;
 };
 export type Draft = Omit<EventSpec, 'actor' | 'prop'> & {
@@ -56,6 +62,16 @@ type ReadyPreview = {
     closest_pair: [Point, Point] | null;
     codes: string[];
   } | null;
+  kinematics?: {
+    motion: EventSpec['motion'];
+    pivot: Point;
+    amount: number;
+    amount_y: number;
+    axis: 'vertical' | 'horizontal';
+    tip_inset: number;
+    base_on_top: boolean;
+    attachments: string[];
+  };
 };
 
 // Contact distance is advisory. Only the local geometry check blocks a pose.
@@ -154,6 +170,38 @@ export const initial: Draft = {
   sample: null,
   terminal: null,
 };
+
+export function normalizeEventSpec(
+  draft: Draft,
+  fallbackIntent?: string,
+): EventSpec | undefined {
+  if (!draft.actor || !draft.prop) return undefined;
+  const spec: EventSpec = {
+    actor: draft.actor,
+    prop: draft.prop,
+    terminal: draft.terminal ?? null,
+    intent: draft.intent.trim() || fallbackIntent || '',
+    motion: draft.motion,
+    gap: draft.gap,
+    amount: draft.amount,
+    actor_dx: draft.actor_dx,
+    actor_dy: draft.actor_dy,
+    moving: draft.moving ?? null,
+    pivot: draft.pivot ?? null,
+    side: draft.side,
+    size: draft.size,
+    ground: draft.ground ?? null,
+    sample: draft.sample ?? null,
+  };
+  if (draft.amount_y && draft.amount_y !== 0) spec.amount_y = draft.amount_y;
+  if (draft.axis && draft.axis !== 'vertical') spec.axis = draft.axis;
+  if (draft.tip_inset && draft.tip_inset !== 0) spec.tip_inset = draft.tip_inset;
+  if (draft.base_on_top === false) spec.base_on_top = false;
+  if (draft.attachments && Object.keys(draft.attachments).length > 0)
+    spec.attachments = draft.attachments;
+  if (draft.surface_reference) spec.surface_reference = draft.surface_reference;
+  return spec;
+}
 export async function eventCall<T>(
   command: Record<string, unknown>,
   signal?: AbortSignal,

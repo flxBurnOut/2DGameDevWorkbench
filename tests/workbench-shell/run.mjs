@@ -49,7 +49,8 @@ try {
     assert.equal(currentWorkbenchPage('/tools/interactable-motion').tool.id, 'interactable-motion');
     assert.deepEqual(workspaceGroups.find((group) => group.id === 'interactable').tools.map((tool) => tool.id), ['interactable-motion', 'interactable-editor']);
   });
-  const { freezeBlocker, initial, selectEventAsset } = await server.ssrLoadModule('/components/interaction-event/client.ts');
+  const { freezeBlocker, initial, normalizeEventSpec, selectEventAsset } = await server.ssrLoadModule('/components/interaction-event/client.ts');
+  const { validateEvent } = await import('../../lib/workbench/interaction-event-contract.mjs');
   test('event freeze explains missing input and geometry errors without blocking on contact distance', () => {
     const actor = { sha256: 'a'.repeat(64) };
     const prop = { sha256: 'b'.repeat(64) };
@@ -98,14 +99,31 @@ try {
       mime = 'image/png';
       assert.equal((await choose('prop')).role, 'prop');
       assert.equal((await choose('terminal')).role, 'terminal');
+      assert.equal((await choose('surface_reference')).role, 'surface_reference');
       mime = 'image/jpeg';
       await assert.rejects(choose('actor'), /透明背景的 PNG/);
       mime = 'image/png';
       controller.abort();
       await assert.rejects(choose('actor'), { name: 'AbortError' });
-      assert.deepEqual(calls, ['actor','actor','prop','terminal'].map(role => ({
+      assert.deepEqual(calls, ['actor','actor','prop','terminal','surface_reference'].map(role => ({
         operation:'reference',role,assetId:'reference:sample',assetRevision:revision,
       })));
+      const actorBind = { sha256: 'a'.repeat(64), version: 'alpha-v1', box: [0, 0, 8, 8], part: null };
+      const propBind = { sha256: 'b'.repeat(64), version: 'alpha-v1', box: [0, 0, 8, 8], part: null };
+      const normalized = normalizeEventSpec({
+        ...initial,
+        actor: actorBind,
+        prop: propBind,
+        intent: '向下踩压板',
+        amount: 0,
+        amount_y: 3,
+        base_on_top: false,
+      });
+      assert.equal(normalized.amount_y, 3);
+      assert.equal(normalized.base_on_top, false);
+      assert.equal(Object.hasOwn(normalized, 'axis'), false);
+      assert.deepEqual(validateEvent({ operation: 'preview', spec: normalized }), []);
+      assert.ok(validateEvent({ operation: 'preview', spec: { ...normalized, tip_inset: -2 } }).length);
     } finally { globalThis.fetch = previous; }
   });
   test('asset return links preserve list and detail state and reject other navigation targets', () => {

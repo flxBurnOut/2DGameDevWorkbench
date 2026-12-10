@@ -350,12 +350,42 @@ def purify_and_project_hd_frame(
     # 1. Dynamic per-frame background observation (fallback cleanly if not separated)
     obs_key = _observe_key(hd, c_guard_set, base_tolerance, masked=False, adaptive=True)
     used_adaptive = obs_key.status == "separated" and obs_key.border_rgb is not None
-    bg_use: RGB = obs_key.border_rgb if used_adaptive else base_bg
-    tol_use: int = int(obs_key.safe_tolerance) if used_adaptive else int(base_tolerance)
+    witness_fallback_sam_union = False
 
     # 2. Exterior keying + conservative enclosed interior holes
-    ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
-    fg_clean = ~(ext_bg | holes_bg)
+    if used_adaptive:
+        bg_use: RGB = obs_key.border_rgb
+        tol_use: int = int(obs_key.safe_tolerance)
+        ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+        fg_clean = ~(ext_bg | holes_bg)
+    else:
+        base_ext_fg = np.array(boundary_foreground(hd, base_bg, int(base_tolerance))) > 127
+        base_ext_bg = ~base_ext_fg
+        perim_total = 2 * (hd.width + hd.height) - 4
+        perim_bg = (
+            int(np.sum(base_ext_bg[0, :]))
+            + int(np.sum(base_ext_bg[-1, :]))
+            + int(np.sum(base_ext_bg[1:-1, 0]))
+            + int(np.sum(base_ext_bg[1:-1, -1]))
+        )
+        base_border_support = perim_bg / max(1, perim_total)
+        if base_border_support >= 0.5:
+            bg_use = base_bg
+            tol_use = int(base_tolerance)
+            ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+            fg_clean = ~(ext_bg | holes_bg)
+        else:
+            # Video background drifted away from static base_bg AND lost full separation:
+            # fall back witness to SAM union instead of flooding the entire frame into unresolved.
+            witness_fallback_sam_union = True
+            if obs_key.border_rgb is not None and int(obs_key.safe_tolerance) >= 8:
+                bg_use = obs_key.border_rgb
+                tol_use = int(obs_key.safe_tolerance)
+            else:
+                bg_use = base_bg
+                tol_use = int(base_tolerance)
+            _, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+            fg_clean = (a_raw | p_raw) & (~holes_bg)
 
     # Synchronously subtract verified enclosed background holes from witness AND SAM masks
     sam_actor_holes = int(np.sum(a_raw & holes_bg))
@@ -418,6 +448,7 @@ def purify_and_project_hd_frame(
         "tolerance_used": int(tol_use),
         "adaptive_status": str(obs_key.status),
         "used_adaptive_key": bool(used_adaptive),
+        "witness_fallback_sam_union": bool(witness_fallback_sam_union),
         "drift_rgb_max": int(max(abs(a - b) for a, b in zip(bg_use, base_bg))),
         "holes_punched_hd": int(np.sum(holes_bg)),
         "sam_actor_holes_punched_hd": sam_actor_holes,
@@ -590,13 +621,23 @@ def _build_hinge_candidates(
     body1 = ImageChops.subtract(vis1, base1)
 
     axis_idx = 0 if axis == "vertical" else 1
+    stat_box = stationary_mask.getbbox()
+    stat_span = (stat_box[axis_idx], stat_box[axis_idx + 2]) if stat_box is not None else None
     if pivot is not None:
         pivot_coord = int(pivot[axis_idx])
     else:
-        ref_box = stationary_mask.getbbox() or body0.getbbox() or body1.getbbox()
-        if ref_box is None:
-            return [0, amount], [p0.copy(), p1.copy()]
-        pivot_coord = ref_box[axis_idx] if amount >= 0 else ref_box[axis_idx + 2] - 1
+        if stat_span is not None:
+            pivot_coord = stat_span[1] - 1 if amount >= 0 else stat_span[0]
+        else:
+            ref_box = body0.getbbox() or body1.getbbox()
+            if ref_box is None:
+                return [0, amount], [p0.copy(), p1.copy()]
+            pivot_coord = ref_box[axis_idx] if amount >= 0 else ref_box[axis_idx + 2] - 1
+
+    if stat_span is not None and (stat_span[0] - 1 <= pivot_coord <= stat_span[1]):
+        hinge_lo, hinge_hi = stat_span[0], stat_span[1] - 1
+    else:
+        hinge_lo = hinge_hi = pivot_coord
 
     def body_span(body_mask: Image.Image) -> tuple[int, int] | None:
         bb = body_mask.getbbox()
@@ -607,43 +648,56 @@ def _build_hinge_candidates(
     span0 = body_span(body0)
     span1 = body_span(body1)
 
-    def signed_extent(span: tuple[int, int] | None) -> int:
+    def signed_extent(span: tuple[int, int] | None, p_coord: int = pivot_coord) -> int:
         if span is None:
             return 0
         lo, hi = span
-        far = lo if abs(pivot_coord - lo) > abs(hi - 1 - pivot_coord) else hi - 1
-        return far - pivot_coord
+        far = lo if abs(p_coord - lo) > abs(hi - 1 - p_coord) else hi - 1
+        return far - p_coord
 
     start_ext = signed_extent(span0)
     target_ext = amount if amount != 0 else signed_extent(span1)
 
-    # Pick the widest valid donor whose moving body adjoins the hinge pivot.
-    donor_options: list[tuple[int, Image.Image, Image.Image, Image.Image]] = []
+    # Pick the widest valid donor whose moving body meets or adjoins the hinge jamb.
+    donor_options: list[tuple[int, int, Image.Image, Image.Image, Image.Image, tuple[int, int]]] = []
     for img, bm, body_m, sp in ((p1, base1, body1, span1), (p0, base0, body0, span0)):
-        if sp is not None and (sp[0] - 1 <= pivot_coord <= sp[1]):
-            donor_options.append((sp[1] - sp[0], img, bm, body_m))
+        if sp is not None and (sp[0] - 1 <= hinge_hi and hinge_lo <= sp[1]):
+            if sp[0] - 1 <= pivot_coord <= sp[1]:
+                donor_pivot = pivot_coord
+            elif sp[0] > pivot_coord:
+                donor_pivot = sp[0] - 1
+            else:
+                donor_pivot = sp[1]
+            donor_options.append((sp[1] - sp[0], donor_pivot, img, bm, body_m, sp))
     donor_options.sort(key=lambda item: item[0], reverse=True)
 
     thetas: list[int] = [int(start_ext)]
     cands: list[Image.Image] = [p0.copy()]
 
     if donor_options and target_ext != 0:
-        _, donor_img, donor_base, donor_body = donor_options[0]
+        _, donor_pivot, donor_img, donor_base, donor_body, donor_sp = donor_options[0]
         parts = (
             split_prop(donor_img, base=donor_base, body=donor_body, base_on_top=base_on_top)
             if donor_base.getbbox()
             else split_prop(donor_img, base_on_top=base_on_top)
         )
-        sign = 1 if target_ext > 0 else -1
-        if start_ext * target_ext > 0 and abs(start_ext) < abs(target_ext):
-            inter_extents = list(range(start_ext + sign, target_ext, sign))
-        elif start_ext * target_ext > 0 and abs(start_ext) > abs(target_ext):
-            inter_extents = list(range(start_ext - sign, target_ext, -sign))
+        donor_start_ext = signed_extent(span0, donor_pivot)
+        if target_ext > 0 and donor_sp[1] - 1 > donor_pivot:
+            donor_target_ext = donor_sp[1] - 1 - donor_pivot
+        elif target_ext < 0 and donor_sp[0] < donor_pivot:
+            donor_target_ext = donor_sp[0] - donor_pivot
+        else:
+            donor_target_ext = target_ext
+        sign = 1 if donor_target_ext > 0 else -1
+        if donor_start_ext * donor_target_ext > 0 and abs(donor_start_ext) < abs(donor_target_ext):
+            inter_extents = list(range(donor_start_ext + sign, donor_target_ext, sign))
+        elif donor_start_ext * donor_target_ext > 0 and abs(donor_start_ext) > abs(donor_target_ext):
+            inter_extents = list(range(donor_start_ext - sign, donor_target_ext, -sign))
         else:
             # Closed state sits at or opposite the opening side: sweep strictly in the valid opening sign.
             min_w = 3
-            if abs(target_ext) > min_w:
-                inter_extents = list(range(sign * min_w, target_ext, sign))
+            if abs(donor_target_ext) > min_w:
+                inter_extents = list(range(sign * min_w, donor_target_ext, sign))
             else:
                 inter_extents = []
 
@@ -651,7 +705,7 @@ def _build_hinge_candidates(
             if ext == 0:
                 continue
             try:
-                swung = hinge_swing(parts, pivot=pivot_coord, extent=ext, axis=axis, tip_inset=tip_inset)
+                swung = hinge_swing(parts, pivot=donor_pivot, extent=ext, axis=axis, tip_inset=tip_inset)
                 thetas.append(int(ext))
                 cands.append(swung.render())
             except ValueError:

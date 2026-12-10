@@ -1038,3 +1038,82 @@ def test_event_delivery_publish_without_sam_emits_honest_fallback_stub(tmp_path,
     assert kr["fallback_audit"]["fallback_reason"] == "missing_sam_runtime"
 
 
+def test_module_a_drifted_low_separation_frame_falls_back_to_sam_union_without_unresolved_flood():
+    stage_size = (32, 32)
+    scale = 4
+    hd_size = (stage_size[0] * scale, stage_size[1] * scale)
+    base_bg = (255, 0, 255)
+    drifted_bg = (168, 85, 127)
+    fg_close = (155, 80, 115)  # Close to drifted_bg -> triggers low_separation!
+    prop_col = (180, 120, 60)
+
+    hd = Image.new("RGBA", hd_size, (*drifted_bg, 255))
+    d = ImageDraw.Draw(hd)
+    d.rectangle((20, 20, 55, 95), fill=(*fg_close, 255))
+    d.rectangle((64, 24, 100, 95), fill=(*prop_col, 255))
+
+    a_sam = Image.new("L", hd_size, 0)
+    ImageDraw.Draw(a_sam).rectangle((20, 20, 55, 95), fill=255)
+    p_sam = Image.new("L", hd_size, 0)
+    ImageDraw.Draw(p_sam).rectangle((64, 24, 100, 95), fill=255)
+
+    obs, stats = purify_and_project_hd_frame(
+        hd,
+        a_sam,
+        p_sam,
+        base_background=base_bg,
+        base_tolerance=40,
+        c_guard={fg_close, prop_col},
+        stage_size=stage_size,
+    )
+    unres_px = int(np.sum(np.array(obs.measured.unresolved) > 127))
+    assert stats["adaptive_status"] != "separated"
+    assert stats["witness_fallback_sam_union"] is True
+    assert unres_px < 50
+
+
+def test_module_b_hinge_swing_two_pixel_jamb_accepts_closed_side_pivot():
+    stage_size = (64, 40)
+    actor_col = (45, 95, 195, 255)
+    jamb_col = (70, 50, 35, 255)
+    door_col = (165, 115, 60, 255)
+    border_col = (95, 65, 30, 255)
+
+    # 2-px wide stationary jamb at x=30..31; closed door at x=24..29, open door at x=32..46
+    jamb = _rect_rgba(stage_size, (30, 8, 31, 31), jamb_col)
+    p0 = jamb.copy()
+    ImageDraw.Draw(p0).rectangle((24, 10, 29, 29), fill=door_col, outline=border_col)
+    p1 = jamb.copy()
+    ImageDraw.Draw(p1).rectangle((32, 10, 46, 29), fill=door_col, outline=border_col)
+    parts1 = split_prop(p1, base=visible_mask(jamb))
+    a0 = _rect_rgba(stage_size, (4, 12, 12, 31), actor_col)
+
+    extents = [-6, -6, 4, 8, 12, 15, 15]
+    registered = []
+    for i, ext in enumerate(extents):
+        if ext < 0:
+            prop_gt = p0.copy()
+        elif ext == 15:
+            prop_gt = p1.copy()
+        else:
+            prop_gt = hinge_swing(parts1, pivot=31, extent=ext).render()
+        registered.append(_make_obs(a0, prop_gt))
+
+    # Pass closed-side jamb coordinate pivot=(30, 29) -> must still find p1 adjoining x=31!
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=jamb,
+        motion="hinge_swing",
+        pivot=(30, 29),
+        amount=16,
+    )
+    assert res.mode == "parametric"
+    assert res.fallback_reason is None
+    assert len(set(res.theta_path)) >= 4
+    assert res.mean_vt_iou >= 0.95
+
+
+

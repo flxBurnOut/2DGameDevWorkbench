@@ -46,7 +46,7 @@ npm run dev
 
 默认规划模型、视觉复核模型与单专家覆盖分开配置（公开参数存 `work/sprite-pipeline/config/open_motion_models.json`，密钥按服务存受保护存储，图片部件定位共用 `appearance` 角色、成品复核共用 `reviewer` 角色）。支持腾讯云 TokenHub Chat Completions 与 OpenAI Responses：
 - **Kimi K3**：使用 `max_completion_tokens`（不传冲突 `temperature`），推荐预设低推理、32k 上限、420 秒超时，参考 [TokenHub Kimi 说明](https://cloud.tencent.com/document/product/1823/132232)。
-- **GLM 5.3 Flash**：多模态型号 `glm-5.3-flash`（纯文本 `glm-5.3`/`5.2` 不可用于看图专家），使用 `max_tokens`，推荐低推理、16384 上限、300 秒超时。
+- **GLM 5.3 Flash**：多模态型号 `glm-5.3-flash` / `glm-5.3-flashx`（纯文本 `glm-5.3`/`5.2` 不可用于看图专家；GLM 5.3 Flash/Flashx 与 Kimi K3 均不支持 `medium` 推理档位），使用 `max_tokens`，推荐低推理、16384 上限、300 秒超时。
 
 ## 对象与预设
 
@@ -62,7 +62,7 @@ npm run dev
 | 路径 | `operation` | 说明 |
 | --- | --- | --- |
 | 开放动作（推荐） | `plan-motion` / `revise-motion` / `get-motion` / `generate-motion` / `pause-motion` / `resume-motion` | 规划需 `planningAuthorized=true`，可传 `planningModels` 冻结各角色模型；制作绑定 `expectedRevision` 与 `planSha256`；仅初次 `plan-motion` 获连续授权时可设 `autoExecute=true` |
-| 分段与目标 | `target-motion-stage` / `get-motion-stage` / `review-motion-stage` | 本地绑段末目标图、取有序帧与 `stage.token`、带 `stageDecision=accept\|reject` 与 `reviewNote` 裁决 |
+| 分段与目标 | `target-motion-stage` / `get-motion-stage` / `review-motion-stage` | 本地绑段末目标图、取有序帧与 `stage.token`、带 `stageDecision=accept\|accept_state\|reject` 与 `reviewNote` 裁决（`accept_state` 仅在交互物分段锁定真实状态帧） |
 | 选帧修改 | `get-motion-adjustment` / `create-motion-adjustment` / `review-motion-adjustment` / `edit-motion-frames` | 详见[选帧调整](motion-adjustments.md)（旧 `repair-motion-stage` / `review-motion-repair` 仅兼容旧记录） |
 | 旧版直接作业 | `create` / `create-and-generate` / `generate-existing` / `get` / `check` / `safety` / `review-frame` / `approve` / `reject` / `export` / `recover` / `attach-provider-job` | 仅用既有角色/动作 preset（`characterId` / `actionId`），不用于交互物 |
 

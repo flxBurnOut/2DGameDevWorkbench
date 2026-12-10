@@ -291,7 +291,8 @@ def test_hinge_swing_with_attachments_and_surface_reference(workspace):
 
     actor_ref = ref(workspace, "actor", "green")
     door_ref = register(door, "prop")
-    surface_ref = register(bare, "terminal")
+    surface_ref = register(bare, "surface_reference")
+    assert surface_ref["part"] is None
     data = dict(
         actor=actor_ref,
         prop=door_ref,

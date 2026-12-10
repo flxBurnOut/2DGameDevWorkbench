@@ -15,7 +15,7 @@ Judge against the user's current request and the selected asset. A stylistic pre
 
 For motion, inspect the full ordered sequence at its actual FPS and examine key frames closely (a single GIF first frame is not enough). Compare adjustments side by side with the original and neighboring frames or pixels. Report what is visible, which frames or regions support it, and any uncertainty.
 
-For [interaction events](../guides/interaction-event.md), distinguish native frame indices from sampled playback slots. Inspect the transition into the final static pose, including the penultimate native frame when available. Keep original, aligned and locally repaired measurements separate. A passing split or a frozen endpoint alone cannot establish correct motion, contact or game integration.
+For [interaction events](../guides/interaction-event.md), distinguish native frame indices from sampled playback slots. Inspect the transition into the final static pose, including the penultimate native frame when available. Keep original (`Pre_Calibration`), aligned (`Post_L1`), locally repaired (`after_local_repair`), and kinematic-recovery (`kinematic_reconstruction`, with `delivered_source` and `applied_to_measured_tracks=false`) measurements separate. A passing split or a frozen endpoint alone cannot establish correct motion, contact or game integration.
 
 Keep clear defects separate from stylistic preferences or insufficient evidence, and treat provider review reports as supplementary evidence. Note which technical, visual, or target-engine checks were actually performed, proportional to the task.
 

@@ -6,7 +6,7 @@
 | --- | --- |
 | 记录时间 | `2026-12-09T14:34:31-05:00` |
 | 基准提交 | `b7e5e61c4fdb`（工作区基于该提交） |
-| 归档提交 | —（本地文档记录，当前 `.gitignore` 默认将 `/docs/问题清单/` 保留在本地） |
+| 归档提交 | 待回填（本次 Phase 3 闭环与跨栈输入校验同步提交） |
 | 登记问题 | `COIP-01` |
 | 跟进问题 | — |
 
@@ -71,3 +71,6 @@
 - [Phase0-离线验证实测报告.md](./Phase0-离线验证实测报告.md)：零 API 成本离线验证（实验 A / B / C）完整量化表、目视结论与 Phase 1 拍板依据。
 - [phase0-offline-results/](./phase0-offline-results/) 与 [phase0-offline-results.zip](./phase0-offline-results.zip)：Phase 0 全部脚本、原始 JSON 数据与 18 张并排/放大对比图打包归档。
 - [Phase2-D2静态前置门槛实测报告.md](./Phase2-D2静态前置门槛实测报告.md) 与 [phase2-static-prototypes/](./phase2-static-prototypes/)：Phase 2 木宝箱（解除 `STOP_STATIC_SEAM`，11/11 通过）与石质地压板（解除 `STOP_STATIC_VISUAL`，14/14 通过）的完整构建脚本、128×128 规范锚图组、静态门禁报告与 8x 视觉审核板。
+- [phase3-production-ablation/run_phase3_ablation.py](./phase3-production-ablation/run_phase3_ablation.py) 与 [phase3-production-ablation/phase3_ablation_results.json](./phase3-production-ablation/phase3_ablation_results.json)：Phase 3 生产代码全量 14 组归档原片配对消融脚本与完整审计结果（逐字节核验 `Post_L1` 不变与 `applied_to_measured_tracks=false`；6 条木门与 A3b 物理左侵表 6/6 精准对应，3 条合规门遮挡缺口 `16 / 302 / 492 → 0 px`，3 条左侵门整段诚实回退；木箱 3 种子 `V_t IoU 0.9947–0.9989` 且 0 脱手/0 穿模；港灯四组背景渗漏 `14/38/38/76 → 0/3/3/14 px`；全部 14 组角色去闪移动残影 `0 px`）。
+- 论文证据同步：[docs/coip-evidence.md](../../coip-evidence.md) 与 [RESEARCH.md](../../../RESEARCH.md) 已同步补录 Phase 3 配对消融与 Phase 2 静态门槛进展，同时完整保留历史三账数据不变。
+- 跨栈输入校验同步：同步 `EventSpec` 6 项新增运动参数（`amount_y`、`axis`、`tip_inset`、`base_on_top`、`attachments`、`surface_reference`）及 `role = "surface_reference"` 至共享纯 Zod 契约 [interaction-event-contract.mjs](../../../lib/workbench/interaction-event-contract.mjs)、Runtime Bridge / CLI 适配器 [interaction-event.mjs](../../../lib/workbench/adapters/interaction-event.mjs)、MCP 工具清单 [manifest.json](../../../workbench/manifest.json)、前端路由 [route.ts](../../../app/api/workbench/interaction-event/route.ts)、前端工作区 [components/interaction-event/](../../../components/interaction-event/) 与 Python [events.py](../../../Tools/SpritePipeline/sprite_pipeline/coip/events.py)，全量回归（Python `621 passed` + 前端/桥接/MCP/验收全绿）通过。

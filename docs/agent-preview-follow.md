@@ -13,7 +13,7 @@ Codex、Antigravity 和 WorkBuddy 共用展示目标与到达回执。配置与�
 1. **首条消息检查环境**：调用 `workbench_get_environment` 读取 `preview` 状态。前端离线时调 `workbench_start_frontend` 并等待 `frontend.ready`（最多 60 秒；超时则汇报日志位置，端口冲突时先排错，不自动换端口）。仅 MCP 握手不触发开页。
 2. **宿主打开预览**：按 `preview.hostAction.arguments` 调用宿主原生 `present_files` 打开带 `previewSession` 的完整 URL（绑定本对话，旧页面不能替代）。展示已知作品时先调 `workbench_present` 获取精确地址。
 3. **确认本会话页面就绪**：调 `workbench_get_frontend_context` 确认本 `sessionId` 的可见页面已连接；不以系统浏览器替代 WorkBuddy 内置预览。
-4. **未就绪拦截**：本会话预览未就绪时，`workbench_run_task`、`workbench_interaction_event` 的 `submit` 与高层 `ai-edit` 返回 `preview_required`（`createsTask=false`、`providerCalled=false`）。页面就绪后以原参数继续；暂停操作不受此限制。
+4. **未就绪拦截**：本会话预览未就绪时，`workbench_run_task`、`workbench_interaction_event` 的 `submit`、`workbench_edit_image_region` 的 `ai-edit`、`workbench_request_part_suggestion` 与 `workbench_request_candidate_check` 返回 `preview_required`（`createsTask=false`、`providerCalled=false`）。页面就绪后以原参数继续；暂停操作不受此限制。
 
 ### 预览例外策略（`previewPolicy`）
 

@@ -25,7 +25,7 @@ class Command(Input):
                        "poll", "recover", "playback", "sample"]
     id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     revision: StrictInt | None = Field(default=None, ge=0)
-    role: Literal["actor", "prop", "terminal"] | None = None
+    role: Literal["actor", "prop", "terminal", "surface_reference"] | None = None
     png: str | None = Field(default=None, max_length=12*1024*1024)
     sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     spec: EventSpec | None = None

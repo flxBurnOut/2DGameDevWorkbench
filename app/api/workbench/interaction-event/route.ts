@@ -2,6 +2,7 @@ import {
   fetchWorkbenchRuntime,
   runtimeUnavailable,
 } from '@/lib/workbench/runtime-proxy';
+import { validateEvent } from '@/lib/workbench/interaction-event-contract.mjs';
 import { trustedRequest } from '@/lib/workbench/request-security.mjs';
 
 export async function POST(request: Request) {
@@ -12,6 +13,9 @@ export async function POST(request: Request) {
   } | null;
   if (!input?.operation)
     return Response.json({ error: '请选择事件操作' }, { status: 400 });
+  const issues = validateEvent(input);
+  if (issues.length)
+    return Response.json({ error: issues.join(' ') }, { status: 400 });
   const workspace = request.headers.get('x-forge-workspace');
   if (input.operation === 'submit' && !workspace?.match(/^[a-f0-9]{64}$/))
     return Response.json(

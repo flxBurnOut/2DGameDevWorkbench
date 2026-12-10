@@ -52,4 +52,4 @@
 
 `forge-assets.json` 中的 `kind=event` 条目包含 7 个文件。四张 PNG 分别为角色与物件的独立初末图，另有合体预览 `preview.gif`、分账 `measurements.json` 和实际播放包 `dual-track.zip`。导入时先核验外层清单的相对路径、字节数和 SHA-256，再校验内层 FileRef、轨道角色、尺寸、帧序、共享时钟、终态像素和降级原因。检查未通过时保留不完整标记，不能恢复为有效交付。
 
-重新导入保存可播放和可再次下载的素材。它不创建原始生产任务，也不恢复旧授权。用原机的事件 ID 可返回原始联合预览。检查结果按 `Pre_Calibration`、`Post_L1`、`after_local_repair` 分列，`applied_to_measured_tracks` 必须为 false。unknown 保留未判读含义。
+重新导入保存可播放和可再次下载的素材。它不创建原始生产任务，也不恢复旧授权。用原机的事件 ID 可返回原始联合预览。检查结果按 `Pre_Calibration`、`Post_L1`、`after_local_repair` 分列，当前管线交付另附独立顶层字段 `kinematic_reconstruction`（记录 `delivered_source`、可见区保真度、遮挡缺口减少与回退审计）；局修与运动学重建的 `applied_to_measured_tracks` 必须为 false。unknown 保留未判读含义。

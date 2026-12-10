@@ -108,6 +108,7 @@ Codex、Antigravity 和 WorkBuddy 默认在 `reference`、`preview`、`freeze`�
 - `prepared`：仅完成校验与保存，未执行；
 - `running`：本地适配器或上游作业执行中；
 - `awaiting_configuration`：缺少所需服务或凭据，尚未执行；
+- `not_submitted`：提交前已被明确拒绝（如可核实余额不足或参数被上游拒单，无受理 ID 与计费），未产生上游作业；
 - `attention_required`：需要检查、审核或恢复原作业（切勿直接重生成）；
 - `completed`：操作完成且输出文件校验通过；
 - `failed`：执行失败，查看错误信息决定后续动作。

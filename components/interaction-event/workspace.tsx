@@ -15,6 +15,7 @@ import {
   freezeBlocker,
   imageUrl,
   initial,
+  normalizeEventSpec,
   source,
   type Art,
   type Draft,
@@ -149,9 +150,7 @@ export function EventWorkspace() {
     Boolean(draft.sample);
   const complete = !!(draft.actor && draft.prop);
   const blocker = freezeBlocker(draft, preview);
-  const spec = complete
-    ? ({ ...draft, intent: draft.intent.trim() || '摆位预览' } as EventSpec)
-    : undefined;
+  const spec = normalizeEventSpec(draft, '摆位预览');
   const refKey = JSON.stringify(spec);
   function discardConfirmation() {
     generation.current++;
@@ -199,14 +198,17 @@ export function EventWorkspace() {
   async function references(value: EventSpec) {
     const next: Partial<Record<Role, Art>> = {};
     await Promise.all(
-      (['actor', 'prop', 'terminal'] as const).map(async (role) => {
-        if (value[role])
-          next[role] = await eventCall<Art>({
-            operation: 'reference',
-            role,
-            sha256: value[role].sha256,
-          });
-      }),
+      (['actor', 'prop', 'terminal', 'surface_reference'] as const).map(
+        async (role) => {
+          const item = value[role];
+          if (item)
+            next[role] = await eventCall<Art>({
+              operation: 'reference',
+              role,
+              sha256: item.sha256,
+            });
+        },
+      ),
     );
     return next;
   }
@@ -381,12 +383,20 @@ export function EventWorkspace() {
           setArt((prev) => ({
             ...prev,
             [role]: next,
-            ...(role === 'prop' ? { terminal: undefined } : {}),
+            ...(role === 'prop'
+              ? { terminal: undefined, surface_reference: undefined }
+              : {}),
           }));
           edit({
             [role]: source(next),
             ...(role === 'prop'
-              ? { moving: null, pivot: null, terminal: null }
+              ? {
+                  moving: null,
+                  pivot: null,
+                  terminal: null,
+                  surface_reference: null,
+                  attachments: null,
+                }
               : {}),
           });
         }}
@@ -395,13 +405,14 @@ export function EventWorkspace() {
     );
   }
   function slider(
-    name: 'gap' | 'amount' | 'actor_dx' | 'actor_dy',
+    name: 'gap' | 'amount' | 'amount_y' | 'actor_dx' | 'actor_dy' | 'tip_inset',
     label: string,
     limit: number,
     min = -limit,
   ) {
     const unit =
       name === 'amount' && draft.motion === 'rotate_2d' ? '°' : ' px';
+    const current = draft[name] ?? 0;
     return (
       <label className="ev-range">
         <span>{label}</span>
@@ -409,13 +420,13 @@ export function EventWorkspace() {
           type="range"
           min={min}
           max={limit}
-          value={draft[name]}
+          value={current}
           aria-label={label}
           disabled={locked}
           onChange={(e) => edit({ [name]: Number(e.target.value) })}
         />
         <output>
-          {draft[name]}
+          {current}
           {unit}
         </output>
       </label>
@@ -572,6 +583,11 @@ export function EventWorkspace() {
                           motion: e.target.value as Draft['motion'],
                           terminal: null,
                           moving: null,
+                          amount_y: 0,
+                          axis: 'vertical',
+                          tip_inset: 0,
+                          surface_reference: null,
+                          attachments: null,
                         })
                       }
                     >
@@ -584,15 +600,41 @@ export function EventWorkspace() {
                   </label>
                   {slider('gap', '站位间距', 64, -16)}
                   {draft.motion !== 'in_place' ? (
-                    slider(
-                      'amount',
-                      draft.motion === 'rotate_2d'
-                        ? '旋转角度'
-                        : draft.motion === 'translate'
-                          ? '物件位移'
-                          : '展开幅度',
-                      draft.motion === 'rotate_2d' ? 180 : 96,
-                    )
+                    <>
+                      {slider(
+                        'amount',
+                        draft.motion === 'rotate_2d'
+                          ? '旋转角度'
+                          : draft.motion === 'translate'
+                            ? '物件水平位移'
+                            : '展开幅度',
+                        draft.motion === 'rotate_2d' ? 180 : 96,
+                      )}
+                      {draft.motion === 'translate' &&
+                        slider('amount_y', '物件垂直位移', 96)}
+                      {draft.motion === 'hinge_swing' && (
+                        <>
+                          <label className="ev-line">
+                            铰链轴向
+                            <select
+                              aria-label="铰链轴向"
+                              value={draft.axis ?? 'vertical'}
+                              onChange={(e) =>
+                                edit({
+                                  axis: e.target.value as
+                                    | 'vertical'
+                                    | 'horizontal',
+                                })
+                              }
+                            >
+                              <option value="vertical">垂直轴</option>
+                              <option value="horizontal">水平轴</option>
+                            </select>
+                          </label>
+                          {slider('tip_inset', '自由边内缩', 32, 0)}
+                        </>
+                      )}
+                    </>
                   ) : (
                     <div className="ev-refs">{card('terminal')}</div>
                   )}
@@ -650,7 +692,50 @@ export function EventWorkspace() {
                         />{' '}
                         仅移动框选物件部件
                       </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={draft.base_on_top ?? true}
+                          onChange={(e) =>
+                            edit({ base_on_top: e.target.checked })
+                          }
+                        />{' '}
+                        固定底座置于上层
+                      </label>
                     </div>
+                    {draft.motion !== 'in_place' &&
+                      art.prop &&
+                      Object.keys(art.prop.parts).length > 0 && (
+                        <div className="ev-actions">
+                          {Object.entries(art.prop.parts).map(([id, part]) => {
+                            const active = Boolean(draft.attachments?.[id]);
+                            return (
+                              <label key={id}>
+                                <input
+                                  type="checkbox"
+                                  checked={active}
+                                  onChange={(e) => {
+                                    const next = {
+                                      ...draft.attachments,
+                                    };
+                                    if (e.target.checked) next[id] = part.box;
+                                    else delete next[id];
+                                    edit({
+                                      attachments: Object.keys(next).length
+                                        ? next
+                                        : null,
+                                    });
+                                  }}
+                                />{' '}
+                                附件：{part.name}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    {draft.motion === 'hinge_swing' && (
+                      <div className="ev-refs">{card('surface_reference')}</div>
+                    )}
                     {['rotate_2d', 'hinge_swing'].includes(draft.motion) &&
                       art.prop && (
                         <div className="ev-actions">
@@ -800,6 +885,9 @@ export function EventWorkspace() {
                             prop: source(art.prop!),
                             terminal: art.terminal
                               ? source(art.terminal)
+                              : null,
+                            surface_reference: art.surface_reference
+                              ? source(art.surface_reference)
                               : null,
                             moving: null,
                           })

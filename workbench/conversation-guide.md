@@ -30,7 +30,8 @@
 | 已有图片的局部调整与恢复 | `image-editing` · [图片局部调整](../docs/image-editing.md) |
 | 交互物行为与共享工程编辑 | `interactables` · [交互物编辑器](../docs/interactable-editor.md) |
 | 查找、下载、交接已有资产 | `assets` · [资产目录](../docs/asset-catalog.md) |
-| Godot 代码编写与资产接入 | `engineering` / `delivery` · [工程 Skill](../.agents/skills/forge-game-engineering/SKILL.md) / [Godot 交付](../docs/godot-delivery.md) |
+| Godot 代码编写、帧合并与资产接入 | `engineering` / `engineering-frames` / `delivery` · [工程 Skill](../.agents/skills/forge-game-engineering/SKILL.md) / [帧与动作](../.agents/skills/forge-game-engineering/references/frames.md) / [Godot 交付](../docs/godot-delivery.md) |
+| 客户端配置、工具索引与验收 | `agent-clients` / `agent-tools` / `agent-validation` · [客户端接入](../docs/agent-clients.md) / [工具语义](../docs/agent-client-tools.md) / [客户端验收](../docs/agent-client-validation.md) |
 | 展示作品、连接预览与页面跟随 | `presentation` · [预览与跟随](../docs/agent-preview-follow.md) |
 | 画面视觉评判；复核准确率实验 | `visual-review` · [视觉判断标准](experts/2d-production-expert.md)；`review-evaluation` · [视觉复核与评测](../docs/sprite-review-evaluation.md) |
 

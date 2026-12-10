@@ -103,6 +103,11 @@ try {
     assert.equal(schema.maxItems, count);
     assert.equal(schema.items.type, 'integer');
   }
+  for (const field of ['amount_y', 'axis', 'tip_inset', 'base_on_top', 'attachments', 'surface_reference']) {
+    assert.ok(Object.hasOwn(spec, field), `workbench_interaction_event spec missing ${field}`);
+  }
+  const roleEnum = listed.tools.find(t => t.name === 'workbench_interaction_event').inputSchema.properties.role.enum;
+  assert.ok(roleEnum.includes('surface_reference'));
   assert.equal(
     listed.tools.find((tool) => tool.name === 'workbench_start_frontend')
       .annotations.readOnlyHint,

@@ -24,7 +24,7 @@ MCP、CLI `agent` 与 HTTP `POST /v1/agent/<operation>` 共用 [asset-contract.m
 
 | MCP 工具 | CLI / HTTP | 参数 |
 | --- | --- | --- |
-| `workbench_list_assets` | `assets` | `query`、`kind`、`characterId`、`actionId`、`candidateCount`、`candidateIndex`、`status`、`availability`、`purposes`、`target`、`scope`（`active`/`trashed`）、`sortBy`（`createdAt`/`updatedAt`）、`limit`（默认 24，上限 100）、`offset`、`snapshot` |
+| `workbench_list_assets` | `assets` | `query`、`kind`、`motionSource`（`state`/`transition`）、`characterId`、`actionId`、`candidateCount`、`candidateIndex`、`status`、`availability`、`purposes`、`target`、`scope`（`active`/`trashed`）、`sortBy`（`createdAt`/`updatedAt`）、`limit`（默认 24，上限 100）、`offset`、`snapshot` |
 | `workbench_get_asset` | `asset` | `assetId`（返回尺寸、帧率/朝向、文件存在性、SHA-256、版本指纹与精确页面链接） |
 | `workbench_get_asset_manifest` | `asset-manifest` | `assetIds`（1–100 个）、可选 `projectName`（返回 `manifest` 与 `markdown` 交接说明，不复制文件） |
 

@@ -8,7 +8,7 @@ import json
 from math import dist, isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Collection, Literal, Mapping, Sequence
+from typing import Any, Collection, Literal, Mapping, Sequence
 
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 from pixel_prop.quantize import palette_search

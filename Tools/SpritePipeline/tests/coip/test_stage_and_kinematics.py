@@ -531,3 +531,13 @@ def test_hinge_sweep_candidates_forward_and_reverse_directions():
         hinge_sweep_candidates(parts, pivot=14, start_extent=1, end_extent=5, axis="diagonal")
     with pytest.raises(ValueError, match="axis"):
         hinge_sweep_candidates(parts, pivot=1, start_extent=1, end_extent=5)
+
+
+def test_compose_stage_top_negative_gap_enforces_bottom_inset():
+    actor = solid((12, 12), (2, 2, 10, 10), INK)
+    prop = solid((12, 12), (2, 2, 10, 10), FILL)
+    with pytest.raises(ValueError, match="fit"):
+        compose_stage(
+            actor, prop, size=(32, 32), motion=(0, 0), insets=(0, 4, 0, 4), gap=-10, actor_side="top", ground_y=28
+        )
+

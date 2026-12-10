@@ -1605,6 +1605,163 @@ def test_event_delivery_three_branch_regression_dual_fallback_and_legacy_fallbac
         assert int(np.sum(np.array(actor_08_c)[:, :, 3] > 0)) > 0
 
 
+def test_p0_donor_hinge_candidates_expand_and_shrink_monotonically():
+    """Regression: _build_hinge_candidates must not overwrite donor_target_ext with start_ext when donor is p0."""
+    size = (64, 32)
+    wood = (160, 105, 55, 255)
+    handle = (240, 200, 70, 255)
+    jamb = (90, 60, 40, 255)
+    actor_col = (40, 90, 210, 255)
+
+    # Case A: Expanding on same side (p0 extent=6 -> p1 extent=16) with p0 donor forced by attachment_boxes
+    p0_narrow = _rect_rgba(size, (28, 6, 30, 25), jamb)
+    ImageDraw.Draw(p0_narrow).rectangle((31, 6, 36, 25), fill=wood)
+    ImageDraw.Draw(p0_narrow).rectangle((34, 14, 35, 16), fill=handle)
+    base_mask = Image.new("L", size, 0)
+    ImageDraw.Draw(base_mask).rectangle((28, 6, 30, 25), fill=255)
+    handle_mask = Image.new("L", size, 0)
+    ImageDraw.Draw(handle_mask).rectangle((34, 14, 35, 16), fill=255)
+    parts_n = split_prop(p0_narrow, base=base_mask, attachments={"handle": handle_mask})
+    p1_wide = hinge_swing(parts_n, pivot=30, extent=16, clip_attachments_to_base=True).render()
+
+    a0 = _rect_rgba(size, (6, 8, 16, 25), actor_col)
+    extents_exp = [6, 9, 12, 14, 16]
+    reg_exp = [
+        _make_obs(a0, hinge_swing(parts_n, pivot=30, extent=ext, clip_attachments_to_base=True).render())
+        for ext in extents_exp
+    ]
+    res_exp = reconstruct_kinematic_prop(
+        reg_exp,
+        a0=a0,
+        p0=p0_narrow,
+        p1=p1_wide,
+        stationary=base_mask,
+        motion="hinge_swing",
+        pivot=(30, 25),
+        amount=16,
+        attachment_boxes={"handle": [34, 14, 36, 17]},
+    )
+    assert res_exp.mode == "parametric"
+    assert list(res_exp.theta_path) == extents_exp
+
+    # Case B: Shrinking on same side (p0 extent=16 -> p1 extent=6) with p0 donor
+    p0_wide = _rect_rgba(size, (28, 6, 30, 25), jamb)
+    ImageDraw.Draw(p0_wide).rectangle((31, 6, 46, 25), fill=wood)
+    ImageDraw.Draw(p0_wide).rectangle((42, 14, 43, 16), fill=handle)
+    handle_mask_w = Image.new("L", size, 0)
+    ImageDraw.Draw(handle_mask_w).rectangle((42, 14, 43, 16), fill=255)
+    parts_w = split_prop(p0_wide, base=base_mask, attachments={"handle": handle_mask_w})
+    p1_narrow = hinge_swing(parts_w, pivot=30, extent=6, clip_attachments_to_base=True).render()
+    extents_shr = [16, 13, 10, 8, 6]
+    reg_shr = [
+        _make_obs(a0, hinge_swing(parts_w, pivot=30, extent=ext, clip_attachments_to_base=True).render())
+        for ext in extents_shr
+    ]
+    res_shr = reconstruct_kinematic_prop(
+        reg_shr,
+        a0=a0,
+        p0=p0_wide,
+        p1=p1_narrow,
+        stationary=base_mask,
+        motion="hinge_swing",
+        pivot=(30, 25),
+        amount=6,
+        attachment_boxes={"handle": [42, 14, 44, 17]},
+    )
+    assert res_shr.mode == "parametric"
+    assert list(res_shr.theta_path) == extents_shr
+
+
+def test_translate_full_edge_occlusion_and_midframe_total_occlusion_bridge():
+    """Regression: full-edge >=4px actor occlusion must not trigger false coupling_regression, and total midframe occlusion must bridge."""
+    stage_size = (48, 32)
+    actor_col = (40, 90, 200, 255)
+    crate_col = (160, 110, 55, 255)
+    a0 = _rect_rgba(stage_size, (4, 8, 15, 26), actor_col)
+    p0 = _rect_rgba(stage_size, (16, 12, 26, 22), crate_col)
+    parts = split_prop(p0)
+    p1 = translate(parts, (8, 0)).render()
+
+    # Actor overlaps 5px of crate's full leading edge on mid-frames (x=16+dx..20+dx)
+    registered = []
+    for i, dx in enumerate([0, 2, 4, 6, 8]):
+        prop_gt = translate(parts, (dx, 0)).render()
+        right = (20 + dx) if 1 <= i <= 3 else (15 + dx)
+        actor_im = _rect_rgba(stage_size, (4 + dx, 8, right, 26), actor_col)
+        registered.append(_make_obs(actor_im, prop_gt))
+
+    res = reconstruct_kinematic_prop(
+        registered, a0=a0, p0=p0, p1=p1, stationary=None, motion="translate", pivot=None, amount=8
+    )
+    assert res.mode == "parametric"
+    assert res.fallback_reason is None
+    assert res.added_occluded_coverage_px_total > 0
+
+    # Vertical pressure plate whose entire moving slab is covered on frame 2 must bridge (0,2), not snap back to (0,0)
+    base_col = (100, 100, 110, 255)
+    slab_col = (180, 130, 70, 255)
+    p0_v = _rect_rgba(stage_size, (16, 22, 28, 25), base_col)
+    ImageDraw.Draw(p0_v).rectangle((18, 16, 26, 18), fill=slab_col)
+    base_m = Image.new("L", stage_size, 0)
+    ImageDraw.Draw(base_m).rectangle((16, 22, 28, 25), fill=255)
+    parts_v = split_prop(p0_v, base=base_m)
+    p1_v = translate(parts_v, (0, 3)).render()
+    a0_v = _rect_rgba(stage_size, (18, 2, 26, 12), actor_col)
+    reg_v = []
+    for i, dy in enumerate([0, 1, 2, 3, 3]):
+        prop_gt = translate(parts_v, (0, dy)).render()
+        if i == 2:
+            # Cover entire moving slab on frame 2
+            actor_im = _rect_rgba(stage_size, (16, 12, 28, 21), actor_col)
+        else:
+            actor_im = _rect_rgba(stage_size, (18, 2 + dy, 26, 12 + dy), actor_col)
+        reg_v.append(_make_obs(actor_im, prop_gt))
+    res_v = reconstruct_kinematic_prop(
+        reg_v, a0=a0_v, p0=p0_v, p1=p1_v, stationary=base_m, motion="translate", pivot=None, amount=0, amount_y=3
+    )
+    assert res_v.mode == "parametric"
+    assert res_v.theta_path[2] != (0, 0)
+
+
+def test_rotate_2d_coupling_audit_and_zero_motion_and_scoring_guards():
+    """Regression: rotate_2d reports coupling_check_executed=False/None, zero-amount exits cleanly, and scoring checks alpha/shapes."""
+    import pytest
+    from sprite_pipeline.coip.kinematic_recovery import compare_actor_flicker_end_to_end, evaluate_known_trajectory_ghosting
+    from sprite_pipeline.coip.prop_kinematics import rotate_2d
+
+    stage_size = (32, 32)
+    actor_col = (40, 90, 200, 255)
+    lever_col = (200, 160, 70, 255)
+    a0 = _rect_rgba(stage_size, (4, 10, 10, 24), actor_col)
+    p0 = _rect_rgba(stage_size, (15, 8, 17, 22), lever_col)
+    p1 = rotate_2d(split_prop(p0), pivot=(16, 22), degrees=30, supersample=4).render()
+    reg = [_make_obs(a0, p0), _make_obs(a0, p1)]
+
+    res_rot = reconstruct_kinematic_prop(
+        reg, a0=a0, p0=p0, p1=p1, stationary=None, motion="rotate_2d", pivot=(16, 22), amount=30
+    )
+    assert res_rot.recomposited_coupling_delta["coupling_check_executed"] is False
+    assert res_rot.recomposited_coupling_delta["coupling_regression"] is None
+
+    # Zero-motion guard for rotate_2d ignores non-zero amount_y
+    res_zero = reconstruct_kinematic_prop(
+        reg, a0=a0, p0=p0, p1=p0, stationary=None, motion="rotate_2d", pivot=(16, 22), amount=0, amount_y=5
+    )
+    assert res_zero.fallback_reason == "in_place_no_kinematics"
+
+    # evaluate_known_trajectory_ghosting catches transparent pixel on black static GT and invalid shifts
+    black_gt = _rect_rgba((8, 8), (2, 2, 5, 5), (0, 0, 0, 255))
+    blank_pred = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+    sc = evaluate_known_trajectory_ghosting([black_gt, black_gt], [black_gt, blank_pred])
+    assert sc["static_color_error_px"] == 16
+    assert sc["static_flicker_px"] == 16
+    with pytest.raises(ValueError, match="shifts"):
+        evaluate_known_trajectory_ghosting([black_gt, black_gt], [black_gt, black_gt], shifts=[(0, 0)])
+    with pytest.raises(ValueError, match="stage size"):
+        compare_actor_flicker_end_to_end([black_gt], [Image.new("RGBA", (10, 10), (0, 0, 0, 0))])
+
+
+
 
 
 

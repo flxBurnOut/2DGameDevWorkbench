@@ -1,10 +1,10 @@
 # Agent 预览与页面跟随
 
-Codex、Antigravity 和 WorkBuddy 共用展示目标与到达回执。配置与信任见[客户端接入](agent-clients.md)，验收用例见[客户端验收](agent-client-validation.md)。
+Codex、Antigravity、OpenCode 和 WorkBuddy 共用展示目标与到达回执。配置与信任见[客户端接入](agent-clients.md)，验收用例见[客户端验收](agent-client-validation.md)。
 
-## Codex 与 Antigravity 按需预览
+## Codex、Antigravity 与 OpenCode 按需预览
 
-这两个客户端可以直接无页面工作，不强制使用 WorkBuddy 的 `present_files`。要查看已保存事件时，用 `workbench_present({"eventId":"<事件 id>"})` 定位到 `/tools/interaction-event?event=<事件 id>`。同一页面已连接时复用它。当前没有页面时，先确认 `frontend.ready`，按需用 `workbench_start_frontend` 启动。通过宿主实际可用的浏览器打开返回的 `viewUrl`，或把链接交给用户。
+这些客户端可以直接无页面工作，不强制使用 WorkBuddy 的 `present_files`。要查看已保存事件时，用 `workbench_present({"eventId":"<事件 id>"})` 定位到 `/tools/interaction-event?event=<事件 id>`。同一页面已连接时复用它。当前没有页面时，先确认 `frontend.ready`，按需用 `workbench_start_frontend` 启动。通过宿主实际可用的浏览器打开返回的 `viewUrl`，或把链接交给用户。
 
 用 `workbench_get_frontend_context({requestId})` 确认到达，分别说明有链接、已到达或已看过图。只看首末图可直接用 `workbench_interaction_event` 的 `media="images"`。[事件查询与播放](agent-client-tools.md#交互事件)本身不会触发导航。
 

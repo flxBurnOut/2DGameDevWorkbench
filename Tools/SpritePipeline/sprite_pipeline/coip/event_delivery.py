@@ -81,7 +81,7 @@ def inspect_delivery(path: Path, *, playback=False):
             roles.append(("raw_observed", "raw_observed_comparator"))
         for role, key in roles:
             ref = manifest[key]
-            if ref["path"] != role + "/manifest.json":
+            if not isinstance(ref, dict) or ref.get("path") != role + "/manifest.json":
                 raise ValueError("轨道路径无效")
             track = json.loads(get(ref))
             if (track["role"] != role or track["format"] != "coip-role-playback-v1"
@@ -109,7 +109,18 @@ def inspect_delivery(path: Path, *, playback=False):
         if comparators:
             media["comparators"] = comparators
         if "merged_source" in manifest:
-            media["merged_source"] = manifest["merged_source"]
+            ms = manifest["merged_source"]
+            if ms not in (
+                "recomposited_dual_tracks",
+                "purified_merged_fallback",
+                "legacy_observed_foreground",
+            ):
+                raise ValueError("合体轨来源标记无效")
+            if (ms == "recomposited_dual_tracks" and manifest["verdict"] != PASS) or (
+                ms == "purified_merged_fallback" and manifest["verdict"] != FALLBACK
+            ):
+                raise ValueError("合体轨来源标记与门禁判定不一致")
+            media["merged_source"] = ms
         return dict(verdict=manifest["verdict"], stage=stage, applied_to_measured_tracks=False,
                     sha256=sha256_file(path), verified_files=len(seen)), preview, media
 
@@ -221,7 +232,7 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             base_background=tuple(matte["background"]),
             base_tolerance=matte["tolerance"],
         )
-        if recovery.get("applied_to_measured_tracks", False) is not False:
+        if recovery.get("applied_to_measured_tracks") is not False:
             raise ValueError("运动学重建不能写入测量层")
         recovered_layers = recovery["layers"]
         delivery_metrics = []
@@ -241,7 +252,9 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
         else:
             delivered_tracks = recovered_layers
             reasons = list(base_reasons) + list(v2_gate_reasons)
-            kinematic_audit["delivered_source"] = "kinematic_recovery"
+            kinematic_audit["delivered_source"] = (
+                "purified_merged_fallback" if reasons else "kinematic_recovery"
+            )
     else:
         kinematic_audit = {
             "applied_to_measured_tracks": False,
@@ -339,6 +352,11 @@ def publish(root, record, replay=None):
                 "tip_inset": spec.get("tip_inset", 0),
                 "base_on_top": spec.get("base_on_top", True),
                 "attachments": sorted(spec["attachments"]) if spec.get("attachments") else [],
+                **(
+                    {"attachment_boxes": {k: list(v) for k, v in spec["attachments"].items()}}
+                    if spec.get("attachments")
+                    else {}
+                ),
             }
         score = split_video(root, record["request"]["approval_token"], anchors, record["preview"]["ground"],
                             (spec["actor_dx"], spec["actor_dy"]), kinematics=kinematics)

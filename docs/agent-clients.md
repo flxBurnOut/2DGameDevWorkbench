@@ -42,7 +42,7 @@ node scripts/agent-mcp-config.mjs opencode
 
 ### OpenCode
 
-1. OpenCode V2 支持项目级 `.opencode/opencode.json`（与根目录 `opencode.json(c)` 合并时优先级更高），条目位于 `mcp.servers["2d-game-workbench"]`，采用 `type: "local"`、`protocol: "legacy"`，并通过 `environment.FORGE_MCP_HOST = "opencode"` 启用按需预览与原生图片块返回。见 [OpenCode MCP 配置](https://opencode.ai/docs/mcp-servers)。
+1. OpenCode V2 支持项目级 `.opencode/opencode.json`（与根目录 `opencode.json(c)` 合并时优先级更高），条目位于 `mcp.servers["2d-game-workbench"]`，采用 `type: "local"`、`protocol: "legacy"`，并通过 `environment.FORGE_MCP_HOST = "opencode"` 启用按需预览与原生图片块返回。OpenCode V2 默认启用 Code Mode（`codemode: true`），如需在原生工具列表中直接暴露工具，可在该服务器条目中设置 `"codemode": false`。见 [OpenCode MCP 配置](https://opencode.ai/docs/mcp-servers)。
 2. 配置保存后 OpenCode 会自动热重载（无需重启；必要时在对话中运行 `/reload`）。在项目根运行 `opencode mcp list` 或在界面执行 `/mcps` 确认状态为 `connected`。
 
 ### 验证连接与工具

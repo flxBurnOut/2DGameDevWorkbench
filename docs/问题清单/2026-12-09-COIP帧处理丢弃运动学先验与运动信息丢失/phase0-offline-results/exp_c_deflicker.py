@@ -26,6 +26,7 @@ from PIL import Image, ImageDraw
 import os
 REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "Tools" / "SpritePipeline"))
+sys.path.insert(0, str(REPO / "Tools" / "PixelProp"))
 
 from pixel_prop.quantize import oklab
 from sprite_pipeline.coip.backends.tokenhub_video import boundary_foreground, sprite_matte
@@ -268,7 +269,7 @@ def run_case(name: str, case_dir: Path, sub_dir: str) -> dict:
         instant=m_inst,
         naive_hyst=m_naive,
         motion_gated_hyst=m_gated,
-        board=str(board_path),
+        board=board_path.relative_to(OUT.parent).as_posix(),
     )
 
 

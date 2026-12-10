@@ -425,7 +425,7 @@ def run_case(name: str, case_dir: Path, sub_dir: str, out_prefix: str) -> dict:
         mean_prop_px_survival=round(sum(survival) / len(survival), 4),
         old_prop_px_f0_f24=[old_prop_px[0], old_prop_px[24]],
         new_prop_px_f0_f24=[new_prop_px[0], new_prop_px[24]],
-        board=str(board_path),
+        board=board_path.relative_to(OUT.parent).as_posix(),
     )
 
 

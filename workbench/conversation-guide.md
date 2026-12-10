@@ -39,5 +39,5 @@
 
 - **查询与校验**：找已有作品先查资产目录，查故障先查任务记录，内部 ID 从查询结果获取。遇到不熟悉的能力先看 schema，会话内可复用已确认 schema；纯讨论和只读查询不建任务。
 - **异步与付费恢复**　交互事件按原 `id` 和 `revision` 继续，普通任务按原 `taskId` 或 `jobId` 查询。付费提交结果不明时只核对回执和恢复原作业，禁止另开请求补发。
-- **宿主预览**　WorkBuddy 首条消息执行[会话预览协议](../docs/agent-preview-follow.md)。Codex 和 Antigravity 可无页面运行，用户要看结果时用 `workbench_present` 精确定位，用 `workbench_get_frontend_context` 核对到达。没有可用页面就提供链接。不要假定宿主有 `present_files`。
+- **宿主预览**　WorkBuddy 首条消息执行[会话预览协议](../docs/agent-preview-follow.md)。Codex、Antigravity 和 OpenCode 可无页面运行，用户要看结果时用 `workbench_present` 精确定位，用 `workbench_get_frontend_context` 核对到达。没有可用页面就提供链接。不要假定宿主有 `present_files`。
 - **简洁汇报**：完成时说明实际达成的阶段（候选生成、采用、导出或引擎验证）、可用预览或文件，以及尚未验证的关键项；技术 ID、原始日志和完整 JSON 仅在排错或用户需要时展开。

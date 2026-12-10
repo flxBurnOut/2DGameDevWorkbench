@@ -8,7 +8,7 @@
 | 关联问题 | `COIP-01` |
 | 基准提交 | `b7e5e61c4fdb`（零生产代码修改、零 API 费用） |
 | 数据来源 | `COIP-all-art` 既有 25 帧原生解码原片与 SAM 2.1 掩码（`B/14`、`B/18`、`B/19`） |
-| 归档产物 | 解压目录：[phase0-offline-results/](./phase0-offline-results/) · 完整打包：[phase0-offline-results.zip](./phase0-offline-results.zip)（1.1 MB） |
+| 归档产物 | [phase0-offline-results/](./phase0-offline-results/)（含全部脚本、JSON 与对比图） |
 
 ---
 

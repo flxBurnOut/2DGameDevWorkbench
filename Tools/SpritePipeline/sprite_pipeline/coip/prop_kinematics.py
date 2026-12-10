@@ -310,11 +310,11 @@ def hinge_swing(parts: PropParts, *, pivot: int, extent: int,
         mask = moved.getchannel("A")
         if not ImageChops.darker(mask, silhouette).getbbox():
             raise ValueError(f"attachment {name!r} misses the panel")
-        if ImageChops.darker(mask, base_mask).getbbox():
+        if parts.base_on_top and ImageChops.darker(mask, base_mask).getbbox():
             if not clip_attachments_to_base:
                 raise ValueError(f"attachment {name!r} would be occluded")
             mask = ImageChops.subtract(mask, base_mask)
-            if not mask.getbbox():
+            if not mask.getbbox() or not ImageChops.darker(mask, silhouette).getbbox():
                 raise ValueError(f"attachment {name!r} would be occluded")
             moved = Image.composite(moved, blank, mask)
         if ImageChops.darker(mask, occupied_attachments).getbbox():
@@ -360,9 +360,15 @@ def hinge_sweep_candidates(
     if bottom - top <= 2 * tip_inset:
         raise ValueError("hinge would clip or collapse the panel")
 
+    min_extent = -pivot
+    max_extent = oriented_body.width - 1 - pivot
+    clamped_start = max(min_extent, min(max_extent, start_extent))
+    clamped_end = max(min_extent, min(max_extent, end_extent))
     step = 1 if end_extent >= start_extent else -1
+    if (clamped_end - clamped_start) * step < 0:
+        return []
     candidates: list[tuple[int, Image.Image]] = []
-    for extent in range(start_extent, end_extent + step, step):
+    for extent in range(clamped_start, clamped_end + step, step):
         if extent == 0:
             continue
         try:

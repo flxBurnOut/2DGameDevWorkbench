@@ -137,6 +137,13 @@ try {
     assert.equal(dup.colors, null);
     assert.match(dup.error, /重复/);
     assert.match(freezeBlocker({ ...baseDraft, approved_new_colors: dup.colors }, preview, dup.error).message, /重复/);
+
+    // >64 unique colors blocks freeze cleanly on client side
+    const tooMany = Array.from({ length: 65 }, (_, i) => '#' + i.toString(16).padStart(6, '0')).join(', ');
+    const overLimit = parseApprovedColorsInput(tooMany);
+    assert.equal(overLimit.colors, null);
+    assert.match(overLimit.error, /64/);
+    assert.match(freezeBlocker({ ...baseDraft, approved_new_colors: overLimit.colors }, preview, overLimit.error).message, /64/);
   });
   test('event picker binds the current asset revision, reports rejection, and accepts the next selection', async () => {
     const previous = globalThis.fetch;

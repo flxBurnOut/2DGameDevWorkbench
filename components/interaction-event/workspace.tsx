@@ -262,6 +262,13 @@ export function EventWorkspace() {
   }, []);
   useEffect(() => {
     if (!refKey || (event && event.state !== 'draft')) return;
+    if (
+      draft.motion !== 'in_place' &&
+      draft.terminal &&
+      (parsedColors.error || !draft.approved_new_colors?.length)
+    ) {
+      return;
+    }
     const request = new AbortController();
     const current = ++generation.current;
     const update = setTimeout(() => {
@@ -281,7 +288,7 @@ export function EventWorkspace() {
       request.abort();
       clearTimeout(update);
     };
-  }, [refKey, event, draft]);
+  }, [refKey, event, draft, parsedColors.error]);
   useEffect(() => {
     if (
       !event ||
@@ -521,7 +528,7 @@ export function EventWorkspace() {
         {event?.result ? (
           <div className="ev-delivered">
             <h2>{draft.intent}</h2>
-            <Playback event={event} onError={setError} />
+            <Playback key={event.id} event={event} onError={setError} />
           </div>
         ) : (
           <div className="ev-layout">
@@ -591,6 +598,11 @@ export function EventWorkspace() {
                       value={draft.motion}
                       onChange={(e) => {
                         setColorInput('');
+                        setArt((prev) => ({
+                          ...prev,
+                          terminal: undefined,
+                          surface_reference: undefined,
+                        }));
                         edit({
                           motion: e.target.value as Draft['motion'],
                           terminal: null,
@@ -611,7 +623,7 @@ export function EventWorkspace() {
                       ))}
                     </select>
                   </label>
-                  {slider('gap', '站位间距', 64, -16)}
+                  {draft.side !== 'stage' && slider('gap', '站位间距', 64, -16)}
                   {draft.motion !== 'in_place' ? (
                     <>
                       {slider(
@@ -944,6 +956,7 @@ export function EventWorkspace() {
                               ? source(art.surface_reference)
                               : null,
                             moving: null,
+                            attachments: null,
                           })
                         }
                       >

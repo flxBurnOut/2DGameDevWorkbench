@@ -285,6 +285,7 @@ try {
     { ...submit.spec, base_on_top: 'yes' },
     { ...submit.spec, side: 'bottom' },
     { ...submit.spec, approved_new_colors: [] },
+    { ...submit.spec, approved_new_colors: [[1, 2, 3], [1, 2, 3]] },
     { ...submit.spec, approved_new_colors: [[300, 0, 0]] },
     { ...submit.spec, approved_new_colors: [[1, 2]] },
     { ...submit.spec, attachments: { '  ': [0, 0, 1, 1] } },

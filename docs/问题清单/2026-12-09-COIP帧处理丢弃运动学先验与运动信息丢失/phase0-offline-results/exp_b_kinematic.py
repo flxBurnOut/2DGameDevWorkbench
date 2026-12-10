@@ -329,7 +329,7 @@ def run_door_case(name: str, case_dir: Path, sub_dir: str) -> dict:
         occlusion_hole_px_old_total=old_holes_total,
         occlusion_hole_px_new_total=new_holes_total,
         occlusion_hole_px_f14_old=int(np.sum(cand_masks[path[14]] & (np.array(actors[14])[:, :, 3] > 0) & (~(np.array(old_props[14])[:, :, 3] > 0)))),
-        board=str(board_path),
+        board=board_path.relative_to(OUT.parent).as_posix(),
     )
 
 
@@ -406,7 +406,7 @@ def run_crate_case(name: str, case_dir: Path, sub_dir: str, smooth_w: float) -> 
         new_max_gap_px=int(max(new_gaps)),
         old_pen_gt2=old_pen,
         new_pen_gt2=new_pen,
-        board=str(board_path) if smooth_w == 0.0 else None,
+        board=board_path.relative_to(OUT.parent).as_posix() if smooth_w == 0.0 else None,
     )
 
 
@@ -655,7 +655,7 @@ def run_lever_case(case_dir: Path, sub_dir: str) -> dict:
             and min(new_end_prop_iou) >= 0.88
             and max_consec_low <= 3
         ),
-        board=str(board_path),
+        board=board_path.relative_to(OUT.parent).as_posix(),
     )
 
 

@@ -317,5 +317,39 @@ try {
   assert.equal(inspectedEvent.candidates[0].kind, 'event');
   assert.equal(inspectedEvent.candidates[0].status, 'material');
   assert.equal(inspectedEvent.candidates[0].metadata.verdict, 'PASS_DUAL_TRACK');
+
+  // Negative check: kinematic_reconstruction.applied_to_measured_tracks=true must fail event validation
+  const badMeasZip = new JSZip();
+  const badMeasurements = Buffer.from(JSON.stringify({
+    applied_to_measured_tracks: false,
+    accounts: { Pre_Calibration: [], Post_L1: [], after_local_repair: [] },
+    reasons: [],
+    kinematic_reconstruction: { applied_to_measured_tracks: true },
+  }));
+  const badOuterFiles = evOuterFiles.map(([name, data, role, mime]) =>
+    name === 'measurements.json' ? [name, badMeasurements, role, mime] : [name, data, role, mime],
+  );
+  for (const [name, data] of badOuterFiles) badMeasZip.file(evPrefix + name, data);
+  badMeasZip.file('forge-assets.json', Buffer.from(JSON.stringify({
+    format: 'forge-asset-archive',
+    version: 1,
+    packageId: 'pkg-event-bad-kr',
+    exportedAt: '2026-12-10T00:00:00Z',
+    entries: [{
+      key: 'event/raw-comparator-event-12345678',
+      kind: 'event',
+      title: 'bad-kr-event',
+      files: badOuterFiles.map(([name, data, role, mime]) => ({
+        path: evPrefix + name,
+        role,
+        bytes: data.length,
+        mime,
+        sha256: sha(data),
+      })),
+    }],
+  })));
+  const inspectedBadKr = await inspect(await zipBytes(badMeasZip), 'bad-kr-event.zip');
+  assert.notEqual(inspectedBadKr.candidates[0]?.status, 'material');
+
   console.log('Package core passed: mixed/legacy archives, missing parameters/media, grouped objects, exact playback, source/Godot wrappers, hash/path/duplicate/link defenses, atomic/idempotent commit, interrupted lock recovery, and event raw_observed_comparator.');
 } finally { await rm(root, { recursive: true, force: true }); }

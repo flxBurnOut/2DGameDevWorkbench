@@ -2862,7 +2862,7 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false,
+          "coupling_regression": true,
           "grasp_frames": [
             4,
             5,
@@ -2887,7 +2887,9 @@
             14
           ],
           "grasp_max_obs_body_gap_px": 0,
-          "grasp_max_cand_body_gap_px": 4
+          "grasp_max_cand_body_gap_px": 4,
+          "candidate_delta_detach_gt2": 4,
+          "candidate_delta_pen_gt2": -4
         },
         "door_grasp_and_handle_audit": {
           "handle_row_y": 82,
@@ -4006,7 +4008,7 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false,
+          "coupling_regression": true,
           "grasp_frames": [
             6,
             7,
@@ -4028,7 +4030,9 @@
             16
           ],
           "grasp_max_obs_body_gap_px": 2,
-          "grasp_max_cand_body_gap_px": 6
+          "grasp_max_cand_body_gap_px": 6,
+          "candidate_delta_detach_gt2": 0,
+          "candidate_delta_pen_gt2": 0
         },
         "door_grasp_and_handle_audit": {
           "handle_row_y": 82,
@@ -4380,8 +4384,8 @@
           "new_detach_gt2": 17,
           "delta_detach_gt2": 0,
           "old_pen_gt2": 0,
-          "new_pen_gt2": 8,
-          "delta_pen_gt2": 8,
+          "new_pen_gt2": 3,
+          "delta_pen_gt2": 3,
           "old_max_gap_px": 32,
           "new_max_gap_px": 32,
           "delta_max_gap_px": 0,

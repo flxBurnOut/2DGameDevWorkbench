@@ -516,3 +516,78 @@ def test_stone_pressure_plate_normal_entry_parity_and_localized_change_guards(wo
         with zipfile.ZipFile(pkg_path) as zf:
             p_s1 = Image.open(io.BytesIO(zf.read("prop-terminal.png"))).convert("RGBA")
         assert p_s1.tobytes() == prop_end.tobytes()
+
+
+def test_event_stage_bounds_dirty_transparent_rgb_and_in_place_colors(workspace):
+    """Regression: side=stage validates ground bounds, localized diff ignores alpha=0 RGB, in_place rejects approved_new_colors."""
+    def encode_png(im: Image.Image) -> str:
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+    def bind_ref(item: dict) -> dict:
+        return {k: item[k] for k in ("sha256", "version", "box", "part")}
+
+    actor = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    ImageDraw.Draw(actor).rectangle((4, 10, 10, 24), fill=(50, 90, 200, 255))
+    prop = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    ImageDraw.Draw(prop).rectangle((16, 16, 24, 24), fill=(150, 110, 70, 255))
+
+    # Build a translated terminal with approved color inside ROI AND dirty RGB (255,255,255,0) outside ROI
+    term = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    ImageDraw.Draw(term).rectangle((18, 16, 26, 24), fill=(150, 110, 70, 255))
+    term.putpixel((22, 20), (240, 200, 40, 255))
+    term.putpixel((2, 2), (255, 255, 255, 0))
+
+    a_ref = workspace.handle(Command(operation="reference", role="actor", png=encode_png(actor)))
+    p_ref = workspace.handle(Command(operation="reference", role="prop", png=encode_png(prop)))
+    t_ref = workspace.handle(Command(operation="reference", role="terminal", png=encode_png(term)))
+
+    # 1) Dirty RGB behind alpha=0 must pass localized appearance validation
+    valid_spec = EventSpec.model_validate({
+        "actor": bind_ref(a_ref),
+        "prop": bind_ref(p_ref),
+        "terminal": {**bind_ref(t_ref), "box": [22, 20, 23, 21], "part": None},
+        "intent": "push and glow",
+        "motion": "translate",
+        "gap": 0,
+        "amount": 2,
+        "side": "stage",
+        "size": [32, 32],
+        "ground": 25,
+        "approved_new_colors": [[240, 200, 40]],
+    })
+    images, meta = stage_images(workspace.refs, valid_spec)
+    assert meta["ground"] == 25 and images["prop-end"].getpixel((22, 20)) == (240, 200, 40, 255)
+
+    # 2) Out-of-bounds ground with side=stage must be rejected before freeze/submit
+    for bad_ground in (-5, 33):
+        bad_spec = EventSpec.model_validate({
+            "actor": bind_ref(a_ref),
+            "prop": bind_ref(p_ref),
+            "intent": "push",
+            "motion": "translate",
+            "gap": 0,
+            "amount": 2,
+            "side": "stage",
+            "size": [32, 32],
+            "ground": bad_ground,
+        })
+        with pytest.raises(ValueError, match="地平线"):
+            stage_images(workspace.refs, bad_spec)
+
+    # 3) in_place with approved_new_colors must be rejected cleanly
+    bad_in_place = EventSpec.model_validate({
+        "actor": bind_ref(a_ref),
+        "prop": bind_ref(p_ref),
+        "terminal": bind_ref(t_ref),
+        "intent": "light",
+        "motion": "in_place",
+        "gap": 0,
+        "side": "stage",
+        "size": [32, 32],
+        "approved_new_colors": [[240, 200, 40]],
+    })
+    with pytest.raises(ValueError, match="原位切换"):
+        stage_images(workspace.refs, bad_in_place)
+

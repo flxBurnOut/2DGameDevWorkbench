@@ -39,7 +39,15 @@ export function Playback({
   useEffect(() => {
     const ctrl = new AbortController();
     void eventCall<Media>({ operation: 'playback', id: event.id }, ctrl.signal)
-      .then(setMedia)
+      .then((data) => {
+        if (!ctrl.signal.aborted) {
+          cursor.current = 0;
+          setFrame(0);
+          setCompare(false);
+          setRawCompare(false);
+          setMedia(data);
+        }
+      })
       .catch((err) => {
         if (!ctrl.signal.aborted) onError(err.message);
       });
@@ -67,7 +75,12 @@ export function Playback({
   if (!media) return <p>正在核对交付包与帧序…</p>;
   const tracks = media.tracks;
   const rawObserved = media.comparators?.raw_observed;
-  const showingRaw = Boolean(rawCompare && rawObserved && rawObserved[frame]);
+  const hasRawObserved = Boolean(rawObserved && rawObserved.length > 0);
+  const showingRaw = Boolean(rawCompare && hasRawObserved && rawObserved?.[frame]);
+  const fallbackNote =
+    media.merged_source === 'purified_merged_fallback'
+      ? '交付时播放净化后的透明合体降级轨，结束后切回独立物件终态。'
+      : '交付时播放合体降级轨，结束后切回独立物件终态。';
   return (
     <div className="ev-result">
       <div className="ev-line">
@@ -79,7 +92,7 @@ export function Playback({
       {fallback && (
         <p className="ev-warning">
           {result.reasons.map((reason) => messages[reason] || reason).join(' ')}{' '}
-          交付时播放净化后的透明合体降级轨，结束后切回独立物件终态。
+          {fallbackNote}
         </p>
       )}
       {showingRaw && (
@@ -143,49 +156,51 @@ export function Playback({
           s
         </span>
       </div>
-      <div className="ev-actions">
-        {!fallback && (
-          <>
+      {(!fallback || hasRawObserved) && (
+        <div className="ev-actions">
+          {!fallback && (
+            <>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={actor}
+                  disabled={compare || rawCompare}
+                  onChange={(e) => setActor(e.target.checked)}
+                />{' '}
+                角色轨
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={prop}
+                  disabled={compare || rawCompare}
+                  onChange={(e) => setProp(e.target.checked)}
+                />{' '}
+                物件轨
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={compare}
+                  disabled={rawCompare}
+                  onChange={(e) => setCompare(e.target.checked)}
+                />{' '}
+                合体预览（与导出预览一致）
+              </label>
+            </>
+          )}
+          {hasRawObserved && (
             <label>
               <input
                 type="checkbox"
-                checked={actor}
-                disabled={compare || rawCompare}
-                onChange={(e) => setActor(e.target.checked)}
+                checked={rawCompare}
+                onChange={(e) => setRawCompare(e.target.checked)}
               />{' '}
-              角色轨
+              查看未净化原始观测（仅供证据对照，非交付成品）
             </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={prop}
-                disabled={compare || rawCompare}
-                onChange={(e) => setProp(e.target.checked)}
-              />{' '}
-              物件轨
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={compare}
-                disabled={rawCompare}
-                onChange={(e) => setCompare(e.target.checked)}
-              />{' '}
-              合体预览（与导出预览一致）
-            </label>
-          </>
-        )}
-        {rawObserved && (
-          <label>
-            <input
-              type="checkbox"
-              checked={rawCompare}
-              onChange={(e) => setRawCompare(e.target.checked)}
-            />{' '}
-            查看未净化原始观测（仅供证据对照，非交付成品）
-          </label>
-        )}
-      </div>
+          )}
+        </div>
+      )}
       <div className="ev-actions">
         <button
           className="wb-button wb-primary"
@@ -214,6 +229,18 @@ export function Playback({
             <pre>{JSON.stringify(data, null, 2)}</pre>
           </div>
         ))}
+        {media.measurements.kinematic_reconstruction && (
+          <div>
+            <h3>kinematic_reconstruction</h3>
+            <pre>
+              {JSON.stringify(
+                media.measurements.kinematic_reconstruction,
+                null,
+                2,
+              )}
+            </pre>
+          </div>
+        )}
       </details>
     </div>
   );

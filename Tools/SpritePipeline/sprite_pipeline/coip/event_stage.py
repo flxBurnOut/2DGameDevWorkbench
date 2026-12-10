@@ -211,6 +211,8 @@ def stage_images(refs: References, spec: EventSpec):
     prop_source_size = prop.size
     if spec.approved_new_colors is not None and spec.terminal is None:
         raise ValueError("声明核准的新颜色时须提供终态参考图与变化区域")
+    if spec.approved_new_colors is not None and spec.motion == "in_place":
+        raise ValueError("原位切换无需声明局部改色核准色")
     if spec.terminal and spec.motion != "in_place" and not spec.approved_new_colors:
         raise ValueError("几何运动叠加局部外观变化须声明核准的新颜色")
     prop_masks = {"target": target}
@@ -227,6 +229,8 @@ def stage_images(refs: References, spec: EventSpec):
         start = merge_layers(actor, prop)
         offsets = [(0, 0), (0, 0)]
         ground = spec.ground if spec.ground is not None else max(actor.getbbox()[3], prop.getbbox()[3])
+        if not 0 <= ground <= h:
+            raise ValueError("地平线超出舞台范围")
     else:
         if spec.motion == "translate":
             stage_motion = (spec.amount, spec.amount_y)
@@ -301,7 +305,11 @@ def stage_images(refs: References, spec: EventSpec):
             raise ValueError("核准的新颜色不能与物件初态已有颜色重复")
         geom_arr = np.array(end.convert("RGBA"), dtype=np.uint8)
         term_arr = np.array(terminal_stage.convert("RGBA"), dtype=np.uint8)
-        diff_mask = np.any(term_arr != geom_arr, axis=2)
+        geom_vis = geom_arr[:, :, 3] > 0
+        term_vis = term_arr[:, :, 3] > 0
+        diff_mask = (term_vis != geom_vis) | (
+            term_vis & np.any(term_arr[:, :, :3] != geom_arr[:, :, :3], axis=2)
+        )
         reg_b = np.array(change_region) > 127
         base_b = np.array(visible_mask(parts.base)) > 127
         if np.any(diff_mask & (~reg_b) & base_b):
@@ -334,7 +342,10 @@ def stage_images(refs: References, spec: EventSpec):
         if not spec.moving:
             final_target = place_on_canvas(prop_masks["target"], spec.size, (spec.amount, spec.amount_y))
         else:
-            target_body = ImageChops.darker(prop_masks["target"], visible_mask(parts.body))
+            moving_vis = visible_mask(parts.body)
+            for att_im in parts.attachments.values():
+                moving_vis = ImageChops.lighter(moving_vis, visible_mask(att_im))
+            target_body = ImageChops.darker(prop_masks["target"], moving_vis)
             target_base = ImageChops.darker(prop_masks["target"], visible_mask(parts.base))
             moved_target = place_on_canvas(target_body, spec.size, (spec.amount, spec.amount_y))
             if spec.base_on_top:

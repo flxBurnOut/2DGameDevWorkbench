@@ -136,6 +136,14 @@ export function parseApprovedColorsInput(raw: string): ParsedApprovedColors {
       error: '核准色不能重复：' + duplicateTokens.join(', '),
     };
   }
+  if (triples.length > 64) {
+    return {
+      colors: null,
+      invalidTokens,
+      duplicateTokens,
+      error: `核准色最多支持 64 种（当前 ${triples.length} 种）`,
+    };
+  }
   return {
     colors: triples.length > 0 ? triples : null,
     invalidTokens,
@@ -223,7 +231,10 @@ export type Media = {
     | 'legacy_observed_foreground'
     | null;
   terminal: string;
-  measurements: { accounts: Record<string, unknown> };
+  measurements: {
+    accounts: Record<string, unknown>;
+    kinematic_reconstruction?: Record<string, unknown>;
+  };
 };
 export type Recent = {
   items: { id: string; title: string; state: string }[];

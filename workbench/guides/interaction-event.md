@@ -30,7 +30,7 @@
 ## 看图与交付
 
 - 在 MCP 上用 `media="images"` 读取 PNG 内容块，按 `images` 中的角色与顺序解释。只查状态可用 `media="metadata"`。需要原始 JSON 时用 `media="raw"`。这些显示参数只在 MCP 层生效，不写入 `spec`。
-- 要展示已保存事件，用 `workbench_present({eventId})`，值取返回的 `id`。检查 `workbench_get_frontend_context({requestId})`，仅 `displayed` 代表页面已到达。Codex 与 Antigravity 可按需使用宿主浏览器或提供精确链接。尊重暂停、关闭和未保存编辑。
+- 要展示已保存事件，用 `workbench_present({eventId})`，值取返回的 `id`。检查 `workbench_get_frontend_context({requestId})`，仅 `displayed` 代表页面已到达。Codex、Antigravity 与 OpenCode 可按需使用宿主浏览器或提供精确链接。尊重暂停、关闭和未保存编辑。
 - 完成后先看 `result.verdict`。用 `playback` 加 `id`、`media="images"`、`track="merged"` 按顺序看合体帧，末尾单列的 `terminal` 是物件终态。仅 `PASS_DUAL_TRACK` 再分别看 `actor` 和 `prop`。遇到 `FALLBACK_MERGED` 说明 `result.reasons`，交互期间只播放合体轨，结束后交接独立终态。仅拿到文字时明确说尚未目视。
 - 按 `visual-review` 复核动作、交接与遮挡。分开报告 `Pre_Calibration`、`Post_L1`、`after_local_repair` 及交付审计 `kinematic_reconstruction`（若存在，核对 `delivered_source`、`visible_region_fidelity`、`occlusion_coverage` 与 `fallback_audit`；交付门禁退步时自动回退至 `after_local_repair_fallback`）。真实视频无被遮挡真值时 `recovery_accuracy` 保持 `unknown`。局修与运动学重建均须保持 `applied_to_measured_tracks=false`。未知值不补零。
 - 用 `result.assetId` 定位[实际播放包](../../docs/asset-packages.md#交互事件包)。资产清单仅供核对，用户可在事件页或资产库下载。普通 Godot 安装器不接收此包。接入目标游戏见[双节点交接](../../docs/godot-delivery.md#交互事件播放包)。

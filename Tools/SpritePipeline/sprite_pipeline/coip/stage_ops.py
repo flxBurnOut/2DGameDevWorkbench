@@ -121,11 +121,12 @@ def compose_stage(actor: ImageSource, prop: ImageSource, *, size: XY, motion: XY
     aw, ah = ab[2] - ab[0], ab[3] - ab[1]
     pw, ph = pb[2] - pb[0], pb[3] - pb[1]
     if actor_side == "top":
-        total_h = ah + ph + gap
+        min_rel_top = min(-ph, -ph - gap - ah)
+        max_rel_bottom = max(0, -ph - gap)
         if ground_y is None:
-            ground_y = top + total_h if dy > 0 else h - bottom
+            ground_y = top - min_rel_top if dy > 0 else (h - bottom) - max_rel_bottom
         integers(ground_y)
-        if ground_y - total_h < top or ground_y > h - bottom:
+        if ground_y + min_rel_top < top or ground_y + max_rel_bottom > h - bottom:
             raise ValueError("sprites do not fit at the requested ground line")
         pair_w = max(aw, pw)
         spare = w - right - left - pair_w

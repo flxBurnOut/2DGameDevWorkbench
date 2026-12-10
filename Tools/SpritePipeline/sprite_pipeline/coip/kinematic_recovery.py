@@ -36,6 +36,8 @@ def _normalize_palette(colors: Collection[RGB] | np.ndarray) -> tuple[set[RGB], 
     if isinstance(colors, np.ndarray):
         if colors.ndim != 2 or colors.shape[1] != 3 or colors.shape[0] == 0:
             raise ValueError("c_guard must be a nonempty collection of RGB triples")
+        if np.any((colors < 0) | (colors > 255)):
+            raise ValueError("RGB channels must be in 0..255")
         pal_set = {(int(r), int(g), int(b)) for r, g, b in colors}
     else:
         pal_set = set()
@@ -363,13 +365,13 @@ def purify_and_project_hd_frame(
     else:
         base_ext_fg = np.array(boundary_foreground(hd, base_bg, int(base_tolerance))) > 127
         base_ext_bg = ~base_ext_fg
-        perim_total = 2 * (hd.width + hd.height) - 4
-        perim_bg = (
-            int(np.sum(base_ext_bg[0, :]))
-            + int(np.sum(base_ext_bg[-1, :]))
-            + int(np.sum(base_ext_bg[1:-1, 0]))
-            + int(np.sum(base_ext_bg[1:-1, -1]))
-        )
+        perim_mask = np.zeros(base_ext_bg.shape, dtype=bool)
+        perim_mask[0, :] = True
+        perim_mask[-1, :] = True
+        perim_mask[:, 0] = True
+        perim_mask[:, -1] = True
+        perim_total = int(np.sum(perim_mask))
+        perim_bg = int(np.sum(base_ext_bg & perim_mask))
         base_border_support = perim_bg / max(1, perim_total)
         if base_border_support >= 0.5:
             bg_use = base_bg
@@ -399,7 +401,7 @@ def purify_and_project_hd_frame(
                 background_used_source = "observed_border_fallback"
             else:
                 gap = int(obs_key.palette_gap) if obs_key.palette_gap is not None else 8
-                tol_use = max(4, min(int(base_tolerance), max(4, gap // 2)))
+                tol_use = max(0, min(int(base_tolerance), gap // 2))
                 background_used_source = "observed_border_conservative"
             ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
             fg_clean = ~(ext_bg | holes_bg)
@@ -824,10 +826,18 @@ def _build_hinge_candidates(
             )
         donor_surf_ref = surface_reference.convert("RGBA") if (donor_img is p0 and surface_reference is not None) else None
         donor_start_ext = signed_extent(span0, donor_pivot)
-        if target_ext > 0 and donor_sp[1] - 1 > donor_pivot:
+        if donor_img is p1 and target_ext > 0 and donor_sp[1] - 1 > donor_pivot:
             donor_target_ext = donor_sp[1] - 1 - donor_pivot
-        elif target_ext < 0 and donor_sp[0] < donor_pivot:
+        elif donor_img is p1 and target_ext < 0 and donor_sp[0] < donor_pivot:
             donor_target_ext = donor_sp[0] - donor_pivot
+        elif donor_img is p0:
+            target_edge = pivot_coord + target_ext
+            if target_ext > 0 and target_edge > donor_pivot:
+                donor_target_ext = target_edge - donor_pivot
+            elif target_ext < 0 and target_edge < donor_pivot:
+                donor_target_ext = target_edge - donor_pivot
+            else:
+                donor_target_ext = target_ext
         else:
             donor_target_ext = target_ext
         sign = 1 if donor_target_ext > 0 else -1
@@ -935,16 +945,21 @@ def _signed_coupling_gap(
     *,
     amount: int,
     amount_y: int,
+    axis_idx: int | None = None,
+    actor_on_neg_side: bool | None = None,
 ) -> int | None:
     ab = actor_im.getbbox()
     pb = prop_im.getbbox()
     if ab is None or pb is None:
         return None
-    if abs(amount) >= abs(amount_y):
-        if amount >= 0:
+    use_x = (axis_idx == 0) if axis_idx is not None else (abs(amount) >= abs(amount_y))
+    if use_x:
+        on_neg = actor_on_neg_side if actor_on_neg_side is not None else (amount >= 0)
+        if on_neg:
             return int(pb[0] - (ab[2] - 1))
         return int(ab[0] - (pb[2] - 1))
-    if amount_y >= 0:
+    on_neg = actor_on_neg_side if actor_on_neg_side is not None else (amount_y >= 0)
+    if on_neg:
         return int(pb[1] - (ab[3] - 1))
     return int(ab[1] - (pb[3] - 1))
 
@@ -1070,6 +1085,13 @@ def _evaluate_hinge_grasp_coupling(
     prev_lead = lead_0
     max_obs_gap_in_grasp: int | None = None
     max_cand_gap_in_grasp: int | None = None
+    obs_gap_0, _, _ = _band_axis_empty_gap(
+        actor_masks[0],
+        (np.array(old_props[0].convert("RGBA"), dtype=np.uint8)[:, :, 3] > 0) & (~stat_m),
+        actor_on_neg_side=actor_on_neg_side,
+        axis_idx=axis_idx,
+    )
+    started_in_contact = obs_gap_0 is not None and obs_gap_0 <= 2
 
     for t in range(n_frames):
         am = actor_masks[t]
@@ -1096,7 +1118,7 @@ def _evaluate_hinge_grasp_coupling(
         )
 
         if not first_contact_seen:
-            if extended and obs_gap is not None and obs_gap <= 2:
+            if (extended or started_in_contact) and obs_gap is not None and obs_gap <= 2:
                 first_contact_seen = True
             else:
                 prev_lead = lead_t
@@ -1197,7 +1219,8 @@ def reconstruct_kinematic_prop(
     actors = [obs.measured.actor for obs in registered]
 
     # Guardrail: in_place or zero motion -> immediate honest fallback (zero brightness interpolation!)
-    if motion == "in_place" or (amount == 0 and amount_y == 0):
+    is_zero_motion = (amount == 0 and amount_y == 0) if motion == "translate" else (amount == 0)
+    if motion == "in_place" or is_zero_motion:
         return KinematicPropResult(
             mode="sam_fallback",
             fallback_reason="in_place_no_kinematics",
@@ -1280,7 +1303,7 @@ def reconstruct_kinematic_prop(
                 else:
                     rgb_err = 0.0 if (not np.any(fg_m) and not np.any(cm_vt)) else 1.0
                 costs[t, k] = (1.0 - iou) + 0.35 * rgb_err
-        path = _viterbi_1d(costs, smooth_w=0.0, mono_penalty=0.0)
+        path = _viterbi_1d(costs, smooth_w=0.005, mono_penalty=0.002)
 
     elif motion == "hinge_swing":
         thetas, cands, applied_attachments, used_surface_ref = _build_hinge_candidates(
@@ -1369,6 +1392,20 @@ def reconstruct_kinematic_prop(
     old_gaps: list[int] = []
     cand_gaps: list[int] = []
 
+    coupling_axis_idx = (
+        (1 if axis == "horizontal" else 0)
+        if motion == "hinge_swing"
+        else (0 if abs(amount) >= abs(amount_y) else 1)
+    )
+    a0_m_init = np.array(a0_rgba)[:, :, 3] > 0
+    p0_m_init = np.array(p0_rgba)[:, :, 3] > 0
+    if np.any(a0_m_init) and np.any(p0_m_init):
+        a0_axis_c = np.nonzero(a0_m_init)[1 if coupling_axis_idx == 0 else 0]
+        p0_axis_c = np.nonzero(p0_m_init)[1 if coupling_axis_idx == 0 else 0]
+        coupling_actor_on_neg = bool(float(np.mean(a0_axis_c)) <= float(np.mean(p0_axis_c)))
+    else:
+        coupling_actor_on_neg = None
+
     for t in range(n_frames):
         vt = vt_masks[t]
         fg_vt = obs_fg_vt_masks[t]
@@ -1394,8 +1431,25 @@ def reconstruct_kinematic_prop(
         old_bg_intrusion += int(np.sum(old_pm & bg_in_vt))
         cand_bg_intrusion += int(np.sum(new_pm & bg_in_vt))
 
-        og = _signed_coupling_gap(actors[t], old_props[t], amount=amount, amount_y=amount_y)
-        ng = _signed_coupling_gap(actors[t], chosen_props[t], amount=amount, amount_y=amount_y)
+        og = _signed_coupling_gap(
+            actors[t],
+            old_props[t],
+            amount=amount,
+            amount_y=amount_y,
+            axis_idx=coupling_axis_idx,
+            actor_on_neg_side=coupling_actor_on_neg,
+        )
+        # Compare candidate prop against old_props on the same exclusive (actor-unoccluded)
+        # pixel space so successful amodal occlusion recovery is never misclassified as penetration.
+        cand_vis_excl = Image.fromarray(((new_pm & (~am)).astype(np.uint8) * 255), mode="L")
+        ng = _signed_coupling_gap(
+            actors[t],
+            cand_vis_excl,
+            amount=amount,
+            amount_y=amount_y,
+            axis_idx=coupling_axis_idx,
+            actor_on_neg_side=coupling_actor_on_neg,
+        )
         if og is not None:
             old_gaps.append(og)
         if ng is not None:
@@ -1431,18 +1485,28 @@ def reconstruct_kinematic_prop(
     # Whole-sequence honest fallback decision (NEVER mix parametric & SAM per frame!)
     fallback_reason: str | None = None
     coupling_check_executed = motion in ("translate", "hinge_swing")
-    coupling_regression: bool | None = False if coupling_check_executed else None
+    has_translate_coupling_reg = motion == "translate" and (
+        cand_detach_gt2 > old_detach_gt2 or cand_pen_gt2 > old_pen_gt2
+    )
+    has_hinge_coupling_reg = (
+        motion == "hinge_swing"
+        and hinge_coupling is not None
+        and bool(hinge_coupling["candidate_grasp_detach_regression_frames"])
+    )
+    coupling_regression: bool | None = (
+        bool(has_translate_coupling_reg or has_hinge_coupling_reg)
+        if coupling_check_executed
+        else None
+    )
 
     if (oom_ratio > max_oom_ratio) or (max_consec_oom_actual >= max_consec_oom):
         fallback_reason = "out_of_manifold_motion"
     elif motion == "rotate_2d" and (max_consec_low_actual > 3 or low_obs_ratio > 0.15):
         fallback_reason = "low_observability_exceeded"
-    elif motion == "translate" and (cand_detach_gt2 > old_detach_gt2 or cand_pen_gt2 > old_pen_gt2):
+    elif has_translate_coupling_reg:
         fallback_reason = "coupling_regression"
-        coupling_regression = True
-    elif motion == "hinge_swing" and hinge_coupling is not None and hinge_coupling["candidate_grasp_detach_regression_frames"]:
+    elif has_hinge_coupling_reg:
         fallback_reason = "grasp_coupling_regression"
-        coupling_regression = True
 
     if fallback_reason is not None:
         delivered_props = old_props
@@ -1926,6 +1990,9 @@ def compare_actor_flicker_end_to_end(
         raise ValueError("legacy_actors and delivered_actors must share equal nonempty length")
     leg_arrs = [np.array(im.convert("RGBA"), dtype=np.uint8) for im in legacy_actors]
     del_arrs = [np.array(im.convert("RGBA"), dtype=np.uint8) for im in delivered_actors]
+    frame_shape = leg_arrs[0].shape[:2]
+    if any(a.shape[:2] != frame_shape for a in leg_arrs) or any(a.shape[:2] != frame_shape for a in del_arrs):
+        raise ValueError("legacy_actors and delivered_actors frames must share one stage size")
     leg_masks = [a[:, :, 3] > 0 for a in leg_arrs]
     del_masks = [a[:, :, 3] > 0 for a in del_arrs]
     leg_labs = [_rgb_img_to_oklab(a) for a in leg_arrs]
@@ -2024,8 +2091,13 @@ def evaluate_known_trajectory_ghosting(
     n = len(gt_actors)
     if n != len(predicted_actors) or n < 2:
         raise ValueError("gt_actors and predicted_actors must share equal length >= 2")
+    if shifts is not None and len(shifts) != n:
+        raise ValueError("shifts must match gt_actors length")
     gt_arrs = [np.array(im.convert("RGBA"), dtype=np.uint8) for im in gt_actors]
     pred_arrs = [np.array(im.convert("RGBA"), dtype=np.uint8) for im in predicted_actors]
+    frame_shape = gt_arrs[0].shape[:2]
+    if any(a.shape[:2] != frame_shape for a in gt_arrs) or any(a.shape[:2] != frame_shape for a in pred_arrs):
+        raise ValueError("gt_actors and predicted_actors frames must share one stage size")
     gt_masks = [a[:, :, 3] > 0 for a in gt_arrs]
     pred_masks = [a[:, :, 3] > 0 for a in pred_arrs]
 
@@ -2076,8 +2148,19 @@ def evaluate_known_trajectory_ghosting(
 
         static_denom += int(np.sum(known_static))
         if np.any(known_static):
-            static_flips += int(np.sum(known_static & np.any(pred_rgb != prev_pred_rgb, axis=2)))
-            static_error += int(np.sum(known_static & np.any(pred_rgb != gt_rgb, axis=2)))
+            prev_pred_m = _shift_arr(pred_masks[t - 1], dx, dy, fill=False)
+            static_flips += int(
+                np.sum(
+                    known_static
+                    & (
+                        (pred_masks[t] != prev_pred_m)
+                        | (pred_masks[t] & np.any(pred_rgb != prev_pred_rgb, axis=2))
+                    )
+                )
+            )
+            static_error += int(
+                np.sum(known_static & ((~pred_masks[t]) | np.any(pred_rgb != gt_rgb, axis=2)))
+            )
 
     return {
         "frames": int(n),
@@ -2346,10 +2429,23 @@ def run_kinematic_recovery(
 
     # 3. Pre-quantization cross-entity audit (BEFORE Module C palette quantization!)
     pre_quant_actors = [obs.measured.actor for obs in purified_registered]
-    entity_palettes = EntityPalettes(a0_rgba, p0_rgba, tolerance=palette_tolerance)
-    blank_new = Image.new("L", stage_size, 0)
+    raw_approved = (kinematics or {}).get("approved_new_colors")
+    approved_new_set: tuple[RGB, ...] = (
+        tuple((int(c[0]), int(c[1]), int(c[2])) for c in raw_approved if len(c) == 3)
+        if raw_approved
+        else ()
+    )
+    entity_palettes = EntityPalettes(
+        a0_rgba, p0_rgba, new=approved_new_set, tolerance=palette_tolerance
+    )
+    raw_change_box = (kinematics or {}).get("change_region_box")
+    allowed_new_mask = (
+        _box_mask(raw_change_box, stage_size)
+        if (raw_change_box and len(raw_change_box) == 4)
+        else Image.new("L", stage_size, 0)
+    )
     pre_quant_per_frame = [
-        entity_palettes.count(actor_im, visible_mask(actor_im), "actor", blank_new)
+        entity_palettes.count(actor_im, visible_mask(actor_im), "actor", allowed_new_mask)
         for actor_im in pre_quant_actors
     ]
     total_px = sum(row["pixels"] for row in pre_quant_per_frame)

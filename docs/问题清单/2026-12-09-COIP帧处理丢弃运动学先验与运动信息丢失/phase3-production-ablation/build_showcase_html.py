@@ -299,7 +299,7 @@ def build_embedded_gallery() -> list[dict[str, str]]:
         ("phase2", "Phase 2 静态", "木宝箱 8× 静态门禁审核板（11/11 PASS）", BATCH_DIR / "phase2-static-prototypes" / "chest" / "chest_static_review.png", "静图前置门槛 11/11 PASS（底座 997 px 0 变化、0 透底缝、43 色 C_P + 8 色 C_new）+ 正常 in_place Events 离线交付已核验（0 终态像素差）；运动遮挡恢复、真实视频与 Godot 实机均未实测。"),
         ("phase2", "Phase 2 静态", "石质地压板 8× 静态门禁审核板（14/14 PASS）", BATCH_DIR / "phase2-static-prototypes" / "plate" / "plate_static_review.png", "已通过正常 Events 入口（side=stage + terminal + approved_new_colors，0 RGBA 像素差）与 25 帧合成靴底遮挡真值基准；真实视频与 Godot 实机未实测。"),
         ("exp_a", "Module A", "港灯 2101 8× 灯冠局部放大", BATCH_DIR / "phase0-offline-results" / "exp_a" / "lantern_2101_crown_8x.png", "守恒内洞扣减 + 0.25 细丝护栏清除灯冠洋红漏色。"),
-        ("exp_a", "Module A", "港灯 2103 8× 重漂移灯冠放大", BATCH_DIR / "phase0-offline-results" / "exp_a" / "lantern_2103_crown_8x.png", "25/25 帧重度背景漂移下保留 1 px 铁艺并大幅压低紫块渗漏（483 → 73 px）。"),
+        ("exp_a", "Module A", "港灯 2103 8× 重漂移灯冠放大", BATCH_DIR / "phase0-offline-results" / "exp_a" / "lantern_2103_crown_8x.png", "21/25 帧重度背景漂移下保留 1 px 铁艺并大幅压低紫块渗漏（483 → 73 px）。"),
         ("exp_a", "Module A", "红柄拉杆细杆护栏对比", BATCH_DIR / "phase0-offline-results" / "exp_a" / "lever_push_2101_compare.png", "0.25 细丝护栏保持 1–2 px 细杆完整，渗漏 8 → 0 px。"),
         ("exp_b", "Module B", "异常左侵木门 high-2101 诚实回退对比", BATCH_DIR / "phase0-offline-results" / "exp_b" / "door_high-2101_compare.png", "17.5 px 左侵触发 out_of_manifold_motion 整段诚实回退为 sam_fallback，防止强贴右开门板。"),
         ("exp_c", "Module C", "木箱 2101 行走角色运动门控去闪对比", BATCH_DIR / "phase0-offline-results" / "exp_c" / "actor_crate-2101_deflicker.png", "对比朴素滞回与运动门控窄带滞回；门控规则违规数 = 0，真实运动残影由 4 机制已知轨迹基准独立评测。"),
@@ -572,7 +572,7 @@ const DATA = {data_json};
 const EXPORT_SLOTS = new Set([0, 3, 7, 10, 14, 17, 21, 24]);
 
 function pct(v) {{ return (v * 100).toFixed(2) + "%"; }}
-function esc(s) {{ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }}
+function esc(s) {{ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }}
 
 // 1. KPI cards
 (function renderKpis() {{
@@ -818,12 +818,14 @@ updatePlayBtn();
   const vc = s.verdict_counts;
   const mp = s.matte_provenance_summary || {{}};
   const fv = mp.frozen_record_priority_verification || {{}};
-  const sampleCount = Array.isArray(fv.archive_samples) ? fv.archive_samples.length : fv.archive_samples;
+  const sampleCount = Array.isArray(fv.verified_real_samples) ? fv.verified_real_samples.length : 0;
+  const overridePassed = Boolean(fv.override_priority_test && fv.override_priority_test.passed);
+  const fvVerified = sampleCount > 0 && overridePassed;
   document.getElementById("ablation-sub").innerHTML =
     `说明：所有 14 组归档样本的 <code>upload_background</code> 实际均通过 <strong><code>recomputed_sprite_matte</code></strong>（<code>sprite_matte([m0, m1])</code>）解析` +
     `（14 组中冻结记录命中 <strong>${{mp.frozen_records_matched_in_14_cases ?? 0}}/14</strong>，重算命中 <strong>${{mp.recomputed_sprite_matte_in_14_cases ?? 14}}/14</strong>，因 <code>B/14、B/18、B/19</code> 归档目录未包含 <code>coip-video/&lt;token&gt;.json</code>）。` +
     `<code>frozen_record</code> 优先读取路径已在 <code>B/22</code> 冻结 <code>sprites.json</code> 记录与 <code>plate-normal-entry</code> <code>upload.json</code> 上独立验证` +
-    `（<code>verified=${{String(Boolean(fv.verified))}}</code>${{sampleCount != null ? `，归档核验样例数=${{esc(sampleCount)}}` : ""}}，合成覆写优先级校验 <code>${{fv.synthetic_override_check_passed ? "PASS" : "FAIL"}}</code>）。` +
+    `（<code>verified=${{String(fvVerified)}}</code>，归档核验样例数=${{esc(sampleCount)}}，合成覆写优先级校验 <code>${{overridePassed ? "PASS" : "FAIL"}}</code>）。` +
     `所有 14 组均以同一逐帧 <code>observed_border_rgb</code> 计分背景渗漏，8 槽位交接 MAE 全部直接从导出 <code>delivery.zip</code> 回读。真实归档视频无被遮挡真值，因此 <code>occlusion_coverage</code> 仅记新增覆盖像素，<code>recovery_accuracy = unknown</code>。`;
 
   const headers = [
@@ -935,7 +937,7 @@ updatePlayBtn();
       b: `<code>high-2101</code>（18 帧越界）、<code>low-2101</code>（4 帧越界）、<code>low-2102</code>（6 帧越界）因视频违背右开门物理向左侵入 17.5–26.5 px，触发 <code>out_of_manifold_motion</code> 整段回退为 <code>sam_fallback</code>；加上 <code>high-2102</code> 触发 <code>grasp_coupling_regression</code> 回退，6 条木门共 4 条回退 <code>sam_fallback</code>、2 条走 <code>parametric</code>。另注：归档 M4 木门未登记附件框与 <code>surface_reference</code>（<code>attachments_applied_in_midframes = []</code>）。`
     }},
     {{
-      t: "边界 6：低对比度边界（Oklab &lt; 0.045）残影边界",
+      t: "边界 6：低对比度边界（Oklab < 0.045）残影边界",
       b: `在已知轨迹 4 机制基准中，故意探测 <code>Oklab = ${{DATA.oracle.known_trajectory_ghosting.low_contrast_pair_oklab}} &lt; 0.045</code> 的低对比度暗影移动边界，测得 <code>stale_color_lag_px = ${{lowC.stale_color_lag_px}} / ${{lowC.moving_denom_px}}</code>。因此<strong>不得宣称全场景无残影</strong>，真实视频仅报告“门控规则违规数为 0”，透明旧位残留由第 4.2 节独立负对照核验。`
     }},
   ];
@@ -982,11 +984,11 @@ updatePlayBtn();
     </tr>`).join("")}}</tbody>`;
 
   if (ch) {{
-    const ne = ch.normal_events_in_place_delivery || {{}};
-    const diffPx = ne.p_s1_rgba_diff_px != null ? ne.p_s1_rgba_diff_px : 0;
-    const verdictStr = ne.verdict ? ` (${{esc(ne.verdict)}})` : "";
+    const diffPx = ch.p_s1_rgba_diff_px != null ? ch.p_s1_rgba_diff_px : null;
+    const verdictStr = ch.verdict ? ` (${{esc(ch.verdict)}})` : "";
+    const chPassed = diffPx === 0 && ch.prop_end_rgba_diff_px === 0 && ch.merged_end_rgba_diff_px === 0;
     document.getElementById("chest-stage2-cell").innerHTML =
-      `<span class="badge ${{ne.passed === false ? "b-raw" : "b-dual"}}">正常 in_place Events 离线交付已核验（${{diffPx}} 终态像素差${{verdictStr}}）</span> ` +
+      `<span class="badge ${{chPassed ? "b-dual" : "b-raw"}}">正常 in_place Events 离线交付已核验（${{diffPx != null ? diffPx : "—"}} 终态像素差${{verdictStr}}）</span> ` +
       `<span class="badge b-fb">运动遮挡恢复：未实测</span><br/>` +
       `木宝箱为 3/4 透视 <code>in_place</code> 原型，不引用第 4.1 节的脚本构造 <code>64×40</code> 合成铰链门基准。` +
       (ch.note ? `<br/><span style="color:var(--muted);font-size:11px;">${{esc(ch.note)}}</span>` : "");

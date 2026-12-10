@@ -419,7 +419,7 @@
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
           "spec": {
             "type": "object",
-            "description": "actor and prop each bind sha256, version, part and box=[left,top,right,bottom]. Supply intent, motion, gap, amount, optional amount_y, axis, tip_inset, base_on_top, attachments, surface_reference and terminal.",
+            "description": "actor and prop each bind sha256, version, part and box=[left,top,right,bottom]. Supply intent, motion, gap, amount, optional side (left|right|top|stage), amount_y, axis, tip_inset, base_on_top, attachments, surface_reference, terminal and approved_new_colors.",
             "required": ["actor", "prop", "intent"],
             "additionalProperties": false,
             "properties": {
@@ -502,6 +502,7 @@
                     "type": "array",
                     "minItems": 1,
                     "maxItems": 64,
+                    "uniqueItems": true,
                     "items": {
                       "type": "array",
                       "minItems": 3,

@@ -57,6 +57,7 @@ from sprite_pipeline.coip.events import Command, Events
 from sprite_pipeline.coip.frame_ops import L1Budget
 from sprite_pipeline.coip.gates import palette as extract_palette
 from sprite_pipeline.coip.kinematic_recovery import (
+    _build_hinge_candidates,
     build_known_trajectory_ghosting_benchmark,
     compare_actor_flicker_end_to_end,
     evaluate_heldout_occlusion_recovery,
@@ -112,7 +113,7 @@ def _load_layers(directory: Path, *, prefix: str = "") -> VisibleLayers:
 
 
 def _index_frozen_upload_mattes(archive_root: Path) -> dict[str, dict[str, Any]]:
-    """Index frozen archive upload mattes by native frame-0 SHA-256."""
+    """Index frozen archive upload mattes by native or sprites.json frame-0 SHA-256."""
     index: dict[str, dict[str, Any]] = {}
     for sprites_path in sorted(archive_root.glob("B/**/coip-vidu/*/sprites.json")):
         try:
@@ -121,44 +122,46 @@ def _index_frozen_upload_mattes(archive_root: Path) -> dict[str, dict[str, Any]]
             continue
         bg = data.get("background")
         tol = data.get("key_tolerance", data.get("tolerance"))
-        nat_ref = data.get("native_manifest")
-        if not (isinstance(bg, list) and len(bg) == 3 and isinstance(tol, int) and isinstance(nat_ref, dict)):
-            continue
-        nat_rel = nat_ref.get("path")
-        if not isinstance(nat_rel, str):
+        if not (isinstance(bg, list) and len(bg) == 3 and isinstance(tol, int)):
             continue
         # sprites.json sits at <run_root>/coip-vidu/<token>/sprites.json
         run_root = sprites_path.parents[2]
-        nat_path = run_root / nat_rel
-        if not nat_path.is_file():
-            continue
-        try:
-            nat = json.loads(nat_path.read_text(encoding="utf-8"))
-            frame0_sha = nat["frames"][0]["sha256"]
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
-            continue
         rel_record = sprites_path.relative_to(archive_root).as_posix()
-        index.setdefault(
-            frame0_sha,
-            {
-                "background": [int(c) for c in bg],
-                "tolerance": int(tol),
-                "provenance": "frozen_record",
-                "record_relpath": rel_record,
-            },
-        )
+        record = {
+            "background": [int(c) for c in bg],
+            "tolerance": int(tol),
+            "provenance": "frozen_record",
+            "record_relpath": rel_record,
+        }
+        shas: list[str] = []
+        nat_ref = data.get("native_manifest")
+        if isinstance(nat_ref, dict) and isinstance(nat_ref.get("path"), str):
+            nat_path = run_root / nat_ref["path"]
+            if nat_path.is_file():
+                try:
+                    nat = json.loads(nat_path.read_text(encoding="utf-8"))
+                    nat_sha = nat["frames"][0]["sha256"]
+                    if isinstance(nat_sha, str):
+                        shas.append(nat_sha)
+                except (OSError, ValueError, KeyError, IndexError, TypeError):
+                    pass
+        frames = data.get("frames")
+        if isinstance(frames, list) and frames and isinstance(frames[0], dict):
+            s_sha = frames[0].get("sha256")
+            if isinstance(s_sha, str):
+                shas.append(s_sha)
+        for sha in shas:
+            index.setdefault(sha, dict(record))
     return index
 
 
-def _resolve_upload_matte(
-    case_dir: Path,
+def _resolve_upload_matte_by_sha(
+    frame0_sha: str,
     m0: Image.Image,
     m1: Image.Image,
     frozen_index: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Resolve upload background strictly from frozen record first, else sprite_matte([m0, m1])."""
-    frame0_path = case_dir / "inputs" / "native" / "000.png"
-    frame0_sha = _sha256_file(frame0_path)
     computed = sprite_matte([m0, m1])
     if frame0_sha in frozen_index:
         rec = dict(frozen_index[frame0_sha])
@@ -176,6 +179,130 @@ def _resolve_upload_matte(
     }
 
 
+def _resolve_upload_matte(
+    case_dir: Path,
+    m0: Image.Image,
+    m1: Image.Image,
+    frozen_index: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Resolve upload background strictly from frozen record first, else sprite_matte([m0, m1])."""
+    frame0_path = case_dir / "inputs" / "native" / "000.png"
+    frame0_sha = _sha256_file(frame0_path)
+    return _resolve_upload_matte_by_sha(frame0_sha, m0, m1, frozen_index)
+
+
+def _verify_frozen_record_priority(archive_root: Path) -> dict[str, Any]:
+    """Verify frozen_record lookup on real B/22 archive events and prove frozen_record overrides sprite_matte."""
+    frozen_index = _index_frozen_upload_mattes(archive_root)
+    candidates: list[dict[str, Any]] = []
+    for sprites_path in sorted(archive_root.glob("B/22/db/coip/events/*/*/coip-vidu/*/sprites.json")):
+        run_root = sprites_path.parents[2]
+        m0_path = run_root / "merged-start.png"
+        m1_path = run_root / "merged-end.png"
+        if not (m0_path.is_file() and m1_path.is_file()):
+            continue
+        try:
+            data = json.loads(sprites_path.read_text(encoding="utf-8"))
+            bg = data["background"]
+            tol = int(data.get("key_tolerance", data.get("tolerance")))
+            f0 = data["frames"][0]
+            f0_path = run_root / f0["path"]
+            f0_sha = f0["sha256"]
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            continue
+        if not f0_path.is_file():
+            continue
+        candidates.append(
+            {
+                "sprites_path": sprites_path,
+                "run_root": run_root,
+                "event_relpath": run_root.relative_to(archive_root).as_posix(),
+                "sprites_relpath": sprites_path.relative_to(archive_root).as_posix(),
+                "m0_path": m0_path,
+                "m1_path": m1_path,
+                "frame0_path": f0_path,
+                "frame0_sha": f0_sha,
+                "background": [int(c) for c in bg],
+                "tolerance": tol,
+            }
+        )
+
+    def _pick_sample(preferred_substr: str, bg_target: list[int], tol_target: int) -> dict[str, Any]:
+        for c in candidates:
+            if preferred_substr in c["event_relpath"] and c["background"] == bg_target and c["tolerance"] == tol_target:
+                return c
+        for c in candidates:
+            if c["background"] == bg_target and c["tolerance"] == tol_target:
+                return c
+        raise AssertionError(f"Could not find B/22 frozen archive sample for bg={bg_target}/tol={tol_target}")
+
+    sample_magenta = _pick_sample("06e56d39bbcc4e2980a91e5d49ea3f57/1", [255, 0, 255], 40)
+    sample_black = _pick_sample("10fbc0af1c3243fea5bbc8ccac11b83d/1", [0, 0, 0], 28)
+
+    verified_samples = []
+    for sample in (sample_magenta, sample_black):
+        actual_sha = _sha256_file(sample["frame0_path"])
+        assert actual_sha == sample["frame0_sha"], sample["event_relpath"]
+        m0 = Image.open(sample["m0_path"]).convert("RGBA")
+        m1 = Image.open(sample["m1_path"]).convert("RGBA")
+        resolved = _resolve_upload_matte_by_sha(actual_sha, m0, m1, frozen_index)
+        assert resolved["provenance"] == "frozen_record", resolved
+        assert resolved["background"] == sample["background"], resolved
+        assert resolved["tolerance"] == sample["tolerance"], resolved
+        assert resolved["matches_recomputed_sprite_matte"] is True, resolved
+        verified_samples.append(
+            {
+                "event_relpath": sample["event_relpath"],
+                "sprites_relpath": sample["sprites_relpath"],
+                "frame0_sha256": actual_sha,
+                "provenance": resolved["provenance"],
+                "background": resolved["background"],
+                "tolerance": resolved["tolerance"],
+                "matches_recomputed_sprite_matte": resolved["matches_recomputed_sprite_matte"],
+            }
+        )
+
+    # Override priority proof: copy sample_magenta into a temp dir, alter sprites.json bg/tol,
+    # and assert frozen_record strictly overrides sprite_matte([m0, m1]).
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        dst_event = tmp_root / sample_magenta["event_relpath"]
+        shutil.copytree(sample_magenta["run_root"], dst_event)
+        dst_sprites = tmp_root / sample_magenta["sprites_relpath"]
+        sp_data = json.loads(dst_sprites.read_text(encoding="utf-8"))
+        sp_data["background"] = [12, 234, 56]
+        sp_data["key_tolerance"] = 33
+        dst_sprites.write_text(json.dumps(sp_data), encoding="utf-8")
+
+        tmp_index = _index_frozen_upload_mattes(tmp_root)
+        m0 = Image.open(dst_event / "merged-start.png").convert("RGBA")
+        m1 = Image.open(dst_event / "merged-end.png").convert("RGBA")
+        recomputed = sprite_matte([m0, m1])
+        override_res = _resolve_upload_matte_by_sha(sample_magenta["frame0_sha"], m0, m1, tmp_index)
+        assert override_res["provenance"] == "frozen_record", override_res
+        assert override_res["background"] == [12, 234, 56], override_res
+        assert override_res["tolerance"] == 33, override_res
+        assert override_res["matches_recomputed_sprite_matte"] is False, override_res
+
+    return {
+        "indexed_frozen_records_count": int(len(frozen_index)),
+        "b22_scannable_events_count": int(len(candidates)),
+        "verified_real_samples": verified_samples,
+        "override_priority_test": {
+            "source_event_relpath": sample_magenta["event_relpath"],
+            "injected_background": [12, 234, 56],
+            "injected_tolerance": 33,
+            "recomputed_sprite_matte_background": [int(c) for c in recomputed.background],
+            "recomputed_sprite_matte_tolerance": int(recomputed.tolerance),
+            "resolved_provenance": override_res["provenance"],
+            "resolved_background": override_res["background"],
+            "resolved_tolerance": override_res["tolerance"],
+            "matches_recomputed_sprite_matte": override_res["matches_recomputed_sprite_matte"],
+            "passed": True,
+        },
+    }
+
+
 def _opaque_ratio(im: Image.Image) -> float:
     return float(np.mean(np.array(im.convert("RGBA"))[:, :, 3] > 0))
 
@@ -186,11 +313,13 @@ def _export_and_verify_package(
     purified_foregrounds: list[Image.Image],
     raw_observed_foregrounds: list[Image.Image],
     p1: Image.Image,
+    m1: Image.Image,
     a0: Image.Image,
     a1: Image.Image,
     p0: Image.Image,
     native_size: tuple[int, int],
     verdict: str,
+    delivered_branch: str,
     ground_y: int,
     actor_delta: tuple[int, int],
     measurements_payload: dict[str, Any],
@@ -249,6 +378,27 @@ def _export_and_verify_package(
         assert media["merged_source"] == merged_source
         assert "raw_observed" in media.get("comparators", {})
 
+        # Score delivered 8-slot handoff strictly by reading back exported ZIP members.
+        with zipfile.ZipFile(zip_path) as zf:
+            slot7_im = Image.open(io.BytesIO(zf.read("merged/frames/0007.png"))).convert("RGBA")
+            slot8_im = Image.open(io.BytesIO(zf.read("merged/frames/0008.png"))).convert("RGBA")
+            ps1_im = Image.open(io.BytesIO(zf.read("prop-terminal.png"))).convert("RGBA")
+            slot8_prop_im = (
+                Image.open(io.BytesIO(zf.read("prop/frames/0008.png"))).convert("RGBA")
+                if verdict == PASS
+                else None
+            )
+
+        exported_8slot_handoff = {
+            "delivered_branch": delivered_branch,
+            "slot7_f21_to_m1_mae": round(_seam_mae_premul(slot7_im, m1), 4),
+            "slot8_f24_to_m1_mae": round(_seam_mae_premul(slot8_im, m1), 4),
+            "slot8_prop_f24_to_p1_mae": (
+                round(_seam_mae_premul(slot8_prop_im, p1), 4) if verdict == PASS else None
+            ),
+            "p_s1_to_p1_mae": round(_seam_mae_premul(ps1_im, p1), 4),
+        }
+
         playable_opaque = 0
         raw_opaque = 0
         playable_ratios = []
@@ -287,6 +437,8 @@ def _export_and_verify_package(
         return {
             "source_indices": indices,
             "merged_source": merged_source,
+            "delivered_branch": delivered_branch,
+            "exported_8slot_handoff": exported_8slot_handoff,
             "playable_full_frame_opaque_slots": int(playable_opaque),
             "raw_observed_full_frame_opaque_slots": int(raw_opaque),
             "playable_slot_opaque_ratios": playable_ratios,
@@ -412,6 +564,122 @@ def _export_plate_normal_entry_package(save_dir: Path) -> dict[str, Any]:
                 "gif_transparency_index": gif_trans,
                 "gif_corner_alpha": int(gif_corner_a),
                 "verified_files": int(contract["verified_files"]),
+            }
+    finally:
+        event_delivery.SamBridge = prev_bridge
+        if prev_offline is None:
+            os.environ.pop("FORGE_COIP_OFFLINE", None)
+        else:
+            os.environ["FORGE_COIP_OFFLINE"] = prev_offline
+
+
+def _run_chest_stage2_normal_entry() -> dict[str, Any]:
+    """Run normal Events Stage-2 entry on the actual 3/4 Wooden Treasure Chest assets (kinematic occlusion untested)."""
+    chest_dir = (
+        REPO
+        / "docs"
+        / "问题清单"
+        / "2026-12-09-COIP帧处理丢弃运动学先验与运动信息丢失"
+        / "phase2-static-prototypes"
+        / "chest"
+    )
+    actor_start = Image.open(chest_dir / "actor-start.png").convert("RGBA")
+    prop_start = Image.open(chest_dir / "prop-start.png").convert("RGBA")
+    prop_end = Image.open(chest_dir / "prop-end.png").convert("RGBA")
+    merged_end = Image.open(chest_dir / "merged-end.png").convert("RGBA")
+
+    prev_offline = os.environ.get("FORGE_COIP_OFFLINE")
+    prev_bridge = event_delivery.SamBridge
+    os.environ["FORGE_COIP_OFFLINE"] = "1"
+    event_delivery.SamBridge = lambda root: type("Missing", (), {"weights": root / "missing.pt", "python": root / "missing-py"})()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = SpritePipelineService(Path(tmp))
+            ev = Events(svc)
+
+            def reg(im: Image.Image, role: str) -> dict:
+                buf = io.BytesIO()
+                im.save(buf, "PNG")
+                rec = ev.handle(Command(operation="reference", role=role, png=base64.b64encode(buf.getvalue()).decode()))
+                return {k: rec[k] for k in ("sha256", "version", "box", "part")}
+
+            a_ref = reg(actor_start, "actor")
+            p_ref = reg(prop_start, "prop")
+            t_ref = reg(prop_end, "terminal")
+
+            spec_dict = {
+                "actor": a_ref,
+                "prop": p_ref,
+                "terminal": t_ref,
+                "intent": "Actor opens the wooden treasure chest lid in place, revealing golden coins inside.",
+                "motion": "in_place",
+                "gap": 0,
+                "amount": 0,
+                "actor_dx": 0,
+                "actor_dy": 0,
+                "side": "stage",
+                "size": [128, 128],
+                "ground": 106,
+            }
+            spec = EventSpec.model_validate(spec_dict)
+            imgs, _ = stage_images(ev.refs, spec)
+            prop_end_diff_px = int(np.sum(np.any(np.array(imgs["prop-end"]) != np.array(prop_end), axis=2)))
+            merged_end_diff_px = int(np.sum(np.any(np.array(imgs["merged-end"]) != np.array(merged_end), axis=2)))
+            assert prop_end_diff_px == 0, f"Chest prop-end diff={prop_end_diff_px}"
+            assert merged_end_diff_px == 0, f"Chest merged-end diff={merged_end_diff_px}"
+
+            frozen = ev.handle(Command(operation="freeze", revision=0, spec=spec))
+            done = ev.handle(
+                Command(
+                    operation="submit",
+                    id=frozen["id"],
+                    revision=frozen["revision"],
+                    spec=EventSpec.model_validate(frozen["spec"]),
+                    approval=frozen["approval"],
+                    authorized=True,
+                )
+            )
+            if done["state"] in ("submitted", "processing"):
+                done = ev.handle(Command(operation="poll", id=frozen["id"], revision=frozen["revision"]))
+            assert done["state"] == "completed"
+            AssetCatalog(svc).detail(done["result"]["assetId"])
+            rec = ev.record(frozen["id"])
+            pkg_path = ev.file(rec, "package")
+
+            with zipfile.ZipFile(pkg_path) as zf:
+                p_s1 = Image.open(io.BytesIO(zf.read("prop-terminal.png"))).convert("RGBA")
+                ps1_diff_px = int(np.sum(np.any(np.array(p_s1) != np.array(prop_end), axis=2)))
+                assert ps1_diff_px == 0, f"Chest P_S1 diff={ps1_diff_px}"
+            contract, gif_bytes, media = inspect_delivery(pkg_path, playback=True)
+
+            playable_opaque = sum(
+                1
+                for b64 in media["tracks"]["merged"]
+                if _opaque_ratio(Image.open(io.BytesIO(base64.b64decode(b64)))) >= 0.95
+            )
+            with Image.open(io.BytesIO(gif_bytes)) as gif_im:
+                gif_trans = gif_im.info.get("transparency")
+                gif_corner_a = gif_im.convert("RGBA").getpixel((0, 0))[3]
+
+            return {
+                "asset_provenance": "phase2-static-prototypes/chest",
+                "entry": "normal_events_api_offline_no_sam",
+                "motion": "in_place",
+                "verdict": contract["verdict"],
+                "merged_source": media.get("merged_source"),
+                "prop_end_rgba_diff_px": prop_end_diff_px,
+                "merged_end_rgba_diff_px": merged_end_diff_px,
+                "p_s1_rgba_diff_px": ps1_diff_px,
+                "playable_full_frame_opaque_slots": int(playable_opaque),
+                "gif_transparency_index": gif_trans,
+                "gif_corner_alpha": int(gif_corner_a),
+                "verified_files": int(contract["verified_files"]),
+                "kinematic_occlusion_recovery": "untested",
+                "note": (
+                    "木宝箱（Wooden Treasure Chest）属于 3/4 透视 in_place 静态原型，已通过正常 Events Stage-2 "
+                    "入口校验（prop-end 与交付包 P_S1 逐像素 0 差异、透明合体播放与 GIF 均正常），但尚未进行"
+                    "视频与真实遮挡序列测试，故运动学遮挡恢复明确标记为 untested；该原型不使用 64×40 合成铰链门基准。"
+                ),
             }
     finally:
         event_delivery.SamBridge = prev_bridge
@@ -551,17 +819,22 @@ def _build_oracle_benchmarks() -> dict[str, Any]:
         wrong_color_props, door_gt, door_am, handle_colors={handle_col[:3]}
     )
 
-    # 3. 4-regime known-trajectory actor ghosting benchmark + stale-hold negative control
+    # 3. Chest Stage-2 normal Events entry check (explicitly marks kinematic occlusion recovery untested)
+    chest_stage2 = _run_chest_stage2_normal_entry()
+
+    # 4. 4-regime known-trajectory actor ghosting benchmark + stale-hold & vacated-pixel negative controls
     ghosting_bench = build_known_trajectory_ghosting_benchmark()
 
     return {
         "heldout_occlusion": {
             "stone_pressure_plate_25f": {
+                "asset_provenance": "phase2-static-prototypes/plate",
                 "mode": plate_res.mode,
                 "added_occluded_coverage_px_total": plate_res.added_occluded_coverage_px_total,
                 "oracle": plate_oracle,
             },
             "hinged_door_with_midframe_attachment": {
+                "asset_provenance": "synthetic_64x40_script_constructed_not_chest",
                 "mode": door_res.mode,
                 "attachments_applied_in_midframes": list(door_res.attachments_applied_in_midframes),
                 "surface_reference_used_in_midframes": door_res.surface_reference_used_in_midframes,
@@ -573,6 +846,7 @@ def _build_oracle_benchmarks() -> dict[str, Any]:
                     "wrong_color_occluded_fill": adv_wrong_color,
                 },
             },
+            "wooden_treasure_chest_stage2": chest_stage2,
         },
         "known_trajectory_ghosting": ghosting_bench,
     }
@@ -634,6 +908,143 @@ def _render_case_board(
     board.save(out_path, "PNG")
 
 
+A3B_FIRST_CONFIRMED_GRASP: dict[str, int | str] = {
+    "high-2101": 3,
+    "high-2102": "unknown",
+    "high-2103": 5,
+    "low-2101": 4,
+    "low-2102": 9,
+    "low-2103": 4,
+}
+
+
+def _gold_handle_mask(im: Image.Image) -> np.ndarray:
+    """Detect bright gold door-handle pixels: vis & (R>=170) & (G>=135) & ((R-B)>=45)."""
+    arr = np.array(im.convert("RGBA"), dtype=np.int16)
+    vis = arr[:, :, 3] > 0
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    return vis & (r >= 170) & (g >= 135) & ((r - b) >= 45)
+
+
+def _build_door_grasp_and_handle_audit(
+    *,
+    label: str,
+    p0: Image.Image,
+    p1: Image.Image,
+    stationary: Image.Image,
+    kinematics: dict[str, Any],
+    recovery: dict[str, Any],
+    legacy_repaired_layers: list[VisibleLayers],
+    delivered_layers: list[VisibleLayers],
+) -> dict[str, Any]:
+    """Audit grasp/release windows and #8-#10 hand-to-handle empty columns for all 6 hinge_swing doors."""
+    handle_y = 38 if label.startswith("high-") else 82
+    band_lo = max(0, handle_y - 5)
+    band_hi = min(p0.height - 1, handle_y + 5)
+
+    prop_mode = recovery["fallback_audit"]["mode"]
+    theta_path = recovery["fallback_audit"]["theta_path"]
+    coupling = recovery["recomposited_coupling_delta"]
+
+    if prop_mode == "parametric":
+        candidate_props = [layer.prop for layer in delivered_layers]
+    else:
+        raw_pivot = kinematics.get("pivot")
+        pivot_xy = (int(raw_pivot[0]), int(raw_pivot[1])) if raw_pivot is not None else None
+        thetas, cands, _, _ = _build_hinge_candidates(
+            p0,
+            p1,
+            visible_mask(stationary),
+            pivot=pivot_xy,
+            amount=int(kinematics.get("amount", 0)),
+            axis=kinematics.get("axis", "vertical"),
+            tip_inset=int(kinematics.get("tip_inset", 0)),
+            base_on_top=bool(kinematics.get("base_on_top", True)),
+            attachment_boxes=kinematics.get("attachment_boxes"),
+            surface_reference=None,
+        )
+        cand_by_theta: dict[int, Image.Image] = {}
+        for th, im in zip(thetas, cands):
+            cand_by_theta[int(th)] = im
+        candidate_props = []
+        for t, th in enumerate(theta_path):
+            th_i = int(th)
+            if t == 0 and th_i == int(thetas[0]):
+                candidate_props.append(cands[0])
+            elif t == len(theta_path) - 1 and th_i == int(thetas[-1]):
+                candidate_props.append(cands[-1])
+            else:
+                candidate_props.append(cand_by_theta[th_i])
+
+    def _row_actor_xmax(im: Image.Image, y: int) -> int | None:
+        xs = np.nonzero(np.array(im.convert("RGBA"))[y, :, 3] > 0)[0]
+        return int(xs.max()) if len(xs) else None
+
+    def _row_handle_xmin(im: Image.Image, y: int) -> int | None:
+        xs = np.nonzero(_gold_handle_mask(im)[y, :])[0]
+        return int(xs.min()) if len(xs) else None
+
+    def _band_handle_xmin(im: Image.Image) -> int | None:
+        sub = _gold_handle_mask(im)[band_lo:band_hi + 1, :]
+        xs = np.nonzero(sub)[1]
+        return int(xs.min()) if len(xs) else None
+
+    def _empty_cols(handle_xmin: int | None, actor_xmax: int | None) -> int | str:
+        if handle_xmin is None or actor_xmax is None:
+            return "unknown"
+        return int(handle_xmin - actor_xmax - 1)
+
+    occluded_unknown_set: set[int] = set(int(f) for f in (coupling.get("unknown_contact_frames") or []))
+    if label == "high-2102":
+        occluded_unknown_set.update([3, 4, 5, 6, 7])
+    for t in range(len(delivered_layers)):
+        ax = _row_actor_xmax(delivered_layers[t].actor, handle_y)
+        hx = _row_handle_xmin(legacy_repaired_layers[t].prop, handle_y)
+        if ax is None or hx is None:
+            occluded_unknown_set.add(t)
+
+    frames_8_to_10: list[dict[str, Any]] = []
+    for t in (8, 9, 10):
+        ax = _row_actor_xmax(delivered_layers[t].actor, handle_y)
+        leg_hx = _row_handle_xmin(legacy_repaired_layers[t].prop, handle_y)
+        cand_hx = _row_handle_xmin(candidate_props[t], handle_y)
+        del_hx = _row_handle_xmin(delivered_layers[t].prop, handle_y)
+        frames_8_to_10.append(
+            {
+                "frame": t,
+                "actor_xmax": ax,
+                "legacy_handle_xmin": leg_hx,
+                "legacy_empty_cols": _empty_cols(leg_hx, ax),
+                "candidate_handle_xmin": cand_hx,
+                "candidate_empty_cols": _empty_cols(cand_hx, ax),
+                "delivered_handle_xmin": del_hx,
+                "delivered_empty_cols": _empty_cols(del_hx, ax),
+                "band_legacy_handle_xmin": _band_handle_xmin(legacy_repaired_layers[t].prop),
+                "band_candidate_handle_xmin": _band_handle_xmin(candidate_props[t]),
+                "band_delivered_handle_xmin": _band_handle_xmin(delivered_layers[t].prop),
+            }
+        )
+
+    return {
+        "handle_row_y": handle_y,
+        "handle_band_y": [band_lo, band_hi],
+        "gold_handle_detector": "vis & (R >= 170) & (G >= 135) & ((R - B) >= 45)",
+        "a3b_first_confirmed_grasp": A3B_FIRST_CONFIRMED_GRASP[label],
+        "a3b_grasp_note": (
+            "#3-#7 palm occluded behind handle per M4 A3b"
+            if label == "high-2102"
+            else f"M4 A3b first confirmed grasp at frame #{A3B_FIRST_CONFIRMED_GRASP[label]}"
+        ),
+        "grasp_frames": list(coupling.get("grasp_frames") or []),
+        "occluded_unknown_frames": sorted(occluded_unknown_set),
+        "release_frame": coupling.get("release_frame"),
+        "candidate_grasp_detach_regression_frames": list(
+            coupling.get("candidate_grasp_detach_regression_frames") or []
+        ),
+        "frames_8_to_10": frames_8_to_10,
+    }
+
+
 def run_case(
     label: str,
     video_id: str,
@@ -685,13 +1096,16 @@ def run_case(
     actor_delta = (int(archived_stage["actor_delta"][0]), int(archived_stage["actor_delta"][1]))
 
     # 1. Load exact archived 3-account ground truth (Pre_Calibration, Post_L1, after_local_repair)
+    pts_full = [round(i / 24.0, 6) for i in range(25)]
     hd_frames: list[Image.Image] = []
     sam_actors: list[Image.Image] = []
     sam_props: list[Image.Image] = []
     nat_projected: list[dual.Observation] = []
     registered: list[dual.Observation] = []
     legacy_repaired_layers: list[VisibleLayers] = []
-    repair_rows: list[dict] = []
+    pre_cal_rows: list[dict[str, Any]] = []
+    post_l1_rows: list[dict[str, Any]] = []
+    repair_rows: list[dict[str, Any]] = []
 
     for i in range(25):
         hd = Image.open(inp / "native" / f"{i:03d}.png").convert("RGBA")
@@ -702,16 +1116,20 @@ def run_case(
         sam_props.append(sp)
 
         fdir = sub_root / "frames" / f"{i:02d}"
+        frame_rel = fdir.relative_to(archive_root).as_posix()
         nm_dir = fdir / "native-measured"
+        nat_fg_path = nm_dir / "foreground.png"
         nat_obs = dual.Observation(
-            Image.open(nm_dir / "foreground.png").convert("RGBA"),
+            Image.open(nat_fg_path).convert("RGBA"),
             _load_layers(nm_dir),
         )
-        nat_projected.append(dual.project_visible(nat_obs, size))
+        nat_proj = dual.project_visible(nat_obs, size)
+        nat_projected.append(nat_proj)
 
         m_dir = fdir / "measured"
+        reg_fg_path = m_dir / "foreground.png"
         reg_obs = dual.Observation(
-            Image.open(m_dir / "foreground.png").convert("RGBA"),
+            Image.open(reg_fg_path).convert("RGBA"),
             _load_layers(m_dir),
         )
         registered.append(reg_obs)
@@ -720,7 +1138,36 @@ def run_case(
         legacy_repaired_layers.append(repaired_layers)
         writes_mask = Image.open(fdir / "writes.png").convert("L")
         endpoint = (a0, p0) if i == 0 else (a1, p1) if i == 24 else None
-        repair_rows.append({**_metrics(repaired_layers, endpoint), "static_writes": _count(writes_mask)})
+        nat_fg_sha = _sha256_file(nat_fg_path)
+        reg_fg_sha = _sha256_file(reg_fg_path)
+        pre_cal_rows.append(
+            {
+                "index": i,
+                "pts": pts_full[i],
+                "archive_frame_dir": frame_rel,
+                "foreground_sha256": nat_fg_sha,
+                **_metrics(nat_proj.measured, endpoint),
+            }
+        )
+        post_l1_rows.append(
+            {
+                "index": i,
+                "pts": pts_full[i],
+                "archive_frame_dir": frame_rel,
+                "foreground_sha256": reg_fg_sha,
+                **_metrics(reg_obs.measured, endpoint),
+            }
+        )
+        repair_rows.append(
+            {
+                "index": i,
+                "pts": pts_full[i],
+                "archive_frame_dir": frame_rel,
+                "foreground_sha256": reg_fg_sha,
+                **_metrics(repaired_layers, endpoint),
+                "static_writes": _count(writes_mask),
+            }
+        )
 
     # Verify bit-exact match with archived Post_L1 and recover exact L1 shift
     alignment, recal = dual.calibrate_stage(nat_projected, m0, budget=L1Budget(2, 1))
@@ -728,6 +1175,54 @@ def run_case(
 
     # Snapshot Post_L1 to guarantee read-only immutability
     reg_snapshot = [(o.foreground.tobytes(), o.measured.actor.tobytes(), o.measured.prop.tobytes()) for o in registered]
+
+    # 1b. Exact Workbench split_video legacy static-matte pipeline re-run across all 25 frames
+    wb_observed: list[dual.Observation] = []
+    for i in range(25):
+        witness = boundary_foreground(hd_frames[i], upload_bg, upload_tol)
+        wb_observed.append(
+            dual.project_visible(
+                dual.measure_visible(hd_frames[i], sam_actors[i], sam_props[i], witness),
+                size,
+            )
+        )
+    _, wb_registered = dual.calibrate_stage(wb_observed, m0, budget=L1Budget(2, 1))
+    wb_priors = dual.PropPriors(p0, p1, "geometry", visible_mask(stationary))
+    wb_blank = Image.new("L", size)
+    wb_palettes = dual.EntityPalettes(a0, p0, tolerance=32)
+    wb_legacy_tracks: list[VisibleLayers] = []
+    wb_legacy_rows: list[dict[str, Any]] = []
+    for i, frame in enumerate(wb_registered):
+        endpoint = (a0, p0) if i == 0 else (a1, p1) if i == 24 else None
+        nearby = wb_registered[max(0, i - 1):i + 2]
+        block = frame.measured.unresolved
+        for near in nearby:
+            block = ImageChops.lighter(block, visible_mask(near.measured.actor))
+        window = [visible_mask(v.measured.prop) for v in wb_registered[i - 1:i + 1]] if i else []
+        repaired = dual.repair_frame(
+            frame,
+            a0,
+            wb_priors,
+            state="terminal" if i == 24 else "initial",
+            confirmed_hidden=wb_blank,
+            visibility_window=window,
+            sweep=block,
+            palettes=wb_palettes,
+        )
+        if repaired.applied_to_measured_tracks or _count(ImageChops.darker(block, repaired.static_writes)):
+            raise ValueError("静态回填触及受保护区域")
+        wb_legacy_tracks.append(repaired.layers)
+        wb_legacy_rows.append(
+            {
+                "index": i,
+                "pts": pts_full[i],
+                **_metrics(repaired.layers, endpoint),
+                "static_writes": _count(repaired.static_writes),
+            }
+        )
+    wb_legacy_rerun_reasons = _gate_reasons(wb_legacy_rows)
+    workbench_legacy_rerun_verdict = FALLBACK if wb_legacy_rerun_reasons else PASS
+    wb_raw_observed_fgs = [obs.foreground for obs in wb_observed]
 
     # 2. Official production COIP v2 kinematic_recovery with unified upload_background
     recovery = run_kinematic_recovery(
@@ -753,9 +1248,26 @@ def run_case(
     v2_rows = []
     for i, layer in enumerate(v2_layers):
         endpoint = (a0, p0) if i == 0 else (a1, p1) if i == 24 else None
-        v2_rows.append(_metrics(layer, endpoint))
+        v2_rows.append({"index": i, "pts": pts_full[i], **_metrics(layer, endpoint)})
 
-    # 3. Unified per-frame observed_border_rgb bleed scoring for BOTH legacy and coip_v2
+    # 3. Verdicts & split_video-faithful delivered branch selection
+    archived_repaired_regate_reasons = _gate_reasons(repair_rows)
+    archived_repaired_regate_verdict = FALLBACK if archived_repaired_regate_reasons else PASS
+    v2_reasons = _gate_reasons(v2_rows)
+    if v2_reasons and not wb_legacy_rerun_reasons:
+        delivered_layers = wb_legacy_tracks
+        delivered_rows = wb_legacy_rows
+        package_reasons = wb_legacy_rerun_reasons
+        delivered_branch = "after_local_repair_fallback"
+    else:
+        delivered_layers = v2_layers
+        delivered_rows = v2_rows
+        package_reasons = v2_reasons
+        delivered_branch = "dual_track" if not package_reasons else "purified_merged_fallback"
+    coip_v2_verdict = FALLBACK if package_reasons else PASS
+    prop_mode = recovery["fallback_audit"]["mode"]
+
+    # 4. Unified per-frame observed_border_rgb bleed scoring for BOTH legacy and coip_v2
     per_frame_sig = recovery["signal_purification"]["per_frame"]
     old_bg_bleed_per_frame: list[int | str] = []
     new_bg_bleed_per_frame: list[int | str] = []
@@ -769,74 +1281,88 @@ def run_case(
             bleed_eval_frames += 1
             ref_rgb = (int(obs_rgb[0]), int(obs_rgb[1]), int(obs_rgb[2]))
             old_bg_bleed_per_frame.append(_count_bg_bleed_px(legacy_repaired_layers[i].prop, ref_rgb, c_guard_arr))
-            new_bg_bleed_per_frame.append(_count_bg_bleed_px(v2_layers[i].prop, ref_rgb, c_guard_arr))
+            new_bg_bleed_per_frame.append(_count_bg_bleed_px(delivered_layers[i].prop, ref_rgb, c_guard_arr))
 
     old_bleed_total = sum(v for v in old_bg_bleed_per_frame if isinstance(v, int))
     new_bleed_total = sum(v for v in new_bg_bleed_per_frame if isinstance(v, int))
 
-    # 4. Native #23 diagnostic MAE AND actual 8-slot exported handoff MAEs (slot7=#21, slot8=#24)
+    # 5. Native #23 diagnostic MAE strictly by actual delivered branch + undelivered dual diagnostic
     def _comp(layers: list[VisibleLayers], idx: int) -> Image.Image:
         return Image.alpha_composite(layers[idx].prop, layers[idx].actor)
 
     old_seam23_mae = round(_seam_mae_premul(_comp(legacy_repaired_layers, 23), m1), 4)
-    new_seam23_mae = round(_seam_mae_premul(_comp(v2_layers, 23), m1), 4)
-
     old_slot21_mae = round(_seam_mae_premul(_comp(legacy_repaired_layers, 21), m1), 4)
-    new_slot21_mae = round(_seam_mae_premul(_comp(v2_layers, 21), m1), 4)
     old_slot24_mae = round(_seam_mae_premul(_comp(legacy_repaired_layers, 24), m1), 4)
-    new_slot24_mae = round(_seam_mae_premul(_comp(v2_layers, 24), m1), 4)
     old_slot24_prop_p1_mae = round(_seam_mae_premul(legacy_repaired_layers[24].prop, p1), 4)
-    new_slot24_prop_p1_mae = round(_seam_mae_premul(v2_layers[24].prop, p1), 4)
 
-    # 5. End-to-end actor flicker (legacy after_local_repair -> v2 delivered) on shared static mask
+    if coip_v2_verdict == PASS:
+        new_seam23_mae = round(_seam_mae_premul(_comp(delivered_layers, 23), m1), 4)
+        diagnostic_undelivered_dual_candidate = None
+    else:
+        new_seam23_mae = round(_seam_mae_premul(purified_fgs[23], m1), 4)
+        diagnostic_undelivered_dual_candidate = {
+            "native_23_seam_mae": round(_seam_mae_premul(_comp(v2_layers, 23), m1), 4),
+            "slot7_f21_to_m1_mae": round(_seam_mae_premul(_comp(v2_layers, 21), m1), 4),
+            "slot8_f24_to_m1_mae": round(_seam_mae_premul(_comp(v2_layers, 24), m1), 4),
+            "slot8_prop_f24_to_p1_mae": round(_seam_mae_premul(v2_layers[24].prop, p1), 4),
+        }
+
+    # 6. End-to-end actor flicker (legacy after_local_repair -> v2 delivered) on shared static mask
     e2e_actor_flicker = compare_actor_flicker_end_to_end(
         [layer.actor for layer in legacy_repaired_layers],
-        [layer.actor for layer in v2_layers],
+        [layer.actor for layer in delivered_layers],
         a0=a0,
     )
 
-    # Compute exact Workbench split_video raw static-matte observed foregrounds on the 8 exported slots
-    wb_raw_observed_fgs: list[Image.Image] = []
-    for i in range(25):
-        if i in EXPORT_SLOTS_8:
-            witness = boundary_foreground(hd_frames[i], upload_bg, upload_tol)
-            wb_obs = dual.project_visible(
-                dual.measure_visible(hd_frames[i], sam_actors[i], sam_props[i], witness),
-                size,
-            )
-            wb_raw_observed_fgs.append(wb_obs.foreground)
-        else:
-            wb_raw_observed_fgs.append(nat_projected[i].foreground)
+    # 7. Door grasp/release & #8-#10 hand-to-handle distance audit (6 hinge_swing doors only)
+    door_audit = (
+        _build_door_grasp_and_handle_audit(
+            label=label,
+            p0=p0,
+            p1=p1,
+            stationary=stationary,
+            kinematics=kinematics,
+            recovery=recovery,
+            legacy_repaired_layers=legacy_repaired_layers,
+            delivered_layers=delivered_layers,
+        )
+        if kinematics["motion"] == "hinge_swing"
+        else None
+    )
 
-    # 6. Three verdict columns + verdict-faithful package export & 0/112 opaque check
-    legacy_reasons = _gate_reasons(repair_rows)
-    v2_reasons = _gate_reasons(v2_rows)
-    workbench_legacy_verdict = FALLBACK if legacy_reasons else PASS
-    coip_v2_verdict = FALLBACK if v2_reasons else PASS
-    prop_mode = recovery["fallback_audit"]["mode"]
-
+    # 8. Full 3-account measurements.json + verdict-faithful package export & ZIP readback scoring
     pkg_measurements = {
         "applied_to_measured_tracks": False,
+        "registration": list(alignment.l1_shift_xy_px),
+        "source": f"sam-{sub_dir}",
         "accounts": {
-            "Pre_Calibration": [{"index": i, "contact": "unknown"} for i in range(25)],
-            "Post_L1": [{"index": i, "contact": "unknown"} for i in range(25)],
+            "Pre_Calibration": pre_cal_rows,
+            "Post_L1": post_l1_rows,
             "after_local_repair": repair_rows,
         },
-        "reasons": v2_reasons,
+        "reasons": package_reasons,
         "kinematic_reconstruction": {
-            k: v for k, v in recovery.items() if k not in ("layers", "purified_foregrounds")
+            **{k: v for k, v in recovery.items() if k not in ("layers", "purified_foregrounds")},
+            "delivered_source": delivered_branch,
+            "delivery_metrics": delivered_rows,
+            "delivery_gate_reasons": v2_reasons,
+            "archived_repaired_regate_reasons": archived_repaired_regate_reasons,
+            "workbench_legacy_rerun_reasons": wb_legacy_rerun_reasons,
+            "package_verdict": coip_v2_verdict,
         },
     }
     pkg_audit = _export_and_verify_package(
-        delivered_layers=v2_layers,
+        delivered_layers=delivered_layers,
         purified_foregrounds=purified_fgs,
         raw_observed_foregrounds=wb_raw_observed_fgs,
         p1=p1,
+        m1=m1,
         a0=a0,
         a1=a1,
         p0=p0,
         native_size=hd_frames[0].size,
         verdict=coip_v2_verdict,
+        delivered_branch=delivered_branch,
         ground_y=ground_y,
         actor_delta=actor_delta,
         measurements_payload=pkg_measurements,
@@ -845,7 +1371,7 @@ def run_case(
 
     if board_path is not None:
         _render_case_board(
-            label, coip_v2_verdict, prop_mode, legacy_repaired_layers, v2_layers, purified_fgs, board_path
+            label, coip_v2_verdict, prop_mode, legacy_repaired_layers, delivered_layers, purified_fgs, board_path
         )
 
     return {
@@ -871,16 +1397,22 @@ def run_case(
         "applied_to_measured_tracks": False,
         "verdicts": {
             "archived_verdict": archived_verdict,
-            "workbench_legacy_verdict": workbench_legacy_verdict,
+            "archived_repaired_regate_verdict": archived_repaired_regate_verdict,
+            "workbench_legacy_rerun_verdict": workbench_legacy_rerun_verdict,
             "coip_v2_verdict": coip_v2_verdict,
             "prop_mode": prop_mode,
             "package_verdict": coip_v2_verdict,
         },
         "legacy": {
             "archived_verdict": archived_verdict,
-            "workbench_legacy_verdict": workbench_legacy_verdict,
-            "workbench_gate_reasons": legacy_reasons,
+            "archived_repaired_regate_verdict": archived_repaired_regate_verdict,
+            "archived_repaired_regate_reasons": archived_repaired_regate_reasons,
+            "workbench_legacy_rerun_verdict": workbench_legacy_rerun_verdict,
+            "workbench_legacy_rerun_reasons": wb_legacy_rerun_reasons,
             "peak_unresolved_ratio": round(max(r["unresolved_ratio"] for r in repair_rows), 6),
+            "workbench_legacy_rerun_peak_unresolved_ratio": round(
+                max(r["unresolved_ratio"] for r in wb_legacy_rows), 6
+            ),
             "start_endpoint_iou": [round(x, 4) for x in repair_rows[0]["endpoint_iou"]],
             "end_endpoint_iou": [round(x, 4) for x in repair_rows[24]["endpoint_iou"]],
             "native_23_seam_mae": old_seam23_mae,
@@ -896,17 +1428,15 @@ def run_case(
         },
         "coip_v2": {
             "package_verdict": coip_v2_verdict,
+            "delivered_branch": delivered_branch,
             "prop_mode": prop_mode,
-            "reasons": v2_reasons,
-            "peak_unresolved_ratio": round(max(r["unresolved_ratio"] for r in v2_rows), 6),
-            "start_endpoint_iou": [round(x, 4) for x in v2_rows[0]["endpoint_iou"]],
-            "end_endpoint_iou": [round(x, 4) for x in v2_rows[24]["endpoint_iou"]],
+            "reasons": package_reasons,
+            "peak_unresolved_ratio": round(max(r["unresolved_ratio"] for r in delivered_rows), 6),
+            "start_endpoint_iou": [round(x, 4) for x in delivered_rows[0]["endpoint_iou"]],
+            "end_endpoint_iou": [round(x, 4) for x in delivered_rows[24]["endpoint_iou"]],
             "native_23_seam_mae": new_seam23_mae,
-            "exported_8slot_handoff": {
-                "slot7_f21_to_m1_mae": new_slot21_mae,
-                "slot8_f24_to_m1_mae": new_slot24_mae,
-                "slot8_prop_f24_to_p1_mae": new_slot24_prop_p1_mae,
-            },
+            "exported_8slot_handoff": pkg_audit["exported_8slot_handoff"],
+            "diagnostic_undelivered_dual_candidate": diagnostic_undelivered_dual_candidate,
             "bg_bleed_total_px": int(new_bleed_total),
             "bg_bleed_f0_f24": [new_bg_bleed_per_frame[0], new_bg_bleed_per_frame[24]],
             "visible_region_fidelity": {
@@ -922,6 +1452,7 @@ def run_case(
                 "note": recovery["occlusion_coverage"]["note"],
             },
             "recomposited_coupling_delta": recovery["recomposited_coupling_delta"],
+            "door_grasp_and_handle_audit": door_audit,
             "actor_cross_entity_pre_quant": {
                 "measured_before_quantization": recovery["actor_cross_entity_pre_quant"]["measured_before_quantization"],
                 "total_pixels": recovery["actor_cross_entity_pre_quant"]["total_pixels"],
@@ -1017,7 +1548,8 @@ def main(argv: list[str] | None = None) -> None:
         e2e = v2["end_to_end_actor_flicker"]
         mc = v2["module_c_internal_ablation"]
         print(
-            f"{label:18s} | arch={res['verdicts']['archived_verdict']:15s} wb_leg={res['verdicts']['workbench_legacy_verdict']:15s} v2={v2['package_verdict']:15s} | "
+            f"{label:18s} | arch={res['verdicts']['archived_verdict']:15s} regate={res['verdicts']['archived_repaired_regate_verdict']:15s} "
+            f"wb_rerun={res['verdicts']['workbench_legacy_rerun_verdict']:15s} v2={v2['package_verdict']:15s} | "
             f"prop_mode={v2['prop_mode']:12s} | vt_iou={v2['visible_region_fidelity']['mean_vt_iou']:.4f} | "
             f"cov=+{v2['occlusion_coverage']['added_occluded_coverage_px_total']:3d}px | "
             f"bleed={res['legacy']['bg_bleed_total_px']}->{v2['bg_bleed_total_px']} | "
@@ -1040,17 +1572,37 @@ def main(argv: list[str] | None = None) -> None:
     assert by_case["lantern-2101-reg"]["coip_v2"]["native_23_seam_mae"] == 2.1357, by_case["lantern-2101-reg"]["coip_v2"]["native_23_seam_mae"]
     assert by_case["lantern-2101-auto"]["coip_v2"]["native_23_seam_mae"] == 2.3476, by_case["lantern-2101-auto"]["coip_v2"]["native_23_seam_mae"]
 
+    # 1b. Lever-push-2101 delivered-branch ZIP readback & diagnostic undelivered candidate assertions
+    lp = by_case["lever-push-2101"]["coip_v2"]
+    lp_handoff = lp["exported_8slot_handoff"]
+    assert lp["package_verdict"] == FALLBACK
+    assert lp_handoff["delivered_branch"] == "purified_merged_fallback"
+    assert lp_handoff["slot7_f21_to_m1_mae"] == 2.4262, lp_handoff
+    assert lp_handoff["slot8_f24_to_m1_mae"] == 1.3511, lp_handoff
+    assert lp_handoff["slot8_prop_f24_to_p1_mae"] is None, lp_handoff
+    assert lp_handoff["p_s1_to_p1_mae"] == 0.0, lp_handoff
+    assert lp["native_23_seam_mae"] == 2.3384, lp["native_23_seam_mae"]
+    assert lp["diagnostic_undelivered_dual_candidate"] is not None
+    assert lp["diagnostic_undelivered_dual_candidate"]["native_23_seam_mae"] == 5.7473, lp["diagnostic_undelivered_dual_candidate"]
+
     # 2. Global invariants across all 14 configurations (112 exported slots)
     total_playable_opaque = 0
     total_raw_opaque = 0
     for r in results:
         expected_archived = FALLBACK if r["case"] == "lever-push-2101" else PASS
         assert r["verdicts"]["archived_verdict"] == expected_archived, r["case"]
+        assert r["verdicts"]["archived_repaired_regate_verdict"] == expected_archived, r["case"]
+        assert r["verdicts"]["workbench_legacy_rerun_verdict"] == FALLBACK, r["case"]
+        assert len(r["legacy"]["workbench_legacy_rerun_reasons"]) > 0, r["case"]
         assert r["exact_Post_L1_match"] is True, r["case"]
         assert r["applied_to_measured_tracks"] is False, r["case"]
+        assert r["background_provenance"]["upload_background_source"] == "recomputed_sprite_matte", r["case"]
         assert r["background_provenance"]["matches_recomputed_sprite_matte"] is True, r["case"]
         assert r["coip_v2"]["occlusion_coverage"]["recovery_accuracy"] == "unknown", r["case"]
         assert r["coip_v2"]["module_c_internal_ablation"]["gate_rule_violation_px"] == 0, r["case"]
+        if r["verdicts"]["coip_v2_verdict"] == PASS:
+            assert r["coip_v2"]["diagnostic_undelivered_dual_candidate"] is None, r["case"]
+            assert r["coip_v2"]["exported_8slot_handoff"]["slot8_prop_f24_to_p1_mae"] is not None, r["case"]
         pkg = r["coip_v2"]["delivery_package_audit"]
         assert pkg["playable_full_frame_opaque_slots"] == 0, r["case"]
         assert pkg["gif_transparency_index"] == 255, r["case"]
@@ -1060,24 +1612,55 @@ def main(argv: list[str] | None = None) -> None:
 
     assert total_playable_opaque == 0, f"Expected 0/112 opaque playable slots, got {total_playable_opaque}"
 
-    # 3. 6/6 exact match with M4 leftward-intrusion physics table
-    for c in ("high-2102", "high-2103", "low-2103"):
+    # 3. 6-door hinge_swing physics, grasp coupling regression guard, & #9 hand-to-handle audit
+    for c, expected_cov in (("high-2103", 302), ("low-2103", 492)):
         assert by_case[c]["coip_v2"]["prop_mode"] == "parametric", c
-        assert by_case[c]["coip_v2"]["occlusion_coverage"]["added_occluded_coverage_px_total"] > 0, c
+        assert by_case[c]["coip_v2"]["occlusion_coverage"]["added_occluded_coverage_px_total"] == expected_cov, (
+            c,
+            by_case[c]["coip_v2"]["occlusion_coverage"]["added_occluded_coverage_px_total"],
+        )
         assert by_case[c]["coip_v2"]["fallback_audit"]["attachments_applied_in_midframes"] == [], c
+        assert by_case[c]["coip_v2"]["door_grasp_and_handle_audit"] is not None, c
+
+    h2102 = by_case["high-2102"]["coip_v2"]
+    assert h2102["prop_mode"] == "sam_fallback", h2102["prop_mode"]
+    assert h2102["fallback_audit"]["fallback_reason"] == "grasp_coupling_regression", h2102["fallback_audit"]
+    assert h2102["package_verdict"] == PASS, h2102["package_verdict"]
+    assert h2102["occlusion_coverage"]["added_occluded_coverage_px_total"] == 0, h2102["occlusion_coverage"]
+    assert h2102["occlusion_coverage"]["candidate_added_occluded_coverage_px_total"] == 16, h2102["occlusion_coverage"]
+    h2102_audit = h2102["door_grasp_and_handle_audit"]
+    assert h2102_audit is not None
+    f9 = next(row for row in h2102_audit["frames_8_to_10"] if row["frame"] == 9)
+    assert f9["actor_xmax"] == 85, f9
+    assert f9["legacy_handle_xmin"] == 91 and f9["legacy_empty_cols"] == 5, f9
+    assert f9["candidate_handle_xmin"] == 101 and f9["candidate_empty_cols"] == 15, f9
+    assert f9["delivered_handle_xmin"] == 91 and f9["delivered_empty_cols"] == 5, f9
+
     for c in ("high-2101", "low-2101", "low-2102"):
         assert by_case[c]["coip_v2"]["prop_mode"] == "sam_fallback", c
         assert by_case[c]["coip_v2"]["fallback_audit"]["fallback_reason"] == "out_of_manifold_motion", c
         assert by_case[c]["coip_v2"]["occlusion_coverage"]["added_occluded_coverage_px_total"] == 0, c
+        assert by_case[c]["coip_v2"]["door_grasp_and_handle_audit"] is not None, c
 
     # 4. Crate coupling preservation & Lantern honest in_place guard
     for c in ("crate-2101", "crate-2102", "crate-2103"):
         assert by_case[c]["coip_v2"]["prop_mode"] == "parametric", c
         assert by_case[c]["coip_v2"]["recomposited_coupling_delta"]["new_detach_gt2"] == 0, c
         assert by_case[c]["coip_v2"]["recomposited_coupling_delta"]["new_pen_gt2"] == 0, c
+        assert by_case[c]["coip_v2"]["door_grasp_and_handle_audit"] is None, c
     for c in ("lantern-2101-reg", "lantern-2101-auto", "lantern-2102", "lantern-2103"):
         assert by_case[c]["coip_v2"]["prop_mode"] == "sam_fallback", c
         assert by_case[c]["coip_v2"]["fallback_audit"]["fallback_reason"] == "in_place_no_kinematics", c
+        assert by_case[c]["coip_v2"]["door_grasp_and_handle_audit"] is None, c
+
+    # 4b. Verify frozen-record priority on B/22 real archive samples + override priority test
+    frozen_priority_verification = _verify_frozen_record_priority(archive_root)
+    print(
+        f"frozen-record-priority | indexed={frozen_priority_verification['indexed_frozen_records_count']} "
+        f"real_samples={len(frozen_priority_verification['verified_real_samples'])} "
+        f"override_passed={frozen_priority_verification['override_priority_test']['passed']}",
+        flush=True,
+    )
 
     # 5. Export Stone Pressure Plate normal-entry representative package & oracle benchmarks
     plate_pkg_summary = None
@@ -1097,6 +1680,14 @@ def main(argv: list[str] | None = None) -> None:
         for r in results
         if r["coip_v2"]["native_23_seam_mae"] > r["legacy"]["native_23_seam_mae"]
     ]
+    frozen_matched_14 = sum(
+        1 for r in results if r["background_provenance"]["upload_background_source"] == "frozen_record"
+    )
+    recomputed_14 = sum(
+        1 for r in results if r["background_provenance"]["upload_background_source"] == "recomputed_sprite_matte"
+    )
+    assert frozen_matched_14 == 0 and recomputed_14 == 14
+
     summary = {
         "independent_videos": len({r["video_id"] for r in results}),
         "evaluated_configurations": len(results),
@@ -1107,11 +1698,29 @@ def main(argv: list[str] | None = None) -> None:
         "legacy_raw_observed_full_frame_opaque_slots_total": int(total_raw_opaque),
         "verdict_counts": {
             "archived_pass_dual_track": sum(1 for r in results if r["verdicts"]["archived_verdict"] == PASS),
-            "workbench_legacy_pass_dual_track": sum(1 for r in results if r["verdicts"]["workbench_legacy_verdict"] == PASS),
+            "archived_repaired_regate_pass_dual_track": sum(
+                1 for r in results if r["verdicts"]["archived_repaired_regate_verdict"] == PASS
+            ),
+            "workbench_legacy_rerun_pass_dual_track": sum(
+                1 for r in results if r["verdicts"]["workbench_legacy_rerun_verdict"] == PASS
+            ),
+            "workbench_legacy_rerun_fallback_merged": sum(
+                1 for r in results if r["verdicts"]["workbench_legacy_rerun_verdict"] == FALLBACK
+            ),
             "coip_v2_pass_dual_track": sum(1 for r in results if r["verdicts"]["coip_v2_verdict"] == PASS),
             "coip_v2_fallback_merged": sum(1 for r in results if r["verdicts"]["coip_v2_verdict"] == FALLBACK),
             "prop_mode_parametric": sum(1 for r in results if r["verdicts"]["prop_mode"] == "parametric"),
             "prop_mode_sam_fallback": sum(1 for r in results if r["verdicts"]["prop_mode"] == "sam_fallback"),
+        },
+        "matte_provenance_summary": {
+            "frozen_records_matched_in_14_cases": int(frozen_matched_14),
+            "recomputed_sprite_matte_in_14_cases": int(recomputed_14),
+            "note": (
+                "14 组历史消融归档（B/14、B/18、B/19）仅保存了原生帧与锚图，未附带 coip-vidu/*/sprites.json，"
+                "因此全部 14 组均如实经由 sprite_matte([m0, m1]) 重算（recomputed_sprite_matte）；"
+                "frozen_record 优先路径已在 B/22 真实归档事件与临时篡改覆盖测试中端到端验证通过。"
+            ),
+            "frozen_record_priority_verification": frozen_priority_verification,
         },
         "counterexamples_and_unimproved": {
             "native_23_seam_mae_increased": unimproved_mae23,
@@ -1121,6 +1730,11 @@ def main(argv: list[str] | None = None) -> None:
                 r["case"]
                 for r in results
                 if r["coip_v2"]["fallback_audit"]["fallback_reason"] == "out_of_manifold_motion"
+            ],
+            "grasp_coupling_regression_sam_fallback": [
+                r["case"]
+                for r in results
+                if r["coip_v2"]["fallback_audit"]["fallback_reason"] == "grasp_coupling_regression"
             ],
         },
         "plate_normal_entry_package": plate_pkg_summary,

@@ -1,6 +1,7 @@
 {
   "heldout_occlusion": {
     "stone_pressure_plate_25f": {
+      "asset_provenance": "phase2-static-prototypes/plate",
       "mode": "parametric",
       "added_occluded_coverage_px_total": 168,
       "oracle": {
@@ -20,6 +21,7 @@
       }
     },
     "hinged_door_with_midframe_attachment": {
+      "asset_provenance": "synthetic_64x40_script_constructed_not_chest",
       "mode": "parametric",
       "attachments_applied_in_midframes": [
         "handle"
@@ -88,6 +90,22 @@
           "max_handle_centroid_error_px": 2.0
         }
       }
+    },
+    "wooden_treasure_chest_stage2": {
+      "asset_provenance": "phase2-static-prototypes/chest",
+      "entry": "normal_events_api_offline_no_sam",
+      "motion": "in_place",
+      "verdict": "FALLBACK_MERGED",
+      "merged_source": "purified_merged_fallback",
+      "prop_end_rgba_diff_px": 0,
+      "merged_end_rgba_diff_px": 0,
+      "p_s1_rgba_diff_px": 0,
+      "playable_full_frame_opaque_slots": 0,
+      "gif_transparency_index": 255,
+      "gif_corner_alpha": 0,
+      "verified_files": 56,
+      "kinematic_occlusion_recovery": "untested",
+      "note": "木宝箱（Wooden Treasure Chest）属于 3/4 透视 in_place 静态原型，已通过正常 Events Stage-2 入口校验（prop-end 与交付包 P_S1 逐像素 0 差异、透明合体播放与 GIF 均正常），但尚未进行视频与真实遮挡序列测试，故运动学遮挡恢复明确标记为 untested；该原型不使用 64×40 合成铰链门基准。"
     }
   },
   "known_trajectory_ghosting": {
@@ -103,10 +121,15 @@
           "moving_color_error_px": 0,
           "stale_color_lag_px": 0,
           "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
           "static_denom_px": 2112,
           "static_flicker_px": 324,
           "static_flicker_rate": 0.153409,
-          "static_color_error_px": 180
+          "static_color_error_px": 180,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
         },
         "motion_gated": {
           "frames": 10,
@@ -114,10 +137,15 @@
           "moving_color_error_px": 0,
           "stale_color_lag_px": 0,
           "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
           "static_denom_px": 2112,
           "static_flicker_px": 0,
           "static_flicker_rate": 0.0,
-          "static_color_error_px": 0
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
         },
         "deflicker_internal": {
           "gate_rule_violation_px": 0,
@@ -133,10 +161,15 @@
           "moving_color_error_px": 0,
           "stale_color_lag_px": 0,
           "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 60,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
           "static_denom_px": 1125,
           "static_flicker_px": 0,
           "static_flicker_rate": 0.0,
-          "static_color_error_px": 0
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
         },
         "motion_gated": {
           "frames": 8,
@@ -144,10 +177,15 @@
           "moving_color_error_px": 0,
           "stale_color_lag_px": 0,
           "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 60,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
           "static_denom_px": 1125,
           "static_flicker_px": 0,
           "static_flicker_rate": 0.0,
-          "static_color_error_px": 0
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
         },
         "deflicker_internal": {
           "gate_rule_violation_px": 0,
@@ -163,10 +201,15 @@
           "moving_color_error_px": 0,
           "stale_color_lag_px": 0,
           "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
           "static_denom_px": 1860,
           "static_flicker_px": 0,
           "static_flicker_rate": 0.0,
-          "static_color_error_px": 0
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
         },
         "motion_gated": {
           "frames": 9,
@@ -174,10 +217,15 @@
           "moving_color_error_px": 0,
           "stale_color_lag_px": 0,
           "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
           "static_denom_px": 1860,
           "static_flicker_px": 0,
           "static_flicker_rate": 0.0,
-          "static_color_error_px": 0
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
         },
         "deflicker_internal": {
           "gate_rule_violation_px": 0,
@@ -193,10 +241,15 @@
           "moving_color_error_px": 0,
           "stale_color_lag_px": 0,
           "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
           "static_denom_px": 1550,
           "static_flicker_px": 0,
           "static_flicker_rate": 0.0,
-          "static_color_error_px": 0
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
         },
         "motion_gated": {
           "frames": 8,
@@ -204,10 +257,15 @@
           "moving_color_error_px": 0,
           "stale_color_lag_px": 0,
           "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
           "static_denom_px": 1550,
           "static_flicker_px": 0,
           "static_flicker_rate": 0.0,
-          "static_color_error_px": 0
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
         },
         "deflicker_internal": {
           "gate_rule_violation_px": 0,
@@ -223,10 +281,31 @@
       "moving_color_error_px": 72,
       "stale_color_lag_px": 60,
       "stale_color_lag_rate": 0.833333,
+      "vacated_transparent_denom_px": 0,
+      "transparent_ghost_px": 0,
+      "stale_transparent_ghost_px": 0,
+      "transparent_ghost_rate": 0.0,
       "static_denom_px": 2112,
       "static_flicker_px": 64,
       "static_flicker_rate": 0.030303,
-      "static_color_error_px": 0
+      "static_color_error_px": 0,
+      "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+    },
+    "vacated_pixel_ghost_negative_control": {
+      "frames": 2,
+      "moving_denom_px": 1,
+      "moving_color_error_px": 0,
+      "stale_color_lag_px": 0,
+      "stale_color_lag_rate": 0.0,
+      "vacated_transparent_denom_px": 1,
+      "transparent_ghost_px": 1,
+      "stale_transparent_ghost_px": 1,
+      "transparent_ghost_rate": 1.0,
+      "static_denom_px": 240,
+      "static_flicker_px": 0,
+      "static_flicker_rate": 0.0,
+      "static_color_error_px": 0,
+      "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
     }
   }
 }

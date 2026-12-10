@@ -949,6 +949,210 @@ def _signed_coupling_gap(
     return int(ab[1] - (pb[3] - 1))
 
 
+def _band_axis_empty_gap(
+    actor_m: np.ndarray,
+    target_m: np.ndarray,
+    *,
+    actor_on_neg_side: bool,
+    axis_idx: int,
+    band_depth: int = 4,
+) -> tuple[int | None, int | None, int | None]:
+    """Return (empty_gap_px, actor_lead_coord, target_near_coord) in the actor's leading effector band."""
+    if not np.any(actor_m):
+        return None, None, None
+    ys_a, xs_a = np.nonzero(actor_m)
+    coords_a = xs_a if axis_idx == 0 else ys_a
+    lead = int(coords_a.max()) if actor_on_neg_side else int(coords_a.min())
+    if not np.any(target_m):
+        return None, lead, None
+
+    if axis_idx == 0:
+        h, w = actor_m.shape
+        x_idx = np.arange(w)[None, :]
+        eff_m = actor_m & ((x_idx >= lead - band_depth) if actor_on_neg_side else (x_idx <= lead + band_depth))
+        eff_orth = np.unique(np.nonzero(eff_m)[0])
+        if len(eff_orth) == 0:
+            return None, lead, None
+        sub_tgt = target_m[eff_orth, :]
+        if not np.any(sub_tgt):
+            return None, lead, None
+        tgt_coords = np.nonzero(sub_tgt)[1]
+    else:
+        h, w = actor_m.shape
+        y_idx = np.arange(h)[:, None]
+        eff_m = actor_m & ((y_idx >= lead - band_depth) if actor_on_neg_side else (y_idx <= lead + band_depth))
+        eff_orth = np.unique(np.nonzero(eff_m)[1])
+        if len(eff_orth) == 0:
+            return None, lead, None
+        sub_tgt = target_m[:, eff_orth]
+        if not np.any(sub_tgt):
+            return None, lead, None
+        tgt_coords = np.nonzero(sub_tgt)[0]
+
+    near = int(tgt_coords.min()) if actor_on_neg_side else int(tgt_coords.max())
+    if actor_on_neg_side:
+        gap = max(0, near - lead - 1)
+    else:
+        gap = max(0, lead - near - 1)
+    return int(gap), int(lead), int(near)
+
+
+def _match_palette_mask(rgba_arr: np.ndarray, pal_arr: np.ndarray, tol: int = 16) -> np.ndarray:
+    vis = rgba_arr[:, :, 3] > 0
+    out = np.zeros(vis.shape, dtype=bool)
+    ys, xs = np.nonzero(vis)
+    if len(ys) == 0 or len(pal_arr) == 0:
+        return out
+    pts = rgba_arr[ys, xs, :3].astype(np.int16)
+    d_inf = np.min(np.max(np.abs(pts[:, None, :] - pal_arr[None, :, :]), axis=2), axis=1)
+    hit = d_inf <= tol
+    out[ys[hit], xs[hit]] = True
+    return out
+
+
+def _evaluate_hinge_grasp_coupling(
+    actor_masks: Sequence[np.ndarray],
+    old_props: Sequence[Image.Image],
+    chosen_props: Sequence[Image.Image],
+    *,
+    p0_rgba: Image.Image,
+    stat_mask: Image.Image,
+    axis: AxisKind,
+    pivot: tuple[int, int] | None,
+    amount: int,
+    attachment_boxes: Mapping[str, Sequence[int]] | None,
+) -> dict[str, Any]:
+    """Audit active-grasp/push hand-to-door (and registered handle) coupling without penalizing post-release."""
+    n_frames = len(actor_masks)
+    axis_idx = 0 if axis == "vertical" else 1
+    stat_m = np.array(stat_mask) > 127
+    p0_arr = np.array(p0_rgba, dtype=np.uint8)
+    p0_mov = (p0_arr[:, :, 3] > 0) & (~stat_m)
+
+    stat_box = stat_mask.getbbox()
+    if pivot is not None:
+        pivot_coord = int(pivot[axis_idx])
+    elif stat_box is not None:
+        pivot_coord = int(stat_box[axis_idx + 2] - 1 if amount >= 0 else stat_box[axis_idx])
+    else:
+        pb0 = Image.fromarray((p0_mov.astype(np.uint8) * 255), mode="L").getbbox()
+        pivot_coord = int(pb0[axis_idx] if (pb0 is not None and amount >= 0) else (pb0[axis_idx + 2] - 1 if pb0 else 0))
+
+    # Determine actor side relative to initial moving body
+    if np.any(actor_masks[0]) and np.any(p0_mov):
+        a0_coords = np.nonzero(actor_masks[0])[1 if axis_idx == 0 else 0]
+        p0_coords = np.nonzero(p0_mov)[1 if axis_idx == 0 else 0]
+        actor_on_neg_side = bool(float(np.mean(a0_coords)) <= float(np.mean(p0_coords)))
+        lead_0 = int(a0_coords.max()) if actor_on_neg_side else int(a0_coords.min())
+    else:
+        actor_on_neg_side = True
+        lead_0 = 0
+
+    # Extract registered attachment/handle colors from p0 if provided
+    handle_pal_set: set[RGB] = set()
+    if attachment_boxes:
+        for raw_box in attachment_boxes.values():
+            if len(raw_box) != 4:
+                continue
+            bm = (np.array(_box_mask(raw_box, p0_rgba.size)) > 127) & p0_mov
+            if np.any(bm):
+                for rgb in p0_arr[bm][:, :3]:
+                    handle_pal_set.add((int(rgb[0]), int(rgb[1]), int(rgb[2])))
+    handle_pal_arr = np.array(sorted(handle_pal_set), dtype=np.int16) if handle_pal_set else None
+    handle_evaluated = handle_pal_arr is not None and len(handle_pal_arr) > 0
+
+    grasp_frames: list[int] = []
+    unknown_contact_frames: list[int] = []
+    regression_frames: list[int] = []
+    release_frame: int | None = None
+    first_contact_seen = False
+    released = False
+    prev_lead = lead_0
+    max_obs_gap_in_grasp: int | None = None
+    max_cand_gap_in_grasp: int | None = None
+
+    for t in range(n_frames):
+        am = actor_masks[t]
+        old_arr = np.array(old_props[t].convert("RGBA"), dtype=np.uint8)
+        cand_arr = np.array(chosen_props[t].convert("RGBA"), dtype=np.uint8)
+        old_mov = (old_arr[:, :, 3] > 0) & (~stat_m)
+        cand_mov = (cand_arr[:, :, 3] > 0) & (~stat_m)
+
+        obs_gap, lead_t, obs_near = _band_axis_empty_gap(
+            am, old_mov, actor_on_neg_side=actor_on_neg_side, axis_idx=axis_idx
+        )
+        cand_gap, _, _ = _band_axis_empty_gap(
+            am, cand_mov, actor_on_neg_side=actor_on_neg_side, axis_idx=axis_idx
+        )
+        if lead_t is None:
+            prev_lead = lead_0
+            continue
+
+        extended = (lead_t > lead_0 + 4) if actor_on_neg_side else (lead_t < lead_0 - 4)
+        advancing = (lead_t > prev_lead) if actor_on_neg_side else (lead_t < prev_lead)
+        crossed_to_open = (
+            obs_near is not None
+            and ((obs_near >= pivot_coord - 1) if (actor_on_neg_side and amount > 0) else (obs_near <= pivot_coord + 1) if ((not actor_on_neg_side) and amount < 0) else False)
+        )
+
+        if not first_contact_seen:
+            if extended and obs_gap is not None and obs_gap <= 2:
+                first_contact_seen = True
+            else:
+                prev_lead = lead_t
+                continue
+
+        if not released:
+            if (not advancing) and ((obs_gap is None or obs_gap > 6) or crossed_to_open):
+                released = True
+                release_frame = int(t)
+                prev_lead = lead_t
+                continue
+
+            if obs_gap is None or obs_gap > 5:
+                unknown_contact_frames.append(int(t))
+                prev_lead = lead_t
+                continue
+
+            grasp_frames.append(int(t))
+            eff_cand_gap = cand_gap if cand_gap is not None else 999
+            max_obs_gap_in_grasp = obs_gap if max_obs_gap_in_grasp is None else max(max_obs_gap_in_grasp, obs_gap)
+            max_cand_gap_in_grasp = eff_cand_gap if max_cand_gap_in_grasp is None else max(max_cand_gap_in_grasp, eff_cand_gap)
+
+            frame_regressed = eff_cand_gap > max(2, obs_gap + 2)
+            if handle_evaluated and handle_pal_arr is not None:
+                obs_hm = _match_palette_mask(old_arr, handle_pal_arr) & (~stat_m)
+                cand_hm = _match_palette_mask(cand_arr, handle_pal_arr) & (~stat_m)
+                obs_hg, _, _ = _band_axis_empty_gap(
+                    am, obs_hm, actor_on_neg_side=actor_on_neg_side, axis_idx=axis_idx
+                )
+                cand_hg, _, _ = _band_axis_empty_gap(
+                    am, cand_hm, actor_on_neg_side=actor_on_neg_side, axis_idx=axis_idx
+                )
+                if obs_hg is None:
+                    unknown_contact_frames.append(int(t))
+                elif cand_hg is None or cand_hg > max(2, obs_hg + 2):
+                    frame_regressed = True
+            if frame_regressed:
+                regression_frames.append(int(t))
+        prev_lead = lead_t
+
+    return {
+        "handle_coupling_evaluated": bool(handle_evaluated),
+        "handle_coupling_status": (
+            "evaluated_registered_attachment"
+            if handle_evaluated
+            else "unevaluated_unregistered_attachment"
+        ),
+        "grasp_frames": grasp_frames,
+        "release_frame": release_frame,
+        "unknown_contact_frames": sorted(set(unknown_contact_frames)),
+        "candidate_grasp_detach_regression_frames": regression_frames,
+        "grasp_max_obs_body_gap_px": max_obs_gap_in_grasp,
+        "grasp_max_cand_body_gap_px": max_cand_gap_in_grasp,
+    }
+
+
 def reconstruct_kinematic_prop(
     registered: Sequence[Observation],
     *,
@@ -1012,6 +1216,10 @@ def reconstruct_kinematic_prop(
             added_occluded_coverage_per_frame=tuple(0 for _ in range(n_frames)),
             candidate_added_occluded_coverage_px_total=0,
             recomposited_coupling_delta={
+                "coupling_check_executed": False,
+                "coupling_check_mode": "not_applicable_in_place",
+                "handle_coupling_evaluated": False,
+                "handle_coupling_status": "not_applicable",
                 "old_detach_gt2": 0,
                 "new_detach_gt2": 0,
                 "delta_detach_gt2": 0,
@@ -1024,7 +1232,7 @@ def reconstruct_kinematic_prop(
                 "old_bg_intrusion_px_total": 0,
                 "new_bg_intrusion_px_total": 0,
                 "delta_bg_intrusion_px": 0,
-                "coupling_regression": False,
+                "coupling_regression": None,
             },
         )
 
@@ -1206,9 +1414,24 @@ def reconstruct_kinematic_prop(
     old_max_gap = int(max(old_gaps)) if old_gaps else None
     cand_max_gap = int(max(cand_gaps)) if cand_gaps else None
 
+    hinge_coupling: dict[str, Any] | None = None
+    if motion == "hinge_swing":
+        hinge_coupling = _evaluate_hinge_grasp_coupling(
+            actor_masks,
+            old_props,
+            chosen_props,
+            p0_rgba=p0_rgba,
+            stat_mask=stat_mask,
+            axis=axis,
+            pivot=pivot,
+            amount=amount,
+            attachment_boxes=attachment_boxes,
+        )
+
     # Whole-sequence honest fallback decision (NEVER mix parametric & SAM per frame!)
     fallback_reason: str | None = None
-    coupling_regression = False
+    coupling_check_executed = motion in ("translate", "hinge_swing")
+    coupling_regression: bool | None = False if coupling_check_executed else None
 
     if (oom_ratio > max_oom_ratio) or (max_consec_oom_actual >= max_consec_oom):
         fallback_reason = "out_of_manifold_motion"
@@ -1216,6 +1439,9 @@ def reconstruct_kinematic_prop(
         fallback_reason = "low_observability_exceeded"
     elif motion == "translate" and (cand_detach_gt2 > old_detach_gt2 or cand_pen_gt2 > old_pen_gt2):
         fallback_reason = "coupling_regression"
+        coupling_regression = True
+    elif motion == "hinge_swing" and hinge_coupling is not None and hinge_coupling["candidate_grasp_detach_regression_frames"]:
+        fallback_reason = "grasp_coupling_regression"
         coupling_regression = True
 
     if fallback_reason is not None:
@@ -1237,7 +1463,28 @@ def reconstruct_kinematic_prop(
         delivered_max_gap = cand_max_gap
         delivered_bg_intrusion = cand_bg_intrusion
 
+    if motion == "translate":
+        coupling_check_mode = "translate_bbox_gap"
+        handle_coupling_evaluated = False
+        handle_coupling_status = "not_applicable"
+    elif motion == "hinge_swing" and hinge_coupling is not None:
+        handle_coupling_evaluated = bool(hinge_coupling["handle_coupling_evaluated"])
+        handle_coupling_status = str(hinge_coupling["handle_coupling_status"])
+        coupling_check_mode = (
+            "hinge_grasp_window_body_and_handle"
+            if handle_coupling_evaluated
+            else "hinge_grasp_window_moving_body_only"
+        )
+    else:
+        coupling_check_mode = f"unevaluated_{motion}"
+        handle_coupling_evaluated = False
+        handle_coupling_status = "unevaluated"
+
     coupling_delta: dict[str, Any] = {
+        "coupling_check_executed": bool(coupling_check_executed),
+        "coupling_check_mode": coupling_check_mode,
+        "handle_coupling_evaluated": bool(handle_coupling_evaluated),
+        "handle_coupling_status": handle_coupling_status,
         "old_detach_gt2": int(old_detach_gt2),
         "new_detach_gt2": int(delivered_detach),
         "delta_detach_gt2": int(delivered_detach - old_detach_gt2),
@@ -1254,9 +1501,18 @@ def reconstruct_kinematic_prop(
         "old_bg_intrusion_px_total": int(old_bg_intrusion),
         "new_bg_intrusion_px_total": int(delivered_bg_intrusion),
         "delta_bg_intrusion_px": int(delivered_bg_intrusion - old_bg_intrusion),
-        "coupling_regression": bool(coupling_regression),
+        "coupling_regression": coupling_regression,
     }
-    if coupling_regression:
+    if hinge_coupling is not None:
+        coupling_delta["grasp_frames"] = list(hinge_coupling["grasp_frames"])
+        coupling_delta["release_frame"] = hinge_coupling["release_frame"]
+        coupling_delta["unknown_contact_frames"] = list(hinge_coupling["unknown_contact_frames"])
+        coupling_delta["candidate_grasp_detach_regression_frames"] = list(
+            hinge_coupling["candidate_grasp_detach_regression_frames"]
+        )
+        coupling_delta["grasp_max_obs_body_gap_px"] = hinge_coupling["grasp_max_obs_body_gap_px"]
+        coupling_delta["grasp_max_cand_body_gap_px"] = hinge_coupling["grasp_max_cand_body_gap_px"]
+    if coupling_regression is True:
         coupling_delta["candidate_delta_detach_gt2"] = int(cand_detach_gt2 - old_detach_gt2)
         coupling_delta["candidate_delta_pen_gt2"] = int(cand_pen_gt2 - old_pen_gt2)
 
@@ -1779,6 +2035,9 @@ def evaluate_known_trajectory_ghosting(
     static_denom = 0
     static_flips = 0
     static_error = 0
+    vacated_transparent_denom = 0
+    transparent_ghost = 0
+    stale_transparent_ghost = 0
 
     for t in range(1, n):
         dx, dy = shifts[t] if shifts is not None else (0, 0)
@@ -1792,6 +2051,7 @@ def evaluate_known_trajectory_ghosting(
         both_vis = gt_m & prev_gt_m
         gt_changed_color = both_vis & np.any(gt_rgb != prev_gt_rgb, axis=2)
         gt_reappeared = gt_m & (~prev_gt_m)
+        gt_vacated_transparent = (~gt_m) & prev_gt_m
         known_moving = gt_changed_color | gt_reappeared
         known_static = both_vis & (~gt_changed_color)
 
@@ -1805,6 +2065,15 @@ def evaluate_known_trajectory_ghosting(
             )
             stale_lag += int(np.sum(stayed_prev))
 
+        vacated_transparent_denom += int(np.sum(gt_vacated_transparent))
+        if np.any(gt_vacated_transparent):
+            ghost_m = gt_vacated_transparent & pred_masks[t]
+            transparent_ghost += int(np.sum(ghost_m))
+            stale_ghost_m = ghost_m & (
+                np.all(pred_rgb == prev_gt_rgb, axis=2) | np.all(pred_rgb == prev_pred_rgb, axis=2)
+            )
+            stale_transparent_ghost += int(np.sum(stale_ghost_m))
+
         static_denom += int(np.sum(known_static))
         if np.any(known_static):
             static_flips += int(np.sum(known_static & np.any(pred_rgb != prev_pred_rgb, axis=2)))
@@ -1816,10 +2085,19 @@ def evaluate_known_trajectory_ghosting(
         "moving_color_error_px": int(moving_error),
         "stale_color_lag_px": int(stale_lag),
         "stale_color_lag_rate": round(stale_lag / max(1, moving_denom), 6),
+        "vacated_transparent_denom_px": int(vacated_transparent_denom),
+        "transparent_ghost_px": int(transparent_ghost),
+        "stale_transparent_ghost_px": int(stale_transparent_ghost),
+        "transparent_ghost_rate": round(transparent_ghost / max(1, vacated_transparent_denom), 6),
         "static_denom_px": int(static_denom),
         "static_flicker_px": int(static_flips),
         "static_flicker_rate": round(static_flips / max(1, static_denom), 6),
         "static_color_error_px": int(static_error),
+        "metric_scope_note": (
+            "stale_color_lag_px scores visible-zone color lag (gt_m == True); "
+            "transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels "
+            "left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        ),
     }
 
 
@@ -1911,9 +2189,25 @@ def build_known_trajectory_ghosting_benchmark(
         gt_low.append(Image.fromarray(g, mode="RGBA"))
         obs_low.append(Image.fromarray(g.copy(), mode="RGBA"))
 
-    # Negative control: deliberate 1-frame stale-color hold on slow_creep moving pixels
+    # Negative control 1: deliberate 1-frame stale-color hold on slow_creep moving pixels
     stale_ctrl = [gt_slow[0]] + [gt_slow[t - 1] for t in range(1, len(gt_slow))]
     neg_ctrl = evaluate_known_trajectory_ghosting(gt_slow, stale_ctrl, shifts=[(0, 0)] * len(gt_slow))
+
+    # Negative control 2: single pixel moves to a new coordinate (old coordinate becomes transparent in GT),
+    # while prediction moves the pixel AND deliberately retains an opaque ghost pixel at the old coordinate.
+    vac_gt_0 = np.zeros((32, 32, 4), dtype=np.uint8)
+    vac_gt_0[6:26, 8:20] = [*c_body_a, 255]
+    vac_gt_0[12, 22] = [*c_arm, 255]
+    vac_gt_1 = np.zeros((32, 32, 4), dtype=np.uint8)
+    vac_gt_1[6:26, 8:20] = [*c_body_a, 255]
+    vac_gt_1[12, 24] = [*c_arm, 255]
+    vac_pred_1 = vac_gt_1.copy()
+    vac_pred_1[12, 22] = [*c_arm, 255]  # Stale ghost left on vacated transparent coordinate!
+    vacated_neg_ctrl = evaluate_known_trajectory_ghosting(
+        [Image.fromarray(vac_gt_0, mode="RGBA"), Image.fromarray(vac_gt_1, mode="RGBA")],
+        [Image.fromarray(vac_gt_0, mode="RGBA"), Image.fromarray(vac_pred_1, mode="RGBA")],
+        shifts=[(0, 0), (0, 0)],
+    )
 
     return {
         "delta_motion": float(delta_motion),
@@ -1927,6 +2221,7 @@ def build_known_trajectory_ghosting_benchmark(
             "low_contrast_boundary": _run_regime(gt_low, obs_low),
         },
         "stale_hold_negative_control": neg_ctrl,
+        "vacated_pixel_ghost_negative_control": vacated_neg_ctrl,
     }
 
 

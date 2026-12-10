@@ -1375,6 +1375,17 @@ def test_module_c_four_regime_known_trajectory_ghosting_benchmark_and_negative_c
     # Negative control: deliberate 1-frame stale hold MUST trigger stale_color_lag_px > 0!
     assert bench["stale_hold_negative_control"]["stale_color_lag_px"] > 0
 
+    # Negative control 2: vacated transparent coordinate retaining stale opaque pixel!
+    vac = bench["vacated_pixel_ghost_negative_control"]
+    assert vac["moving_color_error_px"] == 0
+    assert vac["stale_color_lag_px"] == 0
+    assert vac["vacated_transparent_denom_px"] == 1
+    assert vac["transparent_ghost_px"] == 1
+    assert vac["stale_transparent_ghost_px"] == 1
+    assert vac["transparent_ghost_rate"] == 1.0
+    for name in bench["regimes"]:
+        assert bench["regimes"][name]["motion_gated"]["transparent_ghost_px"] == 0
+
     # End-to-end actor flicker helper sanity check
     f0 = _rect_rgba((16, 16), (2, 2, 12, 12), (80, 90, 110, 255))
     f1_jit = _rect_rgba((16, 16), (2, 2, 12, 12), (82, 92, 112, 255))
@@ -1383,6 +1394,216 @@ def test_module_c_four_regime_known_trajectory_ghosting_benchmark_and_negative_c
     assert e2e["legacy_flips"] > 0
     assert e2e["delivered_flips"] == 0
     assert e2e["improved"] is True
+
+
+def test_module_b_hinge_grasp_coupling_regression_and_post_release_preservation():
+    stage_size = (64, 40)
+    actor_col = (45, 95, 195, 255)
+    jamb_col = (70, 50, 35, 255)
+    door_col = (165, 115, 60, 255)
+    border_col = (95, 65, 30, 255)
+
+    # Jamb at x=40..41, closed door left of jamb x=24..39, open door right of jamb x=42..57
+    jamb = _rect_rgba(stage_size, (40, 8, 41, 31), jamb_col)
+    p0 = jamb.copy()
+    ImageDraw.Draw(p0).rectangle((24, 10, 39, 29), fill=door_col, outline=border_col)
+    p1 = jamb.copy()
+    ImageDraw.Draw(p1).rectangle((42, 10, 57, 29), fill=door_col, outline=border_col)
+    parts1 = split_prop(p1, base=visible_mask(jamb))
+    a0 = _rect_rgba(stage_size, (4, 12, 14, 31), actor_col)
+
+    # Case 1: Active advancing push where observed mid-swing door straddles x=32..53 (touching hand at x=31),
+    # while 1D hinge candidate puts door strictly on x>=42 -> +10 px gap widening triggers grasp_coupling_regression!
+    reg_detach = []
+    for t in range(10):
+        act = a0.copy()
+        if t in (1, 2):
+            ImageDraw.Draw(act).rectangle((14, 17, 24, 21), fill=actor_col)
+            prop_obs = p0.copy()
+        elif t == 3:
+            ImageDraw.Draw(act).rectangle((14, 17, 31, 21), fill=actor_col)
+            prop_obs = jamb.copy()
+            ImageDraw.Draw(prop_obs).rectangle((32, 10, 53, 29), fill=door_col, outline=border_col)
+        elif t == 4:
+            ImageDraw.Draw(act).rectangle((14, 17, 32, 21), fill=actor_col)
+            prop_obs = jamb.copy()
+            ImageDraw.Draw(prop_obs).rectangle((34, 10, 53, 29), fill=door_col, outline=border_col)
+        elif t >= 5:
+            prop_obs = p1.copy()
+        else:
+            prop_obs = p0.copy()
+        reg_detach.append(_make_obs(act, prop_obs))
+
+    res_detach = reconstruct_kinematic_prop(
+        reg_detach,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=jamb,
+        motion="hinge_swing",
+        pivot=(40, 29),
+        amount=17,
+        oom_iou_thresh=0.50,  # Isolate coupling regression check from OOM threshold
+    )
+    assert res_detach.mode == "sam_fallback"
+    assert res_detach.fallback_reason == "grasp_coupling_regression"
+    cd = res_detach.recomposited_coupling_delta
+    assert cd["coupling_check_executed"] is True
+    assert cd["handle_coupling_evaluated"] is False
+    assert cd["handle_coupling_status"] == "unevaluated_unregistered_attachment"
+    assert cd["coupling_regression"] is True
+    assert 3 in cd["candidate_grasp_detach_regression_frames"]
+    assert cd["release_frame"] == 5
+
+    # Case 2: Hand grasps closed door on frames 1..3, releases/retracts at frame 4 while door swings open ->
+    # post-release natural separation MUST NOT trigger fallback!
+    reg_release = []
+    for t in range(8):
+        act = a0.copy()
+        if t in (1, 2, 3):
+            ImageDraw.Draw(act).rectangle((14, 17, 25, 21), fill=actor_col)
+            prop_obs = p0.copy()
+        elif t == 4:
+            # Hand retracts leftward to x=18 while door swings open to x=42..52
+            ImageDraw.Draw(act).rectangle((14, 17, 18, 21), fill=actor_col)
+            prop_obs = hinge_swing(parts1, pivot=41, extent=11).render()
+        elif t >= 5:
+            prop_obs = p1.copy()
+        else:
+            prop_obs = p0.copy()
+        reg_release.append(_make_obs(act, prop_obs))
+
+    res_rel = reconstruct_kinematic_prop(
+        reg_release,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=jamb,
+        motion="hinge_swing",
+        pivot=(40, 29),
+        amount=17,
+    )
+    assert res_rel.mode == "parametric"
+    assert res_rel.fallback_reason is None
+    assert res_rel.recomposited_coupling_delta["coupling_check_executed"] is True
+    assert res_rel.recomposited_coupling_delta["coupling_regression"] is False
+    assert res_rel.recomposited_coupling_delta["release_frame"] == 4
+
+    # Case 3: in_place and rotate_2d explicitly report coupling_check_executed=False & coupling_regression=None
+    res_in_place = reconstruct_kinematic_prop(
+        [_make_obs(a0, p0), _make_obs(a0, p0)],
+        a0=a0,
+        p0=p0,
+        p1=p0,
+        stationary=jamb,
+        motion="in_place",
+        pivot=None,
+        amount=0,
+    )
+    assert res_in_place.recomposited_coupling_delta["coupling_check_executed"] is False
+    assert res_in_place.recomposited_coupling_delta["coupling_regression"] is None
+
+
+def test_event_delivery_three_branch_regression_dual_fallback_and_legacy_fallback(tmp_path, monkeypatch):
+    """Cover all 3 split_video delivery paths:
+    (a) PASS_DUAL_TRACK via kinematic_recovery,
+    (b) FALLBACK_MERGED via purified_merged_fallback (ZIP readback matches purified merged, not candidate),
+    (c) after_local_repair_fallback when v2 fails gate while legacy after_local_repair passes."""
+    import io
+    import zipfile
+    from sprite_pipeline.coip import event_delivery
+    from sprite_pipeline.jsonio import read_json
+
+    def setup_mock(sub_name: str):
+        root, record, sam_a, sam_p = _build_delivery_fixture(tmp_path / sub_name)
+        dummy_weights = root / "sam.pt"
+        dummy_python = root / "python"
+        dummy_weights.write_bytes(b"weights")
+        dummy_python.write_bytes(b"python")
+
+        class FakeBridge:
+            def __init__(self, _root):
+                self.weights = dummy_weights
+                self.python = dummy_python
+
+        class FakeGrid:
+            def native_mask(self, mask):
+                return mask
+
+        class FakeTracking:
+            def __init__(self):
+                self.grid = FakeGrid()
+
+            def owner_masks(self, _root, *, frame_index):
+                return {"actor": sam_a[frame_index], "prop": sam_p[frame_index]}
+
+        return root, record, FakeBridge, FakeTracking, sam_a, sam_p
+
+    # Path (a): Normal PASS_DUAL_TRACK via kinematic_recovery
+    root_a, rec_a, BridgeA, TrackA, _, _ = setup_mock("path_dual")
+    monkeypatch.setattr(event_delivery, "SamBridge", BridgeA)
+    monkeypatch.setattr(event_delivery.dual, "track_owners", lambda *args, **kwargs: TrackA())
+    pub_a = event_delivery.publish(root_a, rec_a)
+    assert pub_a["verdict"] == event_delivery.PASS
+    meas_a = read_json(root_a / "measurements.json")
+    assert meas_a["kinematic_reconstruction"]["delivered_source"] == "kinematic_recovery"
+    assert meas_a["kinematic_reconstruction"]["merged_source"] == "recomposited_dual_tracks"
+
+    # Path (b): FALLBACK_MERGED via purified_merged_fallback — verify ZIP 0007/0008 match purified merged, NOT dual candidate!
+    root_b, rec_b, BridgeB, TrackB, sam_a_b, sam_p_b = setup_mock("path_fallback")
+
+    class BrokenEndTracking(TrackB):
+        def owner_masks(self, _root, *, frame_index):
+            if frame_index == len(sam_a_b) - 1:
+                return {"actor": Image.new("L", sam_a_b[0].size, 0), "prop": sam_p_b[frame_index]}
+            return super().owner_masks(_root, frame_index=frame_index)
+
+    monkeypatch.setattr(event_delivery, "SamBridge", BridgeB)
+    monkeypatch.setattr(event_delivery.dual, "track_owners", lambda *args, **kwargs: BrokenEndTracking())
+    pub_b = event_delivery.publish(root_b, rec_b)
+    assert pub_b["verdict"] == event_delivery.FALLBACK
+    meas_b = read_json(root_b / "measurements.json")
+    assert meas_b["kinematic_reconstruction"]["merged_source"] == "purified_merged_fallback"
+    with zipfile.ZipFile(root_b / "delivery.zip") as zf:
+        merged_08 = Image.open(io.BytesIO(zf.read("merged/frames/0008.png"))).convert("RGBA")
+        actor_08 = Image.open(io.BytesIO(zf.read("actor/frames/0008.png"))).convert("RGBA")
+        prop_08 = Image.open(io.BytesIO(zf.read("prop/frames/0008.png"))).convert("RGBA")
+        # Actor mask on terminal frame was empty, so dual candidate composite lacks actor pixels while purified merged keeps them!
+        dual_cand_08 = Image.alpha_composite(prop_08, actor_08)
+        assert int(np.sum(np.array(merged_08)[:, :, 3] > 0)) > int(np.sum(np.array(dual_cand_08)[:, :, 3] > 0))
+
+    # Path (c): after_local_repair_fallback (v2 fails gate while legacy after_local_repair passes!)
+    root_c, rec_c, BridgeC, TrackC, _, _ = setup_mock("path_legacy_fallback")
+    real_run_kr = event_delivery.run_kinematic_recovery
+
+    def failing_v2_kr(*args, **kwargs):
+        out = real_run_kr(*args, **kwargs)
+        # Blank out terminal actor layer in v2 output so v2 fails _gate_reasons while legacy passes!
+        layers = list(out["layers"])
+        w, h = layers[-1].actor.size
+        layers[-1] = VisibleLayers(
+            actor=Image.new("RGBA", (w, h), (0, 0, 0, 0)),
+            prop=layers[-1].prop,
+            unresolved=layers[-1].unresolved,
+        )
+        out["layers"] = layers
+        return out
+
+    monkeypatch.setattr(event_delivery, "SamBridge", BridgeC)
+    monkeypatch.setattr(event_delivery.dual, "track_owners", lambda *args, **kwargs: TrackC())
+    monkeypatch.setattr(event_delivery, "run_kinematic_recovery", failing_v2_kr)
+    pub_c = event_delivery.publish(root_c, rec_c)
+    assert pub_c["verdict"] == event_delivery.PASS
+    meas_c = read_json(root_c / "measurements.json")
+    assert meas_c["kinematic_reconstruction"]["delivered_source"] == "after_local_repair_fallback"
+    assert meas_c["kinematic_reconstruction"]["merged_source"] == "recomposited_dual_tracks"
+    assert meas_c["kinematic_reconstruction"]["delivery_gate_reasons"]
+    assert meas_c["kinematic_reconstruction"]["legacy_gate_reasons"] == []
+    with zipfile.ZipFile(root_c / "delivery.zip") as zf:
+        # Terminal actor frame delivered in ZIP must be non-empty (from after_local_repair, NOT blank v2!)
+        actor_08_c = Image.open(io.BytesIO(zf.read("actor/frames/0008.png"))).convert("RGBA")
+        assert int(np.sum(np.array(actor_08_c)[:, :, 3] > 0)) > 0
+
 
 
 

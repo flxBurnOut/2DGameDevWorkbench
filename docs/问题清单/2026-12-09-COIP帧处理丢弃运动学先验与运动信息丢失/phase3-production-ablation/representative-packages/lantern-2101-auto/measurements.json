@@ -1,212 +1,633 @@
 {
   "applied_to_measured_tracks": false,
+  "registration": [
+    0,
+    0
+  ],
+  "source": "sam-auto-subparts",
   "accounts": {
     "Pre_Calibration": [
       {
         "index": 0,
+        "pts": 0.0,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/00",
+        "foreground_sha256": "74a155ca0dd28810377eb6436b41d3004d5f8dfc8fd3a0eaf9d26b428d52689a",
+        "actor_pixels": 1722,
+        "prop_pixels": 487,
+        "unresolved": 29,
+        "unresolved_ratio": 0.012957998212689902,
+        "endpoint_iou": [
+          0.9970997679814385,
+          0.9693251533742331
+        ],
         "contact": "unknown"
       },
       {
         "index": 1,
+        "pts": 0.041667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/01",
+        "foreground_sha256": "06b26f6fbd6d4db204b66f2654d99f7ddf95bd2598695f08f1552cd85b5c7436",
+        "actor_pixels": 1722,
+        "prop_pixels": 499,
+        "unresolved": 2,
+        "unresolved_ratio": 0.000899685110211426,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 2,
+        "pts": 0.083333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/02",
+        "foreground_sha256": "46b9c311041fa0a511a27f86d8fbc4e9fff90fd8c6409c7c0e71ca05b18d08f1",
+        "actor_pixels": 1723,
+        "prop_pixels": 499,
+        "unresolved": 3,
+        "unresolved_ratio": 0.001348314606741573,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 3,
+        "pts": 0.125,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/03",
+        "foreground_sha256": "1abfc51f293b979d0ae0b9a6f5e79fb287fe1ae6b984a072eeb00d7f434fcfd6",
+        "actor_pixels": 1724,
+        "prop_pixels": 499,
+        "unresolved": 2,
+        "unresolved_ratio": 0.0008988764044943821,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 4,
+        "pts": 0.166667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/04",
+        "foreground_sha256": "bb631605b0e4b56824b5b6eaa31a7e4fa2712c72e528751c968c533c9dd288ee",
+        "actor_pixels": 1724,
+        "prop_pixels": 498,
+        "unresolved": 2,
+        "unresolved_ratio": 0.0008992805755395684,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 5,
+        "pts": 0.208333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/05",
+        "foreground_sha256": "149156866cb385a04a6677bc4af1a585ba7bdebfc5ca03517906ae35684bc331",
+        "actor_pixels": 1820,
+        "prop_pixels": 493,
+        "unresolved": 15,
+        "unresolved_ratio": 0.006443298969072165,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 6,
+        "pts": 0.25,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/06",
+        "foreground_sha256": "49f89388a39f381979b3e3854a9c97311463beba0edc02bed4b8e03cf54c45a4",
+        "actor_pixels": 1823,
+        "prop_pixels": 494,
+        "unresolved": 21,
+        "unresolved_ratio": 0.008982035928143712,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 7,
+        "pts": 0.291667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/07",
+        "foreground_sha256": "f2378f3d176fb8ec4c530a702de7e78eb97a9a4dceb74669a8577d5a890c7958",
+        "actor_pixels": 1819,
+        "prop_pixels": 493,
+        "unresolved": 18,
+        "unresolved_ratio": 0.007725321888412017,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 8,
+        "pts": 0.333333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/08",
+        "foreground_sha256": "0c22dbc1472117f242028683dfe73d0a78753a03f18a4a44db3cd533415e22a7",
+        "actor_pixels": 1818,
+        "prop_pixels": 493,
+        "unresolved": 20,
+        "unresolved_ratio": 0.00858000858000858,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 9,
+        "pts": 0.375,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/09",
+        "foreground_sha256": "250ba54189296904b763ddc3878616edac5e0ddf2214e88f21da6a178271ee7d",
+        "actor_pixels": 1818,
+        "prop_pixels": 492,
+        "unresolved": 20,
+        "unresolved_ratio": 0.008583690987124463,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 10,
+        "pts": 0.416667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/10",
+        "foreground_sha256": "4860fc998a5dca5650aea5ef71492cb253b2c93d73fad6389b2f99ef60850953",
+        "actor_pixels": 1818,
+        "prop_pixels": 492,
+        "unresolved": 19,
+        "unresolved_ratio": 0.008158007728638901,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 11,
+        "pts": 0.458333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/11",
+        "foreground_sha256": "712c479e8ebfd917ffe086511e1f4c743d9feeb28bb2371564dcb57c3750eace",
+        "actor_pixels": 1818,
+        "prop_pixels": 493,
+        "unresolved": 19,
+        "unresolved_ratio": 0.00815450643776824,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 12,
+        "pts": 0.5,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/12",
+        "foreground_sha256": "534f2e2eab0df7aca0b648ab0e8079d135de87fb565d7bc866eeefb8d218742c",
+        "actor_pixels": 1822,
+        "prop_pixels": 493,
+        "unresolved": 17,
+        "unresolved_ratio": 0.007289879931389366,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 13,
+        "pts": 0.541667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/13",
+        "foreground_sha256": "424b952410337bcff99c74e056e8a5680453ac87d93691ceb1f8ff1760a8f060",
+        "actor_pixels": 1820,
+        "prop_pixels": 492,
+        "unresolved": 17,
+        "unresolved_ratio": 0.0072992700729927005,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 14,
+        "pts": 0.583333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/14",
+        "foreground_sha256": "f51d0177fac01f77ca71a7073f807aa6adbac7dc03a6b6abd42a8db10756268a",
+        "actor_pixels": 1820,
+        "prop_pixels": 493,
+        "unresolved": 17,
+        "unresolved_ratio": 0.007296137339055794,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 15,
+        "pts": 0.625,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/15",
+        "foreground_sha256": "c2364f7173f13bf333ebc250eb2ba612750ec46a882c2508b35ddef45cd345dd",
+        "actor_pixels": 1834,
+        "prop_pixels": 492,
+        "unresolved": 7,
+        "unresolved_ratio": 0.0030004286326618087,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 16,
+        "pts": 0.666667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/16",
+        "foreground_sha256": "af2bde1785f0a759326de3621ca2adabdf42e632c78de0b50afdbe56cc8ed25e",
+        "actor_pixels": 1835,
+        "prop_pixels": 491,
+        "unresolved": 8,
+        "unresolved_ratio": 0.003427592116538132,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 17,
+        "pts": 0.708333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/17",
+        "foreground_sha256": "9f94c4834d997f9ea3fd517be7089b2b04efc3365cf468963ddc2d4acfff7c25",
+        "actor_pixels": 1836,
+        "prop_pixels": 492,
+        "unresolved": 8,
+        "unresolved_ratio": 0.003424657534246575,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 18,
+        "pts": 0.75,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/18",
+        "foreground_sha256": "ee088cb1d49d25fc2370815c06d2b5f5e3ca10f086e02280bbeb1635ef03d1fc",
+        "actor_pixels": 1835,
+        "prop_pixels": 493,
+        "unresolved": 9,
+        "unresolved_ratio": 0.0038510911424903724,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 19,
+        "pts": 0.791667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/19",
+        "foreground_sha256": "e63904541dc6a9e594734fe197ee210c4d28bc2f7cab4622cb8ec03f02635826",
+        "actor_pixels": 1833,
+        "prop_pixels": 496,
+        "unresolved": 11,
+        "unresolved_ratio": 0.004700854700854701,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 20,
+        "pts": 0.833333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/20",
+        "foreground_sha256": "35dade6901abc356c231fd2d744f603a982218486aec293d466df9bbbbe030e2",
+        "actor_pixels": 1826,
+        "prop_pixels": 497,
+        "unresolved": 5,
+        "unresolved_ratio": 0.002147766323024055,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 21,
+        "pts": 0.875,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/21",
+        "foreground_sha256": "8fc44fd7f61834c0114179adcebb873de81306ef89472693794a1090636fb594",
+        "actor_pixels": 1789,
+        "prop_pixels": 499,
+        "unresolved": 4,
+        "unresolved_ratio": 0.0017452006980802793,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 22,
+        "pts": 0.916667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/22",
+        "foreground_sha256": "b71c0e6c97bd981246e279ce64dd6dd14218f67cace57f26bea94a469c8b6e8b",
+        "actor_pixels": 1725,
+        "prop_pixels": 498,
+        "unresolved": 3,
+        "unresolved_ratio": 0.0013477088948787063,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 23,
+        "pts": 0.958333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/23",
+        "foreground_sha256": "5a4cabf274db08f87f6f3a603fa227c988aebb8670fc3d7635bcad17df1ad0b7",
+        "actor_pixels": 1725,
+        "prop_pixels": 499,
+        "unresolved": 3,
+        "unresolved_ratio": 0.001347103726986978,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 24,
+        "pts": 1.0,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/24",
+        "foreground_sha256": "77ee034b7f5288aa5407b40b26ad5e4de9c06d3b1f1584992fbea33805039242",
+        "actor_pixels": 1724,
+        "prop_pixels": 503,
+        "unresolved": 30,
+        "unresolved_ratio": 0.01329198050509526,
+        "endpoint_iou": [
+          0.9971014492753624,
+          0.9502982107355865
+        ],
         "contact": "unknown"
       }
     ],
     "Post_L1": [
       {
         "index": 0,
+        "pts": 0.0,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/00",
+        "foreground_sha256": "6e32ddc2243c273fecab7ae6e396296fcb72984165e5f3b2c2050caad1994f88",
+        "actor_pixels": 1722,
+        "prop_pixels": 487,
+        "unresolved": 29,
+        "unresolved_ratio": 0.012957998212689902,
+        "endpoint_iou": [
+          0.9970997679814385,
+          0.9693251533742331
+        ],
         "contact": "unknown"
       },
       {
         "index": 1,
+        "pts": 0.041667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/01",
+        "foreground_sha256": "33ebd3920211d0edc816ef35d64ae71c99a7b48b7a4b8090cbc530e42434c1aa",
+        "actor_pixels": 1722,
+        "prop_pixels": 499,
+        "unresolved": 2,
+        "unresolved_ratio": 0.000899685110211426,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 2,
+        "pts": 0.083333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/02",
+        "foreground_sha256": "c84afd7ae644648f6b64d01056990e53d230e2a3e9b9bce68f53743c6ef9aa8d",
+        "actor_pixels": 1723,
+        "prop_pixels": 499,
+        "unresolved": 3,
+        "unresolved_ratio": 0.001348314606741573,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 3,
+        "pts": 0.125,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/03",
+        "foreground_sha256": "b6e28c8094ab1103d31d98f57e6ecdddab16bd30c8e9f795b1b2b403a2784b16",
+        "actor_pixels": 1724,
+        "prop_pixels": 499,
+        "unresolved": 2,
+        "unresolved_ratio": 0.0008988764044943821,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 4,
+        "pts": 0.166667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/04",
+        "foreground_sha256": "8318e6a839eb5acd81507b531713f1ed3b301619130c898a82901ecc534aace2",
+        "actor_pixels": 1724,
+        "prop_pixels": 498,
+        "unresolved": 2,
+        "unresolved_ratio": 0.0008992805755395684,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 5,
+        "pts": 0.208333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/05",
+        "foreground_sha256": "3045bfcae1da3c62fc1dbfcfa2b28a312aa67dd8a5967e17a10181c729475616",
+        "actor_pixels": 1820,
+        "prop_pixels": 493,
+        "unresolved": 15,
+        "unresolved_ratio": 0.006443298969072165,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 6,
+        "pts": 0.25,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/06",
+        "foreground_sha256": "2b3637ec8c4b47c7ad254d2e677f96b6df679d73572595e286ed0482d6e256d3",
+        "actor_pixels": 1823,
+        "prop_pixels": 494,
+        "unresolved": 21,
+        "unresolved_ratio": 0.008982035928143712,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 7,
+        "pts": 0.291667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/07",
+        "foreground_sha256": "2ae562a3f42192e7f87bb26b59b7e073780b5508327938940e1701ea86d4cc76",
+        "actor_pixels": 1819,
+        "prop_pixels": 493,
+        "unresolved": 18,
+        "unresolved_ratio": 0.007725321888412017,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 8,
+        "pts": 0.333333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/08",
+        "foreground_sha256": "b827fabf46dcd3e800e27b65426f6382fac7b1f4ec090481e0157e0f57bd6c89",
+        "actor_pixels": 1818,
+        "prop_pixels": 493,
+        "unresolved": 20,
+        "unresolved_ratio": 0.00858000858000858,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 9,
+        "pts": 0.375,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/09",
+        "foreground_sha256": "cb3998baa85a901165af14d395040f590d4fc5efcb10fcc02eb4ab7b08fbc48e",
+        "actor_pixels": 1818,
+        "prop_pixels": 492,
+        "unresolved": 20,
+        "unresolved_ratio": 0.008583690987124463,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 10,
+        "pts": 0.416667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/10",
+        "foreground_sha256": "36b0697b3b7eaa53b4538f33d598c9e7b40092161f5b1899f9231cb0f0a68d24",
+        "actor_pixels": 1818,
+        "prop_pixels": 492,
+        "unresolved": 19,
+        "unresolved_ratio": 0.008158007728638901,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 11,
+        "pts": 0.458333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/11",
+        "foreground_sha256": "4aee12c22afb6e1ac3b65288f049920de3c0e601493304c14671116bcacb640a",
+        "actor_pixels": 1818,
+        "prop_pixels": 493,
+        "unresolved": 19,
+        "unresolved_ratio": 0.00815450643776824,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 12,
+        "pts": 0.5,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/12",
+        "foreground_sha256": "bc6badd90adc6fd57b35c6c20b1cd1779c0aa73ab6bf93b2b6ee2af370dc09f9",
+        "actor_pixels": 1822,
+        "prop_pixels": 493,
+        "unresolved": 17,
+        "unresolved_ratio": 0.007289879931389366,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 13,
+        "pts": 0.541667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/13",
+        "foreground_sha256": "0c6473ff1e09e07ca9a3aecac057b95a40b4bc74e4da9e82ca345c25d244ecce",
+        "actor_pixels": 1820,
+        "prop_pixels": 492,
+        "unresolved": 17,
+        "unresolved_ratio": 0.0072992700729927005,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 14,
+        "pts": 0.583333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/14",
+        "foreground_sha256": "55a2ccbda9ac0cebdb83dcd2619c10224c8d9caae769558f31d6fa64f8f1d4c7",
+        "actor_pixels": 1820,
+        "prop_pixels": 493,
+        "unresolved": 17,
+        "unresolved_ratio": 0.007296137339055794,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 15,
+        "pts": 0.625,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/15",
+        "foreground_sha256": "0587bfa9259c6b2865b63bffc4e21c86f66a776f38426eac8a2877cc00b4f120",
+        "actor_pixels": 1834,
+        "prop_pixels": 492,
+        "unresolved": 7,
+        "unresolved_ratio": 0.0030004286326618087,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 16,
+        "pts": 0.666667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/16",
+        "foreground_sha256": "1af44765ace8dc6144475eead60f7e8c1924db9d9bc057c9fdad3a46a58c1cd6",
+        "actor_pixels": 1835,
+        "prop_pixels": 491,
+        "unresolved": 8,
+        "unresolved_ratio": 0.003427592116538132,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 17,
+        "pts": 0.708333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/17",
+        "foreground_sha256": "ec9090788ee43aef2e8aad4358c98a4655f411c7cfd622edc9f3a7856cbc804c",
+        "actor_pixels": 1836,
+        "prop_pixels": 492,
+        "unresolved": 8,
+        "unresolved_ratio": 0.003424657534246575,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 18,
+        "pts": 0.75,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/18",
+        "foreground_sha256": "749cc51f2064a42e93bbf989085714da44af01561e60bb72e0cbcbaa9881e71a",
+        "actor_pixels": 1835,
+        "prop_pixels": 493,
+        "unresolved": 9,
+        "unresolved_ratio": 0.0038510911424903724,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 19,
+        "pts": 0.791667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/19",
+        "foreground_sha256": "50c0604e2b17321288fed8919129dbde739660c8744a3741836e9d149015f577",
+        "actor_pixels": 1833,
+        "prop_pixels": 496,
+        "unresolved": 11,
+        "unresolved_ratio": 0.004700854700854701,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 20,
+        "pts": 0.833333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/20",
+        "foreground_sha256": "6502f5846f84a2c91992cf0e87730296e2f1322b4386bfe8146f4afe45237fd4",
+        "actor_pixels": 1826,
+        "prop_pixels": 497,
+        "unresolved": 5,
+        "unresolved_ratio": 0.002147766323024055,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 21,
+        "pts": 0.875,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/21",
+        "foreground_sha256": "77d132579010ff1155737808d7495a6433e4143514b5ab096973466fe9c263d5",
+        "actor_pixels": 1789,
+        "prop_pixels": 499,
+        "unresolved": 4,
+        "unresolved_ratio": 0.0017452006980802793,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 22,
+        "pts": 0.916667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/22",
+        "foreground_sha256": "2695ef09b680eddcf2db0e0fb7cd42cdf340575e05a43826d33a73a9d1490ef8",
+        "actor_pixels": 1725,
+        "prop_pixels": 498,
+        "unresolved": 3,
+        "unresolved_ratio": 0.0013477088948787063,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 23,
+        "pts": 0.958333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/23",
+        "foreground_sha256": "bdca9fdb8e0f11d25023561b6acac5be66a3def8e95ac9b7ec735703fb9eda08",
+        "actor_pixels": 1725,
+        "prop_pixels": 499,
+        "unresolved": 3,
+        "unresolved_ratio": 0.001347103726986978,
+        "endpoint_iou": null,
         "contact": "unknown"
       },
       {
         "index": 24,
+        "pts": 1.0,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/24",
+        "foreground_sha256": "6f3942035fecb7b694a27c2d768e5d43cf74cc3040bb4103968755a13469274a",
+        "actor_pixels": 1724,
+        "prop_pixels": 503,
+        "unresolved": 30,
+        "unresolved_ratio": 0.01329198050509526,
+        "endpoint_iou": [
+          0.9971014492753624,
+          0.9502982107355865
+        ],
         "contact": "unknown"
       }
     ],
     "after_local_repair": [
       {
+        "index": 0,
+        "pts": 0.0,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/00",
+        "foreground_sha256": "6e32ddc2243c273fecab7ae6e396296fcb72984165e5f3b2c2050caad1994f88",
         "actor_pixels": 1722,
         "prop_pixels": 487,
         "unresolved": 29,
@@ -219,6 +640,10 @@
         "static_writes": 0
       },
       {
+        "index": 1,
+        "pts": 0.041667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/01",
+        "foreground_sha256": "33ebd3920211d0edc816ef35d64ae71c99a7b48b7a4b8090cbc530e42434c1aa",
         "actor_pixels": 1722,
         "prop_pixels": 499,
         "unresolved": 2,
@@ -228,6 +653,10 @@
         "static_writes": 247
       },
       {
+        "index": 2,
+        "pts": 0.083333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/02",
+        "foreground_sha256": "c84afd7ae644648f6b64d01056990e53d230e2a3e9b9bce68f53743c6ef9aa8d",
         "actor_pixels": 1724,
         "prop_pixels": 499,
         "unresolved": 2,
@@ -237,6 +666,10 @@
         "static_writes": 248
       },
       {
+        "index": 3,
+        "pts": 0.125,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/03",
+        "foreground_sha256": "b6e28c8094ab1103d31d98f57e6ecdddab16bd30c8e9f795b1b2b403a2784b16",
         "actor_pixels": 1724,
         "prop_pixels": 499,
         "unresolved": 2,
@@ -246,6 +679,10 @@
         "static_writes": 247
       },
       {
+        "index": 4,
+        "pts": 0.166667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/04",
+        "foreground_sha256": "8318e6a839eb5acd81507b531713f1ed3b301619130c898a82901ecc534aace2",
         "actor_pixels": 1724,
         "prop_pixels": 498,
         "unresolved": 2,
@@ -255,6 +692,10 @@
         "static_writes": 248
       },
       {
+        "index": 5,
+        "pts": 0.208333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/05",
+        "foreground_sha256": "3045bfcae1da3c62fc1dbfcfa2b28a312aa67dd8a5967e17a10181c729475616",
         "actor_pixels": 1821,
         "prop_pixels": 494,
         "unresolved": 13,
@@ -264,6 +705,10 @@
         "static_writes": 246
       },
       {
+        "index": 6,
+        "pts": 0.25,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/06",
+        "foreground_sha256": "2b3637ec8c4b47c7ad254d2e677f96b6df679d73572595e286ed0482d6e256d3",
         "actor_pixels": 1825,
         "prop_pixels": 496,
         "unresolved": 19,
@@ -273,6 +718,10 @@
         "static_writes": 247
       },
       {
+        "index": 7,
+        "pts": 0.291667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/07",
+        "foreground_sha256": "2ae562a3f42192e7f87bb26b59b7e073780b5508327938940e1701ea86d4cc76",
         "actor_pixels": 1820,
         "prop_pixels": 496,
         "unresolved": 17,
@@ -282,6 +731,10 @@
         "static_writes": 248
       },
       {
+        "index": 8,
+        "pts": 0.333333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/08",
+        "foreground_sha256": "b827fabf46dcd3e800e27b65426f6382fac7b1f4ec090481e0157e0f57bd6c89",
         "actor_pixels": 1820,
         "prop_pixels": 495,
         "unresolved": 18,
@@ -291,6 +744,10 @@
         "static_writes": 248
       },
       {
+        "index": 9,
+        "pts": 0.375,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/09",
+        "foreground_sha256": "cb3998baa85a901165af14d395040f590d4fc5efcb10fcc02eb4ab7b08fbc48e",
         "actor_pixels": 1821,
         "prop_pixels": 494,
         "unresolved": 17,
@@ -300,6 +757,10 @@
         "static_writes": 248
       },
       {
+        "index": 10,
+        "pts": 0.416667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/10",
+        "foreground_sha256": "36b0697b3b7eaa53b4538f33d598c9e7b40092161f5b1899f9231cb0f0a68d24",
         "actor_pixels": 1821,
         "prop_pixels": 494,
         "unresolved": 16,
@@ -309,6 +770,10 @@
         "static_writes": 248
       },
       {
+        "index": 11,
+        "pts": 0.458333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/11",
+        "foreground_sha256": "4aee12c22afb6e1ac3b65288f049920de3c0e601493304c14671116bcacb640a",
         "actor_pixels": 1821,
         "prop_pixels": 495,
         "unresolved": 16,
@@ -318,6 +783,10 @@
         "static_writes": 248
       },
       {
+        "index": 12,
+        "pts": 0.5,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/12",
+        "foreground_sha256": "bc6badd90adc6fd57b35c6c20b1cd1779c0aa73ab6bf93b2b6ee2af370dc09f9",
         "actor_pixels": 1823,
         "prop_pixels": 496,
         "unresolved": 16,
@@ -327,6 +796,10 @@
         "static_writes": 248
       },
       {
+        "index": 13,
+        "pts": 0.541667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/13",
+        "foreground_sha256": "0c6473ff1e09e07ca9a3aecac057b95a40b4bc74e4da9e82ca345c25d244ecce",
         "actor_pixels": 1821,
         "prop_pixels": 492,
         "unresolved": 16,
@@ -336,6 +809,10 @@
         "static_writes": 248
       },
       {
+        "index": 14,
+        "pts": 0.583333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/14",
+        "foreground_sha256": "55a2ccbda9ac0cebdb83dcd2619c10224c8d9caae769558f31d6fa64f8f1d4c7",
         "actor_pixels": 1821,
         "prop_pixels": 493,
         "unresolved": 16,
@@ -345,6 +822,10 @@
         "static_writes": 248
       },
       {
+        "index": 15,
+        "pts": 0.625,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/15",
+        "foreground_sha256": "0587bfa9259c6b2865b63bffc4e21c86f66a776f38426eac8a2877cc00b4f120",
         "actor_pixels": 1834,
         "prop_pixels": 492,
         "unresolved": 7,
@@ -354,6 +835,10 @@
         "static_writes": 248
       },
       {
+        "index": 16,
+        "pts": 0.666667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/16",
+        "foreground_sha256": "1af44765ace8dc6144475eead60f7e8c1924db9d9bc057c9fdad3a46a58c1cd6",
         "actor_pixels": 1835,
         "prop_pixels": 494,
         "unresolved": 8,
@@ -363,6 +848,10 @@
         "static_writes": 0
       },
       {
+        "index": 17,
+        "pts": 0.708333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/17",
+        "foreground_sha256": "ec9090788ee43aef2e8aad4358c98a4655f411c7cfd622edc9f3a7856cbc804c",
         "actor_pixels": 1836,
         "prop_pixels": 495,
         "unresolved": 8,
@@ -372,6 +861,10 @@
         "static_writes": 182
       },
       {
+        "index": 18,
+        "pts": 0.75,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/18",
+        "foreground_sha256": "749cc51f2064a42e93bbf989085714da44af01561e60bb72e0cbcbaa9881e71a",
         "actor_pixels": 1836,
         "prop_pixels": 496,
         "unresolved": 8,
@@ -381,6 +874,10 @@
         "static_writes": 182
       },
       {
+        "index": 19,
+        "pts": 0.791667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/19",
+        "foreground_sha256": "50c0604e2b17321288fed8919129dbde739660c8744a3741836e9d149015f577",
         "actor_pixels": 1833,
         "prop_pixels": 496,
         "unresolved": 11,
@@ -390,6 +887,10 @@
         "static_writes": 182
       },
       {
+        "index": 20,
+        "pts": 0.833333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/20",
+        "foreground_sha256": "6502f5846f84a2c91992cf0e87730296e2f1322b4386bfe8146f4afe45237fd4",
         "actor_pixels": 1826,
         "prop_pixels": 497,
         "unresolved": 5,
@@ -399,6 +900,10 @@
         "static_writes": 182
       },
       {
+        "index": 21,
+        "pts": 0.875,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/21",
+        "foreground_sha256": "77d132579010ff1155737808d7495a6433e4143514b5ab096973466fe9c263d5",
         "actor_pixels": 1789,
         "prop_pixels": 499,
         "unresolved": 4,
@@ -408,6 +913,10 @@
         "static_writes": 183
       },
       {
+        "index": 22,
+        "pts": 0.916667,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/22",
+        "foreground_sha256": "2695ef09b680eddcf2db0e0fb7cd42cdf340575e05a43826d33a73a9d1490ef8",
         "actor_pixels": 1725,
         "prop_pixels": 498,
         "unresolved": 3,
@@ -417,6 +926,10 @@
         "static_writes": 183
       },
       {
+        "index": 23,
+        "pts": 0.958333,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/23",
+        "foreground_sha256": "bdca9fdb8e0f11d25023561b6acac5be66a3def8e95ac9b7ec735703fb9eda08",
         "actor_pixels": 1725,
         "prop_pixels": 499,
         "unresolved": 3,
@@ -426,6 +939,10 @@
         "static_writes": 183
       },
       {
+        "index": 24,
+        "pts": 1.0,
+        "archive_frame_dir": "B/14/lantern/auto-subparts/frames/24",
+        "foreground_sha256": "6f3942035fecb7b694a27c2d768e5d43cf74cc3040bb4103968755a13469274a",
         "actor_pixels": 1724,
         "prop_pixels": 503,
         "unresolved": 30,
@@ -535,6 +1052,10 @@
       "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
     },
     "recomposited_coupling_delta": {
+      "coupling_check_executed": false,
+      "coupling_check_mode": "not_applicable_in_place",
+      "handle_coupling_evaluated": false,
+      "handle_coupling_status": "not_applicable",
       "old_detach_gt2": 0,
       "new_detach_gt2": 0,
       "delta_detach_gt2": 0,
@@ -547,7 +1068,7 @@
       "old_bg_intrusion_px_total": 0,
       "new_bg_intrusion_px_total": 0,
       "delta_bg_intrusion_px": 0,
-      "coupling_regression": false
+      "coupling_regression": null
     },
     "actor_cross_entity_pre_quant": {
       "measured_before_quantization": true,
@@ -1941,6 +2462,271 @@
           0
         ]
       ]
-    }
+    },
+    "delivered_source": "dual_track",
+    "delivery_metrics": [
+      {
+        "index": 0,
+        "pts": 0.0,
+        "actor_pixels": 1722,
+        "prop_pixels": 477,
+        "unresolved": 12,
+        "unresolved_ratio": 0.005427408412483039,
+        "endpoint_iou": [
+          0.9970997679814385,
+          0.9895615866388309
+        ],
+        "contact": "unknown"
+      },
+      {
+        "index": 1,
+        "pts": 0.041667,
+        "actor_pixels": 1722,
+        "prop_pixels": 499,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 2,
+        "pts": 0.083333,
+        "actor_pixels": 1723,
+        "prop_pixels": 499,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 3,
+        "pts": 0.125,
+        "actor_pixels": 1724,
+        "prop_pixels": 499,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 4,
+        "pts": 0.166667,
+        "actor_pixels": 1724,
+        "prop_pixels": 498,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 5,
+        "pts": 0.208333,
+        "actor_pixels": 1820,
+        "prop_pixels": 493,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 6,
+        "pts": 0.25,
+        "actor_pixels": 1823,
+        "prop_pixels": 494,
+        "unresolved": 1,
+        "unresolved_ratio": 0.0004314063848144953,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 7,
+        "pts": 0.291667,
+        "actor_pixels": 1819,
+        "prop_pixels": 493,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 8,
+        "pts": 0.333333,
+        "actor_pixels": 1818,
+        "prop_pixels": 493,
+        "unresolved": 1,
+        "unresolved_ratio": 0.00043252595155709344,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 9,
+        "pts": 0.375,
+        "actor_pixels": 1818,
+        "prop_pixels": 492,
+        "unresolved": 1,
+        "unresolved_ratio": 0.00043271311120726956,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 10,
+        "pts": 0.416667,
+        "actor_pixels": 1818,
+        "prop_pixels": 492,
+        "unresolved": 1,
+        "unresolved_ratio": 0.00043271311120726956,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 11,
+        "pts": 0.458333,
+        "actor_pixels": 1818,
+        "prop_pixels": 493,
+        "unresolved": 1,
+        "unresolved_ratio": 0.00043252595155709344,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 12,
+        "pts": 0.5,
+        "actor_pixels": 1822,
+        "prop_pixels": 493,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 13,
+        "pts": 0.541667,
+        "actor_pixels": 1820,
+        "prop_pixels": 492,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 14,
+        "pts": 0.583333,
+        "actor_pixels": 1820,
+        "prop_pixels": 493,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 15,
+        "pts": 0.625,
+        "actor_pixels": 1834,
+        "prop_pixels": 492,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 16,
+        "pts": 0.666667,
+        "actor_pixels": 1835,
+        "prop_pixels": 491,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 17,
+        "pts": 0.708333,
+        "actor_pixels": 1836,
+        "prop_pixels": 492,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 18,
+        "pts": 0.75,
+        "actor_pixels": 1835,
+        "prop_pixels": 493,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 19,
+        "pts": 0.791667,
+        "actor_pixels": 1833,
+        "prop_pixels": 496,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 20,
+        "pts": 0.833333,
+        "actor_pixels": 1826,
+        "prop_pixels": 497,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 21,
+        "pts": 0.875,
+        "actor_pixels": 1789,
+        "prop_pixels": 496,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 22,
+        "pts": 0.916667,
+        "actor_pixels": 1725,
+        "prop_pixels": 496,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 23,
+        "pts": 0.958333,
+        "actor_pixels": 1725,
+        "prop_pixels": 498,
+        "unresolved": 0,
+        "unresolved_ratio": 0.0,
+        "endpoint_iou": null,
+        "contact": "unknown"
+      },
+      {
+        "index": 24,
+        "pts": 1.0,
+        "actor_pixels": 1723,
+        "prop_pixels": 484,
+        "unresolved": 9,
+        "unresolved_ratio": 0.004061371841155234,
+        "endpoint_iou": [
+          0.9976798143851509,
+          0.987603305785124
+        ],
+        "contact": "unknown"
+      }
+    ],
+    "delivery_gate_reasons": [],
+    "archived_repaired_regate_reasons": [],
+    "workbench_legacy_rerun_reasons": [
+      "单帧未定区域超过 12%。"
+    ],
+    "package_verdict": "PASS_DUAL_TRACK"
   }
 }

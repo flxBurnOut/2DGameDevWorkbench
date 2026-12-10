@@ -12,10 +12,12 @@ import { Playback } from './playback';
 import {
   bridgeIdentity,
   eventCall,
+  formatApprovedColors,
   freezeBlocker,
   imageUrl,
   initial,
   normalizeEventSpec,
+  parseApprovedColorsInput,
   source,
   type Art,
   type Draft,
@@ -131,6 +133,9 @@ function InitialPair({ preview, draft }: { preview?: Preview; draft: Draft }) {
 
 export function EventWorkspace() {
   const [draft, setDraft] = useState<Draft>(initial);
+  const [colorInput, setColorInput] = useState(() =>
+    formatApprovedColors(initial.approved_new_colors),
+  );
   const [art, setArt] = useState<Partial<Record<Role, Art>>>({});
   const [recent, setRecent] = useState<Recent>();
   const [event, setEvent] = useState<EventData>();
@@ -149,7 +154,8 @@ export function EventWorkspace() {
     Boolean(event && !['draft', 'frozen', 'stale'].includes(event.state)) ||
     Boolean(draft.sample);
   const complete = !!(draft.actor && draft.prop);
-  const blocker = freezeBlocker(draft, preview);
+  const parsedColors = parseApprovedColorsInput(colorInput);
+  const blocker = freezeBlocker(draft, preview, parsedColors.error);
   const spec = normalizeEventSpec(draft, '摆位预览');
   const refKey = JSON.stringify(spec);
   function discardConfirmation() {
@@ -222,6 +228,7 @@ export function EventWorkspace() {
   function keep(row: EventData) {
     setEvent(row);
     setDraft(row.spec);
+    setColorInput(formatApprovedColors(row.spec.approved_new_colors));
     setPreview(row.preview);
     setApproval('');
     setLocation(row.id);
@@ -311,6 +318,7 @@ export function EventWorkspace() {
     const images = await references(data);
     generation.current++;
     setDraft(data);
+    setColorInput(formatApprovedColors(data.approved_new_colors));
     setArt(images);
     setEvent(undefined);
     setApproval('');
@@ -375,11 +383,13 @@ export function EventWorkspace() {
         art={art[role]}
         binding={draft[role] || undefined}
         locked={locked}
+        allowBox={role === 'terminal' && draft.motion !== 'in_place'}
         onError={setError}
         onStart={() => setBusy(true)}
         onCancel={() => setBusy(false)}
         onSelect={(next) => {
           setBusy(false);
+          if (role === 'prop') setColorInput('');
           setArt((prev) => ({
             ...prev,
             [role]: next,
@@ -579,7 +589,8 @@ export function EventWorkspace() {
                     <select
                       aria-label="物件运动"
                       value={draft.motion}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setColorInput('');
                         edit({
                           motion: e.target.value as Draft['motion'],
                           terminal: null,
@@ -590,8 +601,8 @@ export function EventWorkspace() {
                           surface_reference: null,
                           attachments: null,
                           approved_new_colors: null,
-                        })
-                      }
+                        });
+                      }}
                     >
                       {Object.entries(operations).map(([key, val]) => (
                         <option key={key} value={key}>
@@ -649,9 +660,13 @@ export function EventWorkspace() {
                         角色站在
                         <select
                           value={draft.side}
-                          onChange={(e) =>
-                            edit({ side: e.target.value as Draft['side'] })
-                          }
+                          onChange={(e) => {
+                            const nextSide = e.target.value as Draft['side'];
+                            edit({
+                              side: nextSide,
+                              ...(nextSide === 'stage' ? { gap: 0 } : {}),
+                            });
+                          }}
                         >
                           <option value="left">左侧</option>
                           <option value="right">右侧</option>
@@ -744,41 +759,34 @@ export function EventWorkspace() {
                       <>
                         <div className="ev-refs">{card('terminal')}</div>
                         {draft.terminal && (
-                          <label className="ev-line">
-                            允许局部改色（#RRGGBB，逗号分隔）
-                            <input
-                              type="text"
-                              placeholder="#b66620, #da8a2a, #f2b844"
-                              value={(draft.approved_new_colors || [])
-                                .map(
-                                  ([r, g, b]) =>
-                                    '#' +
-                                    [r, g, b]
-                                      .map((v) => v.toString(16).padStart(2, '0'))
-                                      .join(''),
-                                )
-                                .join(', ')}
-                              onChange={(e) => {
-                                const parsed = e.target.value
-                                  .split(/[,\s]+/)
-                                  .map((s) => s.trim())
-                                  .filter((s) => /^#[0-9a-fA-F]{6}$/.test(s))
-                                  .map(
-                                    (s) =>
-                                      [
-                                        parseInt(s.slice(1, 3), 16),
-                                        parseInt(s.slice(3, 5), 16),
-                                        parseInt(s.slice(5, 7), 16),
-                                      ] as [number, number, number],
-                                  );
-                                edit({
-                                  approved_new_colors: parsed.length
-                                    ? parsed
-                                    : null,
-                                });
-                              }}
-                            />
-                          </label>
+                          <>
+                            <label className="ev-line">
+                              允许局部改色（#RRGGBB，逗号分隔）
+                              <input
+                                type="text"
+                                placeholder="#b66620, #da8a2a, #f2b844"
+                                value={colorInput}
+                                aria-invalid={Boolean(parsedColors.error)}
+                                onChange={(e) => {
+                                  const nextText = e.target.value;
+                                  if (nextText === colorInput) return;
+                                  setColorInput(nextText);
+                                  discardConfirmation();
+                                  const nextParsed =
+                                    parseApprovedColorsInput(nextText);
+                                  setDraft((prev) => ({
+                                    ...prev,
+                                    approved_new_colors: nextParsed.colors,
+                                  }));
+                                }}
+                              />
+                            </label>
+                            {parsedColors.error && (
+                              <small className="ev-warning" role="alert">
+                                {parsedColors.error}
+                              </small>
+                            )}
+                          </>
                         )}
                       </>
                     )}

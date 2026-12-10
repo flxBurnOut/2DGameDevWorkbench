@@ -24,6 +24,7 @@ type Props = {
   art?: Art;
   binding?: Source;
   locked: boolean;
+  allowBox?: boolean;
   onSelect: (art: Art) => void;
   onBox: (binding: Source) => void;
   onError: (message: string) => void;
@@ -220,6 +221,7 @@ export function Reference({
   art,
   binding,
   locked,
+  allowBox,
   onBox,
   onSelect,
   onError,
@@ -279,7 +281,9 @@ export function Reference({
     onBox({ ...binding, box, part: null });
   };
   const box = binding?.box;
-  const fixedGrid = role === 'terminal' || role === 'surface_reference';
+  const fixedGrid = allowBox
+    ? false
+    : role === 'terminal' || role === 'surface_reference';
   return (
     <div className="ev-ref">
       <div className="ev-line">

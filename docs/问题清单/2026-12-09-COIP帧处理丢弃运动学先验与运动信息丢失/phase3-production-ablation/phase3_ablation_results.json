@@ -19,11 +19,74 @@
     "legacy_raw_observed_full_frame_opaque_slots_total": 74,
     "verdict_counts": {
       "archived_pass_dual_track": 13,
-      "workbench_legacy_pass_dual_track": 13,
+      "archived_repaired_regate_pass_dual_track": 13,
+      "workbench_legacy_rerun_pass_dual_track": 0,
+      "workbench_legacy_rerun_fallback_merged": 14,
       "coip_v2_pass_dual_track": 13,
       "coip_v2_fallback_merged": 1,
-      "prop_mode_parametric": 7,
-      "prop_mode_sam_fallback": 7
+      "prop_mode_parametric": 6,
+      "prop_mode_sam_fallback": 8
+    },
+    "matte_provenance_summary": {
+      "frozen_records_matched_in_14_cases": 0,
+      "recomputed_sprite_matte_in_14_cases": 14,
+      "note": "14 组历史消融归档（B/14、B/18、B/19）仅保存了原生帧与锚图，未附带 coip-vidu/*/sprites.json，因此全部 14 组均如实经由 sprite_matte([m0, m1]) 重算（recomputed_sprite_matte）；frozen_record 优先路径已在 B/22 真实归档事件与临时篡改覆盖测试中端到端验证通过。",
+      "frozen_record_priority_verification": {
+        "indexed_frozen_records_count": 24,
+        "b22_scannable_events_count": 12,
+        "verified_real_samples": [
+          {
+            "event_relpath": "B/22/db/coip/events/06e56d39bbcc4e2980a91e5d49ea3f57/1",
+            "sprites_relpath": "B/22/db/coip/events/06e56d39bbcc4e2980a91e5d49ea3f57/1/coip-vidu/de7dae93b96b75b2ecfc48136cc124fac9b0cecefb0f94f8b650c35570c1a203/sprites.json",
+            "frame0_sha256": "a1de087b1e63c20f757e8a05889d83d0c3273013d1b3ee7d36221f3996b1ba81",
+            "provenance": "frozen_record",
+            "background": [
+              255,
+              0,
+              255
+            ],
+            "tolerance": 40,
+            "matches_recomputed_sprite_matte": true
+          },
+          {
+            "event_relpath": "B/22/db/coip/events/10fbc0af1c3243fea5bbc8ccac11b83d/1",
+            "sprites_relpath": "B/22/db/coip/events/10fbc0af1c3243fea5bbc8ccac11b83d/1/coip-vidu/f7cb3b23f49bea594e5b35962d39885f19a025d46d2ccf1478a32650a08c5ebf/sprites.json",
+            "frame0_sha256": "4e65215439dc76a0734cd0417f2938371298199ca35f732d14496661dba6f767",
+            "provenance": "frozen_record",
+            "background": [
+              0,
+              0,
+              0
+            ],
+            "tolerance": 28,
+            "matches_recomputed_sprite_matte": true
+          }
+        ],
+        "override_priority_test": {
+          "source_event_relpath": "B/22/db/coip/events/06e56d39bbcc4e2980a91e5d49ea3f57/1",
+          "injected_background": [
+            12,
+            234,
+            56
+          ],
+          "injected_tolerance": 33,
+          "recomputed_sprite_matte_background": [
+            255,
+            0,
+            255
+          ],
+          "recomputed_sprite_matte_tolerance": 40,
+          "resolved_provenance": "frozen_record",
+          "resolved_background": [
+            12,
+            234,
+            56
+          ],
+          "resolved_tolerance": 33,
+          "matches_recomputed_sprite_matte": false,
+          "passed": true
+        }
+      }
     },
     "counterexamples_and_unimproved": {
       "native_23_seam_mae_increased": [
@@ -39,6 +102,9 @@
         "high-2101",
         "low-2101",
         "low-2102"
+      ],
+      "grasp_coupling_regression_sam_fallback": [
+        "high-2102"
       ]
     },
     "plate_normal_entry_package": {
@@ -99,16 +165,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "sam_fallback",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.015681,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.865051,
         "start_endpoint_iou": [
           0.9971,
           0.9895
@@ -133,6 +205,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "sam_fallback",
         "reasons": [],
         "peak_unresolved_ratio": 0.00679,
@@ -146,10 +219,13 @@
         ],
         "native_23_seam_mae": 2.1357,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 4.6467,
           "slot8_f24_to_m1_mae": 1.3655,
-          "slot8_prop_f24_to_p1_mae": 4.4087
+          "slot8_prop_f24_to_p1_mae": 4.4087,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -168,6 +244,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": false,
+          "coupling_check_mode": "not_applicable_in_place",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "not_applicable",
           "old_detach_gt2": 0,
           "new_detach_gt2": 0,
           "delta_detach_gt2": 0,
@@ -180,8 +260,9 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false
+          "coupling_regression": null
         },
+        "door_grasp_and_handle_audit": null,
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
           "total_pixels": 44757,
@@ -292,6 +373,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 4.6467,
+            "slot8_f24_to_m1_mae": 1.3655,
+            "slot8_prop_f24_to_p1_mae": 4.4087,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -359,16 +448,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "sam_fallback",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.013292,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.864441,
         "start_endpoint_iou": [
           0.9971,
           0.9693
@@ -393,6 +488,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "sam_fallback",
         "reasons": [],
         "peak_unresolved_ratio": 0.005427,
@@ -406,10 +502,13 @@
         ],
         "native_23_seam_mae": 2.3476,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 4.8165,
           "slot8_f24_to_m1_mae": 1.4769,
-          "slot8_prop_f24_to_p1_mae": 4.8533
+          "slot8_prop_f24_to_p1_mae": 4.8533,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 2,
         "bg_bleed_f0_f24": [
           2,
@@ -428,6 +527,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": false,
+          "coupling_check_mode": "not_applicable_in_place",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "not_applicable",
           "old_detach_gt2": 0,
           "new_detach_gt2": 0,
           "delta_detach_gt2": 0,
@@ -440,8 +543,9 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false
+          "coupling_regression": null
         },
+        "door_grasp_and_handle_audit": null,
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
           "total_pixels": 44772,
@@ -552,6 +656,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 4.8165,
+            "slot8_f24_to_m1_mae": 1.4769,
+            "slot8_prop_f24_to_p1_mae": 4.8533,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -619,16 +731,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "sam_fallback",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.01286,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.865051,
         "start_endpoint_iou": [
           0.9971,
           0.9673
@@ -653,6 +771,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "sam_fallback",
         "reasons": [],
         "peak_unresolved_ratio": 0.005425,
@@ -666,10 +785,13 @@
         ],
         "native_23_seam_mae": 1.9224,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 4.8549,
           "slot8_f24_to_m1_mae": 1.5433,
-          "slot8_prop_f24_to_p1_mae": 4.876
+          "slot8_prop_f24_to_p1_mae": 4.876,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 38,
         "bg_bleed_f0_f24": [
           2,
@@ -688,6 +810,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": false,
+          "coupling_check_mode": "not_applicable_in_place",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "not_applicable",
           "old_detach_gt2": 0,
           "new_detach_gt2": 0,
           "delta_detach_gt2": 0,
@@ -700,8 +826,9 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false
+          "coupling_regression": null
         },
+        "door_grasp_and_handle_audit": null,
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
           "total_pixels": 44179,
@@ -812,6 +939,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 4.8549,
+            "slot8_f24_to_m1_mae": 1.5433,
+            "slot8_prop_f24_to_p1_mae": 4.876,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -879,16 +1014,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "sam_fallback",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.053021,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.864197,
         "start_endpoint_iou": [
           0.9977,
           0.9713
@@ -913,6 +1054,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "sam_fallback",
         "reasons": [],
         "peak_unresolved_ratio": 0.082324,
@@ -926,10 +1068,13 @@
         ],
         "native_23_seam_mae": 2.5593,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 4.9465,
           "slot8_f24_to_m1_mae": 1.4413,
-          "slot8_prop_f24_to_p1_mae": 4.8423
+          "slot8_prop_f24_to_p1_mae": 4.8423,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 73,
         "bg_bleed_f0_f24": [
           2,
@@ -948,6 +1093,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": false,
+          "coupling_check_mode": "not_applicable_in_place",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "not_applicable",
           "old_detach_gt2": 0,
           "new_detach_gt2": 0,
           "delta_detach_gt2": 0,
@@ -960,8 +1109,9 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false
+          "coupling_regression": null
         },
+        "door_grasp_and_handle_audit": null,
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
           "total_pixels": 44300,
@@ -1072,6 +1222,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 4.9465,
+            "slot8_f24_to_m1_mae": 1.4413,
+            "slot8_prop_f24_to_p1_mae": 4.8423,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -1139,16 +1297,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "parametric",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.078522,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.793574,
         "start_endpoint_iou": [
           0.9404,
           0.9905
@@ -1173,6 +1337,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "parametric",
         "reasons": [],
         "peak_unresolved_ratio": 0.079232,
@@ -1186,10 +1351,13 @@
         ],
         "native_23_seam_mae": 26.0566,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 44.4231,
           "slot8_f24_to_m1_mae": 3.5026,
-          "slot8_prop_f24_to_p1_mae": 0.0
+          "slot8_prop_f24_to_p1_mae": 0.0,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -1208,6 +1376,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "translate_bbox_gap",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "not_applicable",
           "old_detach_gt2": 0,
           "new_detach_gt2": 0,
           "delta_detach_gt2": 0,
@@ -1222,6 +1394,7 @@
           "delta_bg_intrusion_px": 0,
           "coupling_regression": false
         },
+        "door_grasp_and_handle_audit": null,
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
           "total_pixels": 9534,
@@ -1407,6 +1580,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 44.4231,
+            "slot8_f24_to_m1_mae": 3.5026,
+            "slot8_prop_f24_to_p1_mae": 0.0,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -1474,16 +1655,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "parametric",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.095732,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.791165,
         "start_endpoint_iou": [
           0.9653,
           0.9976
@@ -1508,6 +1695,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "parametric",
         "reasons": [],
         "peak_unresolved_ratio": 0.094641,
@@ -1521,10 +1709,13 @@
         ],
         "native_23_seam_mae": 6.6414,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 42.2693,
           "slot8_f24_to_m1_mae": 1.5476,
-          "slot8_prop_f24_to_p1_mae": 0.0
+          "slot8_prop_f24_to_p1_mae": 0.0,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -1543,6 +1734,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "translate_bbox_gap",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "not_applicable",
           "old_detach_gt2": 0,
           "new_detach_gt2": 0,
           "delta_detach_gt2": 0,
@@ -1557,6 +1752,7 @@
           "delta_bg_intrusion_px": 1,
           "coupling_regression": false
         },
+        "door_grasp_and_handle_audit": null,
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
           "total_pixels": 9541,
@@ -1742,6 +1938,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 42.2693,
+            "slot8_f24_to_m1_mae": 1.5476,
+            "slot8_prop_f24_to_p1_mae": 0.0,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -1809,16 +2013,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "parametric",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.073598,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.794378,
         "start_endpoint_iou": [
           0.9677,
           0.9929
@@ -1843,6 +2053,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "parametric",
         "reasons": [],
         "peak_unresolved_ratio": 0.075949,
@@ -1856,10 +2067,13 @@
         ],
         "native_23_seam_mae": 0.7408,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 31.4591,
           "slot8_f24_to_m1_mae": 0.6225,
-          "slot8_prop_f24_to_p1_mae": 0.0
+          "slot8_prop_f24_to_p1_mae": 0.0,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -1878,6 +2092,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "translate_bbox_gap",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "not_applicable",
           "old_detach_gt2": 0,
           "new_detach_gt2": 0,
           "delta_detach_gt2": 0,
@@ -1892,6 +2110,7 @@
           "delta_bg_intrusion_px": 0,
           "coupling_regression": false
         },
+        "door_grasp_and_handle_audit": null,
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
           "total_pixels": 9532,
@@ -2077,6 +2296,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 31.4591,
+            "slot8_f24_to_m1_mae": 0.6225,
+            "slot8_prop_f24_to_p1_mae": 0.0,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -2144,16 +2371,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "sam_fallback",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.019527,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.730957,
         "start_endpoint_iou": [
           0.9977,
           0.9968
@@ -2178,6 +2411,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "sam_fallback",
         "reasons": [],
         "peak_unresolved_ratio": 0.021059,
@@ -2191,10 +2425,13 @@
         ],
         "native_23_seam_mae": 2.1068,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 2.0223,
           "slot8_f24_to_m1_mae": 0.9572,
-          "slot8_prop_f24_to_p1_mae": 1.2505
+          "slot8_prop_f24_to_p1_mae": 1.2505,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -2213,6 +2450,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "hinge_grasp_window_moving_body_only",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "unevaluated_unregistered_attachment",
           "old_detach_gt2": 9,
           "new_detach_gt2": 9,
           "delta_detach_gt2": 0,
@@ -2225,7 +2466,102 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false
+          "coupling_regression": false,
+          "grasp_frames": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18
+          ],
+          "release_frame": 19,
+          "unknown_contact_frames": [],
+          "candidate_grasp_detach_regression_frames": [],
+          "grasp_max_obs_body_gap_px": 0,
+          "grasp_max_cand_body_gap_px": 0
+        },
+        "door_grasp_and_handle_audit": {
+          "handle_row_y": 38,
+          "handle_band_y": [
+            33,
+            43
+          ],
+          "gold_handle_detector": "vis & (R >= 170) & (G >= 135) & ((R - B) >= 45)",
+          "a3b_first_confirmed_grasp": 3,
+          "a3b_grasp_note": "M4 A3b first confirmed grasp at frame #3",
+          "grasp_frames": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18
+          ],
+          "occluded_unknown_frames": [],
+          "release_frame": 19,
+          "candidate_grasp_detach_regression_frames": [],
+          "frames_8_to_10": [
+            {
+              "frame": 8,
+              "actor_xmax": 77,
+              "legacy_handle_xmin": 78,
+              "legacy_empty_cols": 0,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -4,
+              "delivered_handle_xmin": 78,
+              "delivered_empty_cols": 0,
+              "band_legacy_handle_xmin": 78,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 78
+            },
+            {
+              "frame": 9,
+              "actor_xmax": 77,
+              "legacy_handle_xmin": 78,
+              "legacy_empty_cols": 0,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -4,
+              "delivered_handle_xmin": 78,
+              "delivered_empty_cols": 0,
+              "band_legacy_handle_xmin": 78,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 78
+            },
+            {
+              "frame": 10,
+              "actor_xmax": 77,
+              "legacy_handle_xmin": 78,
+              "legacy_empty_cols": 0,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -4,
+              "delivered_handle_xmin": 78,
+              "delivered_empty_cols": 0,
+              "band_legacy_handle_xmin": 78,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 78
+            }
+          ]
         },
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
@@ -2356,6 +2692,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 2.0223,
+            "slot8_f24_to_m1_mae": 0.9572,
+            "slot8_prop_f24_to_p1_mae": 1.2505,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -2423,16 +2767,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "sam_fallback",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.020892,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.806152,
         "start_endpoint_iou": [
           0.9977,
           0.9968
@@ -2457,6 +2807,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "sam_fallback",
         "reasons": [],
         "peak_unresolved_ratio": 0.025776,
@@ -2470,10 +2821,13 @@
         ],
         "native_23_seam_mae": 1.9128,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 3.9194,
           "slot8_f24_to_m1_mae": 0.9628,
-          "slot8_prop_f24_to_p1_mae": 1.2437
+          "slot8_prop_f24_to_p1_mae": 1.2437,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -2492,6 +2846,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "hinge_grasp_window_moving_body_only",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "unevaluated_unregistered_attachment",
           "old_detach_gt2": 14,
           "new_detach_gt2": 14,
           "delta_detach_gt2": 0,
@@ -2504,7 +2862,106 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false
+          "coupling_regression": false,
+          "grasp_frames": [
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "release_frame": 16,
+          "unknown_contact_frames": [
+            15
+          ],
+          "candidate_grasp_detach_regression_frames": [
+            11,
+            12,
+            13,
+            14
+          ],
+          "grasp_max_obs_body_gap_px": 0,
+          "grasp_max_cand_body_gap_px": 4
+        },
+        "door_grasp_and_handle_audit": {
+          "handle_row_y": 82,
+          "handle_band_y": [
+            77,
+            87
+          ],
+          "gold_handle_detector": "vis & (R >= 170) & (G >= 135) & ((R - B) >= 45)",
+          "a3b_first_confirmed_grasp": 4,
+          "a3b_grasp_note": "M4 A3b first confirmed grasp at frame #4",
+          "grasp_frames": [
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14
+          ],
+          "occluded_unknown_frames": [
+            15
+          ],
+          "release_frame": 16,
+          "candidate_grasp_detach_regression_frames": [
+            11,
+            12,
+            13,
+            14
+          ],
+          "frames_8_to_10": [
+            {
+              "frame": 8,
+              "actor_xmax": 77,
+              "legacy_handle_xmin": 74,
+              "legacy_empty_cols": -4,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -4,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -4,
+              "band_legacy_handle_xmin": 74,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            },
+            {
+              "frame": 9,
+              "actor_xmax": 77,
+              "legacy_handle_xmin": 74,
+              "legacy_empty_cols": -4,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -4,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -4,
+              "band_legacy_handle_xmin": 74,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            },
+            {
+              "frame": 10,
+              "actor_xmax": 77,
+              "legacy_handle_xmin": 74,
+              "legacy_empty_cols": -4,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -4,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -4,
+              "band_legacy_handle_xmin": 74,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            }
+          ]
         },
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
@@ -2621,6 +3078,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 3.9194,
+            "slot8_f24_to_m1_mae": 0.9628,
+            "slot8_prop_f24_to_p1_mae": 1.2437,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 5,
           "playable_slot_opaque_ratios": [
@@ -2688,16 +3153,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
-        "prop_mode": "parametric",
+        "prop_mode": "sam_fallback",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.013952,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.814331,
         "start_endpoint_iou": [
           0.9977,
           0.9968
@@ -2722,23 +3193,27 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
-        "prop_mode": "parametric",
+        "delivered_branch": "dual_track",
+        "prop_mode": "sam_fallback",
         "reasons": [],
-        "peak_unresolved_ratio": 0.010735,
+        "peak_unresolved_ratio": 0.010756,
         "start_endpoint_iou": [
           0.9977,
-          1.0
+          0.9968
         ],
         "end_endpoint_iou": [
           0.9988,
-          1.0
+          0.9989
         ],
-        "native_23_seam_mae": 0.1902,
+        "native_23_seam_mae": 1.4065,
         "exported_8slot_handoff": {
-          "slot7_f21_to_m1_mae": 0.1579,
-          "slot8_f24_to_m1_mae": 0.1942,
-          "slot8_prop_f24_to_p1_mae": 0.0
+          "delivered_branch": "dual_track",
+          "slot7_f21_to_m1_mae": 1.3667,
+          "slot8_f24_to_m1_mae": 0.9685,
+          "slot8_prop_f24_to_p1_mae": 1.253,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -2750,16 +3225,20 @@
           "mean_vt_mae": 3.6423
         },
         "occlusion_coverage": {
-          "added_occluded_coverage_px_total": 16,
+          "added_occluded_coverage_px_total": 0,
           "candidate_added_occluded_coverage_px_total": 16,
           "f14_added_occluded_coverage_px": 0,
           "recovery_accuracy": "unknown",
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "hinge_grasp_window_moving_body_only",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "unevaluated_unregistered_attachment",
           "old_detach_gt2": 19,
-          "new_detach_gt2": 20,
-          "delta_detach_gt2": 1,
+          "new_detach_gt2": 19,
+          "delta_detach_gt2": 0,
           "old_pen_gt2": 5,
           "new_pen_gt2": 5,
           "delta_pen_gt2": 0,
@@ -2767,9 +3246,114 @@
           "new_max_gap_px": 32,
           "delta_max_gap_px": 0,
           "old_bg_intrusion_px_total": 0,
-          "new_bg_intrusion_px_total": 20,
-          "delta_bg_intrusion_px": 20,
-          "coupling_regression": false
+          "new_bg_intrusion_px_total": 0,
+          "delta_bg_intrusion_px": 0,
+          "coupling_regression": true,
+          "grasp_frames": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "release_frame": 11,
+          "unknown_contact_frames": [],
+          "candidate_grasp_detach_regression_frames": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "grasp_max_obs_body_gap_px": 4,
+          "grasp_max_cand_body_gap_px": 13,
+          "candidate_delta_detach_gt2": 1,
+          "candidate_delta_pen_gt2": 0
+        },
+        "door_grasp_and_handle_audit": {
+          "handle_row_y": 38,
+          "handle_band_y": [
+            33,
+            43
+          ],
+          "gold_handle_detector": "vis & (R >= 170) & (G >= 135) & ((R - B) >= 45)",
+          "a3b_first_confirmed_grasp": "unknown",
+          "a3b_grasp_note": "#3-#7 palm occluded behind handle per M4 A3b",
+          "grasp_frames": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "occluded_unknown_frames": [
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "release_frame": 11,
+          "candidate_grasp_detach_regression_frames": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10
+          ],
+          "frames_8_to_10": [
+            {
+              "frame": 8,
+              "actor_xmax": 84,
+              "legacy_handle_xmin": 91,
+              "legacy_empty_cols": 6,
+              "candidate_handle_xmin": 101,
+              "candidate_empty_cols": 16,
+              "delivered_handle_xmin": 91,
+              "delivered_empty_cols": 6,
+              "band_legacy_handle_xmin": 91,
+              "band_candidate_handle_xmin": 101,
+              "band_delivered_handle_xmin": 91
+            },
+            {
+              "frame": 9,
+              "actor_xmax": 85,
+              "legacy_handle_xmin": 91,
+              "legacy_empty_cols": 5,
+              "candidate_handle_xmin": 101,
+              "candidate_empty_cols": 15,
+              "delivered_handle_xmin": 91,
+              "delivered_empty_cols": 5,
+              "band_legacy_handle_xmin": 91,
+              "band_candidate_handle_xmin": 101,
+              "band_delivered_handle_xmin": 91
+            },
+            {
+              "frame": 10,
+              "actor_xmax": 83,
+              "legacy_handle_xmin": 91,
+              "legacy_empty_cols": 7,
+              "candidate_handle_xmin": 101,
+              "candidate_empty_cols": 17,
+              "delivered_handle_xmin": 91,
+              "delivered_empty_cols": 7,
+              "band_legacy_handle_xmin": 91,
+              "band_candidate_handle_xmin": 101,
+              "band_delivered_handle_xmin": 91
+            }
+          ]
         },
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
@@ -2778,8 +3362,8 @@
           "cross_entity_rate": 0.001212
         },
         "fallback_audit": {
-          "mode": "parametric",
-          "fallback_reason": null,
+          "mode": "sam_fallback",
+          "fallback_reason": "grasp_coupling_regression",
           "motion": "hinge_swing",
           "theta_path": [
             -23,
@@ -2883,17 +3467,25 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 1.3667,
+            "slot8_f24_to_m1_mae": 0.9685,
+            "slot8_prop_f24_to_p1_mae": 1.253,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 5,
           "playable_slot_opaque_ratios": [
-            0.1804,
-            0.1854,
-            0.1857,
-            0.237,
-            0.284,
+            0.1801,
+            0.1852,
+            0.1858,
+            0.239,
+            0.2839,
             0.2839,
             0.275,
-            0.2748
+            0.2747
           ],
           "raw_slot_opaque_ratios": [
             0.181,
@@ -2950,16 +3542,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "parametric",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.017388,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.817261,
         "start_endpoint_iou": [
           0.9977,
           0.9968
@@ -2984,6 +3582,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "parametric",
         "reasons": [],
         "peak_unresolved_ratio": 0.020257,
@@ -2997,10 +3596,13 @@
         ],
         "native_23_seam_mae": 0.1208,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 0.1208,
           "slot8_f24_to_m1_mae": 0.188,
-          "slot8_prop_f24_to_p1_mae": 0.0
+          "slot8_prop_f24_to_p1_mae": 0.0,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -3019,6 +3621,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "hinge_grasp_window_moving_body_only",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "unevaluated_unregistered_attachment",
           "old_detach_gt2": 19,
           "new_detach_gt2": 12,
           "delta_detach_gt2": -7,
@@ -3031,7 +3637,92 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 26,
           "delta_bg_intrusion_px": 26,
-          "coupling_regression": false
+          "coupling_regression": false,
+          "grasp_frames": [
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "release_frame": 16,
+          "unknown_contact_frames": [],
+          "candidate_grasp_detach_regression_frames": [],
+          "grasp_max_obs_body_gap_px": 3,
+          "grasp_max_cand_body_gap_px": 0
+        },
+        "door_grasp_and_handle_audit": {
+          "handle_row_y": 38,
+          "handle_band_y": [
+            33,
+            43
+          ],
+          "gold_handle_detector": "vis & (R >= 170) & (G >= 135) & ((R - B) >= 45)",
+          "a3b_first_confirmed_grasp": 5,
+          "a3b_grasp_note": "M4 A3b first confirmed grasp at frame #5",
+          "grasp_frames": [
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "occluded_unknown_frames": [],
+          "release_frame": 16,
+          "candidate_grasp_detach_regression_frames": [],
+          "frames_8_to_10": [
+            {
+              "frame": 8,
+              "actor_xmax": 81,
+              "legacy_handle_xmin": 83,
+              "legacy_empty_cols": 1,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -8,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -8,
+              "band_legacy_handle_xmin": 83,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            },
+            {
+              "frame": 9,
+              "actor_xmax": 75,
+              "legacy_handle_xmin": 82,
+              "legacy_empty_cols": 6,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -2,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -2,
+              "band_legacy_handle_xmin": 82,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            },
+            {
+              "frame": 10,
+              "actor_xmax": 75,
+              "legacy_handle_xmin": 82,
+              "legacy_empty_cols": 6,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -2,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -2,
+              "band_legacy_handle_xmin": 82,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            }
+          ]
         },
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
@@ -3145,6 +3836,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 0.1208,
+            "slot8_f24_to_m1_mae": 0.188,
+            "slot8_prop_f24_to_p1_mae": 0.0,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -3212,16 +3911,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "sam_fallback",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.01152,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.8078,
         "start_endpoint_iou": [
           0.9977,
           0.9968
@@ -3246,6 +3951,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "sam_fallback",
         "reasons": [],
         "peak_unresolved_ratio": 0.011079,
@@ -3259,10 +3965,13 @@
         ],
         "native_23_seam_mae": 1.7153,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 2.5256,
           "slot8_f24_to_m1_mae": 0.9909,
-          "slot8_prop_f24_to_p1_mae": 1.2718
+          "slot8_prop_f24_to_p1_mae": 1.2718,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -3281,6 +3990,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "hinge_grasp_window_moving_body_only",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "unevaluated_unregistered_attachment",
           "old_detach_gt2": 11,
           "new_detach_gt2": 11,
           "delta_detach_gt2": 0,
@@ -3293,7 +4006,100 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false
+          "coupling_regression": false,
+          "grasp_frames": [
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16
+          ],
+          "release_frame": 18,
+          "unknown_contact_frames": [
+            17
+          ],
+          "candidate_grasp_detach_regression_frames": [
+            16
+          ],
+          "grasp_max_obs_body_gap_px": 2,
+          "grasp_max_cand_body_gap_px": 6
+        },
+        "door_grasp_and_handle_audit": {
+          "handle_row_y": 82,
+          "handle_band_y": [
+            77,
+            87
+          ],
+          "gold_handle_detector": "vis & (R >= 170) & (G >= 135) & ((R - B) >= 45)",
+          "a3b_first_confirmed_grasp": 9,
+          "a3b_grasp_note": "M4 A3b first confirmed grasp at frame #9",
+          "grasp_frames": [
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16
+          ],
+          "occluded_unknown_frames": [
+            17
+          ],
+          "release_frame": 18,
+          "candidate_grasp_detach_regression_frames": [
+            16
+          ],
+          "frames_8_to_10": [
+            {
+              "frame": 8,
+              "actor_xmax": 59,
+              "legacy_handle_xmin": 74,
+              "legacy_empty_cols": 14,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": 14,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": 14,
+              "band_legacy_handle_xmin": 74,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            },
+            {
+              "frame": 9,
+              "actor_xmax": 59,
+              "legacy_handle_xmin": 74,
+              "legacy_empty_cols": 14,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": 14,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": 14,
+              "band_legacy_handle_xmin": 74,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            },
+            {
+              "frame": 10,
+              "actor_xmax": 59,
+              "legacy_handle_xmin": 74,
+              "legacy_empty_cols": 14,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": 14,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": 14,
+              "band_legacy_handle_xmin": 74,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            }
+          ]
         },
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
@@ -3412,6 +4218,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 2.5256,
+            "slot8_f24_to_m1_mae": 0.9909,
+            "slot8_prop_f24_to_p1_mae": 1.2718,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 4,
           "playable_slot_opaque_ratios": [
@@ -3479,16 +4293,22 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "PASS_DUAL_TRACK",
         "prop_mode": "parametric",
         "package_verdict": "PASS_DUAL_TRACK"
       },
       "legacy": {
         "archived_verdict": "PASS_DUAL_TRACK",
-        "workbench_legacy_verdict": "PASS_DUAL_TRACK",
-        "workbench_gate_reasons": [],
+        "archived_repaired_regate_verdict": "PASS_DUAL_TRACK",
+        "archived_repaired_regate_reasons": [],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
+          "单帧未定区域超过 12%。"
+        ],
         "peak_unresolved_ratio": 0.015682,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.819946,
         "start_endpoint_iou": [
           0.9977,
           0.9968
@@ -3513,6 +4333,7 @@
       },
       "coip_v2": {
         "package_verdict": "PASS_DUAL_TRACK",
+        "delivered_branch": "dual_track",
         "prop_mode": "parametric",
         "reasons": [],
         "peak_unresolved_ratio": 0.013412,
@@ -3526,10 +4347,13 @@
         ],
         "native_23_seam_mae": 0.2474,
         "exported_8slot_handoff": {
+          "delivered_branch": "dual_track",
           "slot7_f21_to_m1_mae": 0.2433,
           "slot8_f24_to_m1_mae": 0.2376,
-          "slot8_prop_f24_to_p1_mae": 0.0
+          "slot8_prop_f24_to_p1_mae": 0.0,
+          "p_s1_to_p1_mae": 0.0
         },
+        "diagnostic_undelivered_dual_candidate": null,
         "bg_bleed_total_px": 0,
         "bg_bleed_f0_f24": [
           0,
@@ -3548,6 +4372,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": true,
+          "coupling_check_mode": "hinge_grasp_window_moving_body_only",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "unevaluated_unregistered_attachment",
           "old_detach_gt2": 17,
           "new_detach_gt2": 17,
           "delta_detach_gt2": 0,
@@ -3560,7 +4388,86 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 0,
           "delta_bg_intrusion_px": 0,
-          "coupling_regression": false
+          "coupling_regression": false,
+          "grasp_frames": [
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "release_frame": 12,
+          "unknown_contact_frames": [],
+          "candidate_grasp_detach_regression_frames": [],
+          "grasp_max_obs_body_gap_px": 0,
+          "grasp_max_cand_body_gap_px": 0
+        },
+        "door_grasp_and_handle_audit": {
+          "handle_row_y": 82,
+          "handle_band_y": [
+            77,
+            87
+          ],
+          "gold_handle_detector": "vis & (R >= 170) & (G >= 135) & ((R - B) >= 45)",
+          "a3b_first_confirmed_grasp": 4,
+          "a3b_grasp_note": "M4 A3b first confirmed grasp at frame #4",
+          "grasp_frames": [
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11
+          ],
+          "occluded_unknown_frames": [],
+          "release_frame": 12,
+          "candidate_grasp_detach_regression_frames": [],
+          "frames_8_to_10": [
+            {
+              "frame": 8,
+              "actor_xmax": 83,
+              "legacy_handle_xmin": 84,
+              "legacy_empty_cols": 0,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -10,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -10,
+              "band_legacy_handle_xmin": 84,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            },
+            {
+              "frame": 9,
+              "actor_xmax": 83,
+              "legacy_handle_xmin": 84,
+              "legacy_empty_cols": 0,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -10,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -10,
+              "band_legacy_handle_xmin": 84,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            },
+            {
+              "frame": 10,
+              "actor_xmax": 83,
+              "legacy_handle_xmin": 84,
+              "legacy_empty_cols": 0,
+              "candidate_handle_xmin": 74,
+              "candidate_empty_cols": -10,
+              "delivered_handle_xmin": 74,
+              "delivered_empty_cols": -10,
+              "band_legacy_handle_xmin": 84,
+              "band_candidate_handle_xmin": 74,
+              "band_delivered_handle_xmin": 74
+            }
+          ]
         },
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
@@ -3672,6 +4579,14 @@
             24
           ],
           "merged_source": "recomposited_dual_tracks",
+          "delivered_branch": "dual_track",
+          "exported_8slot_handoff": {
+            "delivered_branch": "dual_track",
+            "slot7_f21_to_m1_mae": 0.2433,
+            "slot8_f24_to_m1_mae": 0.2376,
+            "slot8_prop_f24_to_p1_mae": 0.0,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 6,
           "playable_slot_opaque_ratios": [
@@ -3739,19 +4654,26 @@
       "applied_to_measured_tracks": false,
       "verdicts": {
         "archived_verdict": "FALLBACK_MERGED",
-        "workbench_legacy_verdict": "FALLBACK_MERGED",
+        "archived_repaired_regate_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
         "coip_v2_verdict": "FALLBACK_MERGED",
         "prop_mode": "parametric",
         "package_verdict": "FALLBACK_MERGED"
       },
       "legacy": {
         "archived_verdict": "FALLBACK_MERGED",
-        "workbench_legacy_verdict": "FALLBACK_MERGED",
-        "workbench_gate_reasons": [
+        "archived_repaired_regate_verdict": "FALLBACK_MERGED",
+        "archived_repaired_regate_reasons": [
+          "单帧未定区域超过 12%。",
+          "起止主体轮廓与独立原图的重合度低于 88%。"
+        ],
+        "workbench_legacy_rerun_verdict": "FALLBACK_MERGED",
+        "workbench_legacy_rerun_reasons": [
           "单帧未定区域超过 12%。",
           "起止主体轮廓与独立原图的重合度低于 88%。"
         ],
         "peak_unresolved_ratio": 0.12627,
+        "workbench_legacy_rerun_peak_unresolved_ratio": 0.132565,
         "start_endpoint_iou": [
           0.8586,
           0.9484
@@ -3776,6 +4698,7 @@
       },
       "coip_v2": {
         "package_verdict": "FALLBACK_MERGED",
+        "delivered_branch": "purified_merged_fallback",
         "prop_mode": "parametric",
         "reasons": [
           "单帧未定区域超过 12%。",
@@ -3790,8 +4713,16 @@
           0.866,
           1.0
         ],
-        "native_23_seam_mae": 5.7473,
+        "native_23_seam_mae": 2.3384,
         "exported_8slot_handoff": {
+          "delivered_branch": "purified_merged_fallback",
+          "slot7_f21_to_m1_mae": 2.4262,
+          "slot8_f24_to_m1_mae": 1.3511,
+          "slot8_prop_f24_to_p1_mae": null,
+          "p_s1_to_p1_mae": 0.0
+        },
+        "diagnostic_undelivered_dual_candidate": {
+          "native_23_seam_mae": 5.7473,
           "slot7_f21_to_m1_mae": 5.7473,
           "slot8_f24_to_m1_mae": 5.5251,
           "slot8_prop_f24_to_p1_mae": 0.0
@@ -3814,6 +4745,10 @@
           "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
         },
         "recomposited_coupling_delta": {
+          "coupling_check_executed": false,
+          "coupling_check_mode": "unevaluated_rotate_2d",
+          "handle_coupling_evaluated": false,
+          "handle_coupling_status": "unevaluated",
           "old_detach_gt2": 13,
           "new_detach_gt2": 13,
           "delta_detach_gt2": 0,
@@ -3826,8 +4761,9 @@
           "old_bg_intrusion_px_total": 0,
           "new_bg_intrusion_px_total": 4,
           "delta_bg_intrusion_px": 4,
-          "coupling_regression": false
+          "coupling_regression": null
         },
+        "door_grasp_and_handle_audit": null,
         "actor_cross_entity_pre_quant": {
           "measured_before_quantization": true,
           "total_pixels": 9102,
@@ -3938,6 +4874,14 @@
             24
           ],
           "merged_source": "purified_merged_fallback",
+          "delivered_branch": "purified_merged_fallback",
+          "exported_8slot_handoff": {
+            "delivered_branch": "purified_merged_fallback",
+            "slot7_f21_to_m1_mae": 2.4262,
+            "slot8_f24_to_m1_mae": 1.3511,
+            "slot8_prop_f24_to_p1_mae": null,
+            "p_s1_to_p1_mae": 0.0
+          },
           "playable_full_frame_opaque_slots": 0,
           "raw_observed_full_frame_opaque_slots": 0,
           "playable_slot_opaque_ratios": [

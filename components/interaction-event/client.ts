@@ -79,14 +79,88 @@ type ReadyPreview = {
   };
 };
 
+export function formatApprovedColors(colors?: RgbTriple[] | null): string {
+  return (colors || [])
+    .map(
+      ([r, g, b]) =>
+        '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join(''),
+    )
+    .join(', ');
+}
+
+export type ParsedApprovedColors = {
+  colors: RgbTriple[] | null;
+  invalidTokens: string[];
+  duplicateTokens: string[];
+  error: string | null;
+};
+
+export function parseApprovedColorsInput(raw: string): ParsedApprovedColors {
+  const tokens = raw.split(/[\s,;，；]+/).filter(Boolean);
+  const invalidTokens: string[] = [];
+  const duplicateTokens: string[] = [];
+  const seen = new Set<string>();
+  const triples: RgbTriple[] = [];
+
+  for (const tok of tokens) {
+    if (!/^#[0-9a-fA-F]{6}$/.test(tok)) {
+      invalidTokens.push(tok);
+      continue;
+    }
+    const lower = tok.toLowerCase();
+    if (seen.has(lower)) {
+      duplicateTokens.push(tok);
+      continue;
+    }
+    seen.add(lower);
+    triples.push([
+      parseInt(tok.slice(1, 3), 16),
+      parseInt(tok.slice(3, 5), 16),
+      parseInt(tok.slice(5, 7), 16),
+    ]);
+  }
+
+  if (invalidTokens.length > 0) {
+    return {
+      colors: null,
+      invalidTokens,
+      duplicateTokens,
+      error: '核准色格式无效（需 #RRGGBB）：' + invalidTokens.join(', '),
+    };
+  }
+  if (duplicateTokens.length > 0) {
+    return {
+      colors: null,
+      invalidTokens,
+      duplicateTokens,
+      error: '核准色不能重复：' + duplicateTokens.join(', '),
+    };
+  }
+  return {
+    colors: triples.length > 0 ? triples : null,
+    invalidTokens,
+    duplicateTokens,
+    error: null,
+  };
+}
+
 // Contact distance is advisory. Only the local geometry check blocks a pose.
 export function freezeBlocker(
   draft: Draft,
   preview?: Preview,
+  colorInputError?: string | null,
 ): { message: string; focusIntent?: boolean } | null {
   if (!draft.actor && !draft.prop) return { message: '请先选择角色和交互物' };
   if (!draft.actor) return { message: '请选择角色' };
   if (!draft.prop) return { message: '请选择交互物' };
+  if (draft.motion !== 'in_place' && draft.terminal) {
+    if (colorInputError) return { message: colorInputError };
+    if (!draft.approved_new_colors || draft.approved_new_colors.length === 0) {
+      return {
+        message: '几何运动绑定终态图时请填写至少一个核准色（#RRGGBB）',
+      };
+    }
+  }
   if (preview && !preview.valid) {
     if (preview.code === 'OVERLAP')
       return { message: '请先消除角色与物件的重叠' };

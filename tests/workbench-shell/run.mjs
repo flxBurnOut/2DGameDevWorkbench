@@ -49,7 +49,14 @@ try {
     assert.equal(currentWorkbenchPage('/tools/interactable-motion').tool.id, 'interactable-motion');
     assert.deepEqual(workspaceGroups.find((group) => group.id === 'interactable').tools.map((tool) => tool.id), ['interactable-motion', 'interactable-editor']);
   });
-  const { freezeBlocker, initial, normalizeEventSpec, selectEventAsset } = await server.ssrLoadModule('/components/interaction-event/client.ts');
+  const {
+    formatApprovedColors,
+    freezeBlocker,
+    initial,
+    normalizeEventSpec,
+    parseApprovedColorsInput,
+    selectEventAsset,
+  } = await server.ssrLoadModule('/components/interaction-event/client.ts');
   const { validateEvent } = await import('../../lib/workbench/interaction-event-contract.mjs');
   test('event freeze explains missing input and geometry errors without blocking on contact distance', () => {
     const actor = { sha256: 'a'.repeat(64) };
@@ -69,6 +76,67 @@ try {
     assert.match(freezeBlocker(draft, { valid: false, code: 'BOUNDS' }).message, /舞台/);
     assert.match(freezeBlocker(draft, { valid: false, message: '预览失败' }).message, /未通过/);
     assert.equal(freezeBlocker(draft, preview), null);
+  });
+  test('approved_new_colors manual input supports char-by-char typing, paste, append, backspace, and freeze blocking', () => {
+    const actor = { sha256: 'a'.repeat(64) };
+    const prop = { sha256: 'b'.repeat(64) };
+    const terminal = { sha256: 'c'.repeat(64) };
+    const baseDraft = {
+      ...initial,
+      actor,
+      prop,
+      terminal,
+      motion: 'translate',
+      intent: '踩下石质地压板并点亮符文',
+    };
+    const preview = { valid: true, contact: { distance_px: 1.0, codes: [] } };
+
+    // Geometric motion + terminal with empty approved_new_colors blocks freeze
+    assert.match(freezeBlocker(baseDraft, preview, null).message, /核准色/);
+
+    // Character-by-character typing of #b66620 preserves raw text, blocks incomplete tokens, then succeeds
+    const steps = ['#', '#b', '#b6', '#b66', '#b666', '#b6662'];
+    for (const partial of steps) {
+      const parsed = parseApprovedColorsInput(partial);
+      assert.equal(parsed.colors, null);
+      assert.deepEqual(parsed.invalidTokens, [partial]);
+      assert.match(parsed.error, /格式无效/);
+      assert.match(freezeBlocker({ ...baseDraft, approved_new_colors: parsed.colors }, preview, parsed.error).message, /格式无效/);
+    }
+    const firstDone = parseApprovedColorsInput('#b66620');
+    assert.equal(firstDone.error, null);
+    assert.deepEqual(firstDone.colors, [[182, 102, 32]]);
+    assert.equal(freezeBlocker({ ...baseDraft, approved_new_colors: firstDone.colors }, preview, firstDone.error), null);
+
+    // Trailing comma/space while appending second color stays valid (does not swallow comma)
+    for (const sep of ['#b66620,', '#b66620, ', '#b66620， ']) {
+      const parsed = parseApprovedColorsInput(sep);
+      assert.equal(parsed.error, null);
+      assert.deepEqual(parsed.colors, [[182, 102, 32]]);
+    }
+
+    // Partial second color or invalid token blocks freeze with explicit error
+    const badSecond = parseApprovedColorsInput('#b66620, #zzzzzz');
+    assert.equal(badSecond.colors, null);
+    assert.deepEqual(badSecond.invalidTokens, ['#zzzzzz']);
+    assert.match(freezeBlocker({ ...baseDraft, approved_new_colors: badSecond.colors }, preview, badSecond.error).message, /#zzzzzz/);
+
+    // Backspace & fix to full 3 Stone Pressure Plate colors (also covers full-string paste)
+    const three = parseApprovedColorsInput('#b66620, #da8a2a, #f2b844');
+    assert.equal(three.error, null);
+    assert.deepEqual(three.colors, [
+      [182, 102, 32],
+      [218, 138, 42],
+      [242, 184, 68],
+    ]);
+    assert.equal(formatApprovedColors(three.colors), '#b66620, #da8a2a, #f2b844');
+    assert.equal(freezeBlocker({ ...baseDraft, approved_new_colors: three.colors }, preview, three.error), null);
+
+    // Duplicate color detection blocks freeze
+    const dup = parseApprovedColorsInput('#b66620, #B66620');
+    assert.equal(dup.colors, null);
+    assert.match(dup.error, /重复/);
+    assert.match(freezeBlocker({ ...baseDraft, approved_new_colors: dup.colors }, preview, dup.error).message, /重复/);
   });
   test('event picker binds the current asset revision, reports rejection, and accepts the next selection', async () => {
     const previous = globalThis.fetch;

@@ -70,3 +70,4 @@
 - [COIP-v2-执行方案与验证计划.md](./COIP-v2-执行方案与验证计划.md)：经三方两轮源码级对抗审查定稿的完整分阶段执行步骤、源码护栏、四账防作弊口径与架构影响评估。
 - [Phase0-离线验证实测报告.md](./Phase0-离线验证实测报告.md)：零 API 成本离线验证（实验 A / B / C）完整量化表、目视结论与 Phase 1 拍板依据。
 - [phase0-offline-results/](./phase0-offline-results/) 与 [phase0-offline-results.zip](./phase0-offline-results.zip)：Phase 0 全部脚本、原始 JSON 数据与 18 张并排/放大对比图打包归档。
+- [Phase2-D2静态前置门槛实测报告.md](./Phase2-D2静态前置门槛实测报告.md) 与 [phase2-static-prototypes/](./phase2-static-prototypes/)：Phase 2 木宝箱（解除 `STOP_STATIC_SEAM`，11/11 通过）与石质地压板（解除 `STOP_STATIC_VISUAL`，14/14 通过）的完整构建脚本、128×128 规范锚图组、静态门禁报告与 8x 视觉审核板。

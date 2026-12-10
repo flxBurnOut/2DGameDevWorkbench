@@ -1,0 +1,62 @@
+{
+  "prototype": "wooden_treasure_chest_d2",
+  "gate_verdict": "PASS_STATIC_ALL",
+  "checks": {
+    "pre_anchor_lower_iou_ge_098": true,
+    "pre_anchor_lower_f1_ge_098": true,
+    "anchored_base_iou_eq_1": true,
+    "fixed_base_changed_rgba_eq_0": true,
+    "native_seam_void_px_eq_0": true,
+    "stage_seam_void_px_eq_0": true,
+    "non_coin_pixels_strictly_in_cp": true,
+    "c_new_detectable_ge_24_Linf": true,
+    "c_new_isolated_to_coin_roi": true,
+    "zero_overlap_actor_start_and_end": true,
+    "event_stage_compat": true
+  },
+  "metrics": {
+    "stage_size": [
+      128,
+      128
+    ],
+    "ground_y": 106,
+    "pixel_grid": [
+      72,
+      72
+    ],
+    "prop_offset": [
+      49,
+      51
+    ],
+    "pre_anchor_lower_iou_1k": 0.99648,
+    "pre_anchor_lower_f1_1k": 0.998237,
+    "anchored_base_iou": 1.0,
+    "fixed_base_changed_rgba": 0,
+    "fixed_base_visible_px": 997,
+    "native_seam_void_px": 0,
+    "stage_seam_void_px": 0,
+    "cp_palette_colors": 43,
+    "terminal_palette_colors": 47,
+    "non_coin_outside_cp_px": 0,
+    "c_new_swatch_count": 8,
+    "c_new_min_Linf_to_cp": {
+      "#c17925": 30,
+      "#c78535": 32,
+      "#d89a33": 49,
+      "#e6b242": 56,
+      "#e9b74f": 43,
+      "#f2cb63": 25,
+      "#f3ca56": 36,
+      "#f3da7b": 40
+    },
+    "c_new_roi_xyxy": [
+      71,
+      81,
+      98,
+      84
+    ],
+    "c_new_pixels_in_start": 0,
+    "c_new_pixels_in_end_roi": 45,
+    "c_new_pixels_in_end_outside_roi": 0
+  }
+}

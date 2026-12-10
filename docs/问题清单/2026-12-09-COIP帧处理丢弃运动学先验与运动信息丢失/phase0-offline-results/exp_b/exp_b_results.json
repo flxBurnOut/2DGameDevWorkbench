@@ -57,7 +57,7 @@
     "occlusion_hole_px_old_total": 366,
     "occlusion_hole_px_new_total": 0,
     "occlusion_hole_px_f14_old": 22,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/door_high-2101_compare.png"
+    "board": "phase0-offline-results/exp_b/door_high-2101_compare.png"
   },
   {
     "case": "door-low-2101",
@@ -103,7 +103,7 @@
     "occlusion_hole_px_old_total": 165,
     "occlusion_hole_px_new_total": 0,
     "occlusion_hole_px_f14_old": 0,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/door_low-2101_compare.png"
+    "board": "phase0-offline-results/exp_b/door_low-2101_compare.png"
   },
   {
     "case": "door-high-2102",
@@ -148,7 +148,7 @@
     "occlusion_hole_px_old_total": 16,
     "occlusion_hole_px_new_total": 0,
     "occlusion_hole_px_f14_old": 0,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/door_high-2102_compare.png"
+    "board": "phase0-offline-results/exp_b/door_high-2102_compare.png"
   },
   {
     "case": "door-high-2103",
@@ -191,7 +191,7 @@
     "occlusion_hole_px_old_total": 302,
     "occlusion_hole_px_new_total": 0,
     "occlusion_hole_px_f14_old": 13,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/door_high-2103_compare.png"
+    "board": "phase0-offline-results/exp_b/door_high-2103_compare.png"
   },
   {
     "case": "door-low-2102",
@@ -240,7 +240,7 @@
     "occlusion_hole_px_old_total": 66,
     "occlusion_hole_px_new_total": 0,
     "occlusion_hole_px_f14_old": 7,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/door_low-2102_compare.png"
+    "board": "phase0-offline-results/exp_b/door_low-2102_compare.png"
   },
   {
     "case": "door-low-2103",
@@ -283,7 +283,7 @@
     "occlusion_hole_px_old_total": 492,
     "occlusion_hole_px_new_total": 0,
     "occlusion_hole_px_f14_old": 0,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/door_low-2103_compare.png"
+    "board": "phase0-offline-results/exp_b/door_low-2103_compare.png"
   },
   {
     "case": "crate-2101",
@@ -323,7 +323,7 @@
     "new_max_gap_px": 2,
     "old_pen_gt2": 0,
     "new_pen_gt2": 0,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/crate_2101_sw0.0_compare.png"
+    "board": "phase0-offline-results/exp_b/crate_2101_sw0.0_compare.png"
   },
   {
     "case": "crate-2101",
@@ -403,7 +403,7 @@
     "new_max_gap_px": 2,
     "old_pen_gt2": 0,
     "new_pen_gt2": 0,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/crate_2102_sw0.0_compare.png"
+    "board": "phase0-offline-results/exp_b/crate_2102_sw0.0_compare.png"
   },
   {
     "case": "crate-2102",
@@ -483,7 +483,7 @@
     "new_max_gap_px": 2,
     "old_pen_gt2": 0,
     "new_pen_gt2": 0,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/crate_2103_sw0.0_compare.png"
+    "board": "phase0-offline-results/exp_b/crate_2103_sw0.0_compare.png"
   },
   {
     "case": "crate-2103",
@@ -585,6 +585,6 @@
     "mean_obs_mov_px": 153.2,
     "mean_vt_iou": 0.6201,
     "would_pass_workbench_gates": false,
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b/lever_push_compare.png"
+    "board": "phase0-offline-results/exp_b/lever_push_compare.png"
   }
 ]

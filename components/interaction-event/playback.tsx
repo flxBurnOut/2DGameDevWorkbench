@@ -25,6 +25,7 @@ export function Playback({
   const [actor, setActor] = useState(true);
   const [prop, setProp] = useState(true);
   const [compare, setCompare] = useState(false);
+  const [rawCompare, setRawCompare] = useState(false);
   const {
     fps,
     size,
@@ -65,6 +66,8 @@ export function Playback({
   };
   if (!media) return <p>正在核对交付包与帧序…</p>;
   const tracks = media.tracks;
+  const rawObserved = media.comparators?.raw_observed;
+  const showingRaw = Boolean(rawCompare && rawObserved && rawObserved[frame]);
   return (
     <div className="ev-result">
       <div className="ev-line">
@@ -76,15 +79,22 @@ export function Playback({
       {fallback && (
         <p className="ev-warning">
           {result.reasons.map((reason) => messages[reason] || reason).join(' ')}{' '}
-          交付时播放合体轨，结束后切回独立物件终态。
+          交付时播放净化后的透明合体降级轨，结束后切回独立物件终态。
         </p>
+      )}
+      {showingRaw && (
+        <output className="ev-warning">
+          当前显示：未净化原始观测（仅供证据对照，非交付成品）
+        </output>
       )}
       <div className="ev-player">
         <div
           className="ev-canvas ev-checker"
           style={{ aspectRatio: width + '/' + height }}
         >
-          {fallback || compare ? (
+          {showingRaw && rawObserved ? (
+            <img alt="未净化原始观测（证据对照）" src={imageUrl(rawObserved[frame])} />
+          ) : fallback || compare ? (
             <img alt="合体播放" src={imageUrl(tracks.merged[frame])} />
           ) : (
             <>
@@ -133,36 +143,49 @@ export function Playback({
           s
         </span>
       </div>
-      {!fallback && (
-        <div className="ev-actions">
+      <div className="ev-actions">
+        {!fallback && (
+          <>
+            <label>
+              <input
+                type="checkbox"
+                checked={actor}
+                disabled={compare || rawCompare}
+                onChange={(e) => setActor(e.target.checked)}
+              />{' '}
+              角色轨
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={prop}
+                disabled={compare || rawCompare}
+                onChange={(e) => setProp(e.target.checked)}
+              />{' '}
+              物件轨
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={compare}
+                disabled={rawCompare}
+                onChange={(e) => setCompare(e.target.checked)}
+              />{' '}
+              合体预览（与导出预览一致）
+            </label>
+          </>
+        )}
+        {rawObserved && (
           <label>
             <input
               type="checkbox"
-              checked={actor}
-              disabled={compare}
-              onChange={(e) => setActor(e.target.checked)}
+              checked={rawCompare}
+              onChange={(e) => setRawCompare(e.target.checked)}
             />{' '}
-            角色轨
+            查看未净化原始观测（仅供证据对照，非交付成品）
           </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={prop}
-              disabled={compare}
-              onChange={(e) => setProp(e.target.checked)}
-            />{' '}
-            物件轨
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={compare}
-              onChange={(e) => setCompare(e.target.checked)}
-            />{' '}
-            对照合体原帧
-          </label>
-        </div>
-      )}
+        )}
+      </div>
       <div className="ev-actions">
         <button
           className="wb-button wb-primary"

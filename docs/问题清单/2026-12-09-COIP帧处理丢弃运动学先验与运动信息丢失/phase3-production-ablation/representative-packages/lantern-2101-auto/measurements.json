@@ -1,0 +1,1946 @@
+{
+  "applied_to_measured_tracks": false,
+  "accounts": {
+    "Pre_Calibration": [
+      {
+        "index": 0,
+        "contact": "unknown"
+      },
+      {
+        "index": 1,
+        "contact": "unknown"
+      },
+      {
+        "index": 2,
+        "contact": "unknown"
+      },
+      {
+        "index": 3,
+        "contact": "unknown"
+      },
+      {
+        "index": 4,
+        "contact": "unknown"
+      },
+      {
+        "index": 5,
+        "contact": "unknown"
+      },
+      {
+        "index": 6,
+        "contact": "unknown"
+      },
+      {
+        "index": 7,
+        "contact": "unknown"
+      },
+      {
+        "index": 8,
+        "contact": "unknown"
+      },
+      {
+        "index": 9,
+        "contact": "unknown"
+      },
+      {
+        "index": 10,
+        "contact": "unknown"
+      },
+      {
+        "index": 11,
+        "contact": "unknown"
+      },
+      {
+        "index": 12,
+        "contact": "unknown"
+      },
+      {
+        "index": 13,
+        "contact": "unknown"
+      },
+      {
+        "index": 14,
+        "contact": "unknown"
+      },
+      {
+        "index": 15,
+        "contact": "unknown"
+      },
+      {
+        "index": 16,
+        "contact": "unknown"
+      },
+      {
+        "index": 17,
+        "contact": "unknown"
+      },
+      {
+        "index": 18,
+        "contact": "unknown"
+      },
+      {
+        "index": 19,
+        "contact": "unknown"
+      },
+      {
+        "index": 20,
+        "contact": "unknown"
+      },
+      {
+        "index": 21,
+        "contact": "unknown"
+      },
+      {
+        "index": 22,
+        "contact": "unknown"
+      },
+      {
+        "index": 23,
+        "contact": "unknown"
+      },
+      {
+        "index": 24,
+        "contact": "unknown"
+      }
+    ],
+    "Post_L1": [
+      {
+        "index": 0,
+        "contact": "unknown"
+      },
+      {
+        "index": 1,
+        "contact": "unknown"
+      },
+      {
+        "index": 2,
+        "contact": "unknown"
+      },
+      {
+        "index": 3,
+        "contact": "unknown"
+      },
+      {
+        "index": 4,
+        "contact": "unknown"
+      },
+      {
+        "index": 5,
+        "contact": "unknown"
+      },
+      {
+        "index": 6,
+        "contact": "unknown"
+      },
+      {
+        "index": 7,
+        "contact": "unknown"
+      },
+      {
+        "index": 8,
+        "contact": "unknown"
+      },
+      {
+        "index": 9,
+        "contact": "unknown"
+      },
+      {
+        "index": 10,
+        "contact": "unknown"
+      },
+      {
+        "index": 11,
+        "contact": "unknown"
+      },
+      {
+        "index": 12,
+        "contact": "unknown"
+      },
+      {
+        "index": 13,
+        "contact": "unknown"
+      },
+      {
+        "index": 14,
+        "contact": "unknown"
+      },
+      {
+        "index": 15,
+        "contact": "unknown"
+      },
+      {
+        "index": 16,
+        "contact": "unknown"
+      },
+      {
+        "index": 17,
+        "contact": "unknown"
+      },
+      {
+        "index": 18,
+        "contact": "unknown"
+      },
+      {
+        "index": 19,
+        "contact": "unknown"
+      },
+      {
+        "index": 20,
+        "contact": "unknown"
+      },
+      {
+        "index": 21,
+        "contact": "unknown"
+      },
+      {
+        "index": 22,
+        "contact": "unknown"
+      },
+      {
+        "index": 23,
+        "contact": "unknown"
+      },
+      {
+        "index": 24,
+        "contact": "unknown"
+      }
+    ],
+    "after_local_repair": [
+      {
+        "actor_pixels": 1722,
+        "prop_pixels": 487,
+        "unresolved": 29,
+        "unresolved_ratio": 0.012957998212689902,
+        "endpoint_iou": [
+          0.9970997679814385,
+          0.9693251533742331
+        ],
+        "contact": "unknown",
+        "static_writes": 0
+      },
+      {
+        "actor_pixels": 1722,
+        "prop_pixels": 499,
+        "unresolved": 2,
+        "unresolved_ratio": 0.000899685110211426,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 247
+      },
+      {
+        "actor_pixels": 1724,
+        "prop_pixels": 499,
+        "unresolved": 2,
+        "unresolved_ratio": 0.0008988764044943821,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1724,
+        "prop_pixels": 499,
+        "unresolved": 2,
+        "unresolved_ratio": 0.0008988764044943821,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 247
+      },
+      {
+        "actor_pixels": 1724,
+        "prop_pixels": 498,
+        "unresolved": 2,
+        "unresolved_ratio": 0.0008992805755395684,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1821,
+        "prop_pixels": 494,
+        "unresolved": 13,
+        "unresolved_ratio": 0.005584192439862543,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 246
+      },
+      {
+        "actor_pixels": 1825,
+        "prop_pixels": 496,
+        "unresolved": 19,
+        "unresolved_ratio": 0.00811965811965812,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 247
+      },
+      {
+        "actor_pixels": 1820,
+        "prop_pixels": 496,
+        "unresolved": 17,
+        "unresolved_ratio": 0.007286755250750107,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1820,
+        "prop_pixels": 495,
+        "unresolved": 18,
+        "unresolved_ratio": 0.007715387912558937,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1821,
+        "prop_pixels": 494,
+        "unresolved": 17,
+        "unresolved_ratio": 0.007289879931389366,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1821,
+        "prop_pixels": 494,
+        "unresolved": 16,
+        "unresolved_ratio": 0.006864006864006864,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1821,
+        "prop_pixels": 495,
+        "unresolved": 16,
+        "unresolved_ratio": 0.00686106346483705,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1823,
+        "prop_pixels": 496,
+        "unresolved": 16,
+        "unresolved_ratio": 0.006852248394004282,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1821,
+        "prop_pixels": 492,
+        "unresolved": 16,
+        "unresolved_ratio": 0.006869901245169601,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1821,
+        "prop_pixels": 493,
+        "unresolved": 16,
+        "unresolved_ratio": 0.0068669527896995704,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1834,
+        "prop_pixels": 492,
+        "unresolved": 7,
+        "unresolved_ratio": 0.0030004286326618087,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 248
+      },
+      {
+        "actor_pixels": 1835,
+        "prop_pixels": 494,
+        "unresolved": 8,
+        "unresolved_ratio": 0.0034231921266581087,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 0
+      },
+      {
+        "actor_pixels": 1836,
+        "prop_pixels": 495,
+        "unresolved": 8,
+        "unresolved_ratio": 0.003420265070542967,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 182
+      },
+      {
+        "actor_pixels": 1836,
+        "prop_pixels": 496,
+        "unresolved": 8,
+        "unresolved_ratio": 0.003418803418803419,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 182
+      },
+      {
+        "actor_pixels": 1833,
+        "prop_pixels": 496,
+        "unresolved": 11,
+        "unresolved_ratio": 0.004700854700854701,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 182
+      },
+      {
+        "actor_pixels": 1826,
+        "prop_pixels": 497,
+        "unresolved": 5,
+        "unresolved_ratio": 0.002147766323024055,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 182
+      },
+      {
+        "actor_pixels": 1789,
+        "prop_pixels": 499,
+        "unresolved": 4,
+        "unresolved_ratio": 0.0017452006980802793,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 183
+      },
+      {
+        "actor_pixels": 1725,
+        "prop_pixels": 498,
+        "unresolved": 3,
+        "unresolved_ratio": 0.0013477088948787063,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 183
+      },
+      {
+        "actor_pixels": 1725,
+        "prop_pixels": 499,
+        "unresolved": 3,
+        "unresolved_ratio": 0.001347103726986978,
+        "endpoint_iou": null,
+        "contact": "unknown",
+        "static_writes": 183
+      },
+      {
+        "actor_pixels": 1724,
+        "prop_pixels": 503,
+        "unresolved": 30,
+        "unresolved_ratio": 0.01329198050509526,
+        "endpoint_iou": [
+          0.9971014492753624,
+          0.9502982107355865
+        ],
+        "contact": "unknown",
+        "static_writes": 175
+      }
+    ]
+  },
+  "reasons": [],
+  "kinematic_reconstruction": {
+    "applied_to_measured_tracks": false,
+    "visible_region_fidelity": {
+      "mean_vt_iou": 1.0,
+      "min_vt_iou": 1.0,
+      "mean_vt_mae": 0.0,
+      "vt_iou_per_frame": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "vt_mae_per_frame": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "occlusion_coverage": {
+      "added_occluded_coverage_px_total": 0,
+      "added_occluded_coverage_per_frame": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "candidate_added_occluded_coverage_px_total": 0,
+      "recovery_accuracy": "unknown",
+      "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy."
+    },
+    "recomposited_coupling_delta": {
+      "old_detach_gt2": 0,
+      "new_detach_gt2": 0,
+      "delta_detach_gt2": 0,
+      "old_pen_gt2": 0,
+      "new_pen_gt2": 0,
+      "delta_pen_gt2": 0,
+      "old_max_gap_px": null,
+      "new_max_gap_px": null,
+      "delta_max_gap_px": 0,
+      "old_bg_intrusion_px_total": 0,
+      "new_bg_intrusion_px_total": 0,
+      "delta_bg_intrusion_px": 0,
+      "coupling_regression": false
+    },
+    "actor_cross_entity_pre_quant": {
+      "measured_before_quantization": true,
+      "palette_tolerance": 32.0,
+      "total_pixels": 44772,
+      "total_allowed": 44456,
+      "total_cross_entity": 52,
+      "total_out_of_palette": 264,
+      "cross_entity_rate": 0.001161,
+      "per_frame": [
+        {
+          "pixels": 1722,
+          "allowed": 1718,
+          "cross_entity": 0,
+          "out_of_palette": 4,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1722,
+          "allowed": 1717,
+          "cross_entity": 1,
+          "out_of_palette": 4,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1723,
+          "allowed": 1720,
+          "cross_entity": 0,
+          "out_of_palette": 3,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1724,
+          "allowed": 1721,
+          "cross_entity": 0,
+          "out_of_palette": 3,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1724,
+          "allowed": 1720,
+          "cross_entity": 1,
+          "out_of_palette": 3,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1820,
+          "allowed": 1807,
+          "cross_entity": 1,
+          "out_of_palette": 12,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1823,
+          "allowed": 1800,
+          "cross_entity": 3,
+          "out_of_palette": 20,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1819,
+          "allowed": 1798,
+          "cross_entity": 2,
+          "out_of_palette": 19,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1818,
+          "allowed": 1802,
+          "cross_entity": 2,
+          "out_of_palette": 14,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1818,
+          "allowed": 1792,
+          "cross_entity": 4,
+          "out_of_palette": 22,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1818,
+          "allowed": 1792,
+          "cross_entity": 4,
+          "out_of_palette": 22,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1818,
+          "allowed": 1791,
+          "cross_entity": 4,
+          "out_of_palette": 23,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1822,
+          "allowed": 1795,
+          "cross_entity": 4,
+          "out_of_palette": 23,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1820,
+          "allowed": 1798,
+          "cross_entity": 3,
+          "out_of_palette": 19,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1820,
+          "allowed": 1797,
+          "cross_entity": 2,
+          "out_of_palette": 21,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1834,
+          "allowed": 1823,
+          "cross_entity": 3,
+          "out_of_palette": 8,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1835,
+          "allowed": 1828,
+          "cross_entity": 2,
+          "out_of_palette": 5,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1836,
+          "allowed": 1830,
+          "cross_entity": 1,
+          "out_of_palette": 5,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1835,
+          "allowed": 1829,
+          "cross_entity": 1,
+          "out_of_palette": 5,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1833,
+          "allowed": 1827,
+          "cross_entity": 1,
+          "out_of_palette": 5,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1826,
+          "allowed": 1818,
+          "cross_entity": 3,
+          "out_of_palette": 5,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1789,
+          "allowed": 1780,
+          "cross_entity": 3,
+          "out_of_palette": 6,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1725,
+          "allowed": 1718,
+          "cross_entity": 3,
+          "out_of_palette": 4,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1725,
+          "allowed": 1717,
+          "cross_entity": 4,
+          "out_of_palette": 4,
+          "disallowed_new": 0,
+          "unassigned": 0
+        },
+        {
+          "pixels": 1723,
+          "allowed": 1718,
+          "cross_entity": 0,
+          "out_of_palette": 5,
+          "disallowed_new": 0,
+          "unassigned": 0
+        }
+      ]
+    },
+    "fallback_audit": {
+      "mode": "sam_fallback",
+      "fallback_reason": "in_place_no_kinematics",
+      "motion": "in_place",
+      "theta_path": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "oom_frames": [],
+      "max_consec_oom": 0,
+      "bridged_low_obs_frames": [],
+      "max_consec_low_obs": 0,
+      "attachments_applied_in_midframes": [],
+      "surface_reference_used_in_midframes": false
+    },
+    "signal_purification": {
+      "frames": 25,
+      "l1_shift_xy_px": [
+        0,
+        0
+      ],
+      "upload_background": [
+        255,
+        0,
+        255
+      ],
+      "upload_tolerance": 40,
+      "adaptive_separated_frames": 2,
+      "drift_frames": 3,
+      "holes_punched_hd_total": 1400,
+      "sam_actor_holes_punched_hd_total": 2,
+      "sam_prop_holes_punched_hd_total": 420,
+      "unmix_punched_hd_total": 1344,
+      "unmix_despilled_hd_total": 27607,
+      "medoid_enabled": true,
+      "per_frame": [
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            255,
+            4,
+            252
+          ],
+          "observed_safe_tolerance": 40,
+          "observed_border_support": 1.0,
+          "background_used": [
+            255,
+            4,
+            252
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "observed_border_adaptive",
+          "adaptive_status": "separated",
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false,
+          "drift_rgb_max": 4,
+          "holes_punched_hd": 514,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 153,
+          "rim_px": 6571,
+          "unmix_punched_hd": 616,
+          "unmix_despilled_hd": 5736,
+          "unmix_skipped_hd": 219,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2197,
+            "actor": 1611,
+            "prop": 424
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            131,
+            48,
+            54
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.458333,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6281,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 840,
+          "unmix_skipped_hd": 5441,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2122,
+            "actor": 1655,
+            "prop": 467
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            133,
+            50,
+            52
+          ],
+          "observed_safe_tolerance": 6,
+          "observed_border_support": 0.682292,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6288,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 784,
+          "unmix_skipped_hd": 5504,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2118,
+            "actor": 1653,
+            "prop": 465
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            135,
+            50,
+            52
+          ],
+          "observed_safe_tolerance": 7,
+          "observed_border_support": 0.533854,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6291,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 735,
+          "unmix_skipped_hd": 5556,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2114,
+            "actor": 1651,
+            "prop": 463
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            134,
+            51,
+            53
+          ],
+          "observed_safe_tolerance": 7,
+          "observed_border_support": 0.46875,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6308,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 675,
+          "unmix_skipped_hd": 5633,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2113,
+            "actor": 1651,
+            "prop": 462
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            130,
+            51,
+            52
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.419271,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6593,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 629,
+          "unmix_skipped_hd": 5964,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2171,
+            "actor": 1726,
+            "prop": 445
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            130,
+            51,
+            52
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.416667,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6556,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 519,
+          "unmix_skipped_hd": 6037,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2180,
+            "actor": 1726,
+            "prop": 454
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            130,
+            51,
+            52
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.398438,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6572,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 535,
+          "unmix_skipped_hd": 6037,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2177,
+            "actor": 1721,
+            "prop": 455
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            130,
+            51,
+            52
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.398438,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6583,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 536,
+          "unmix_skipped_hd": 6047,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2176,
+            "actor": 1720,
+            "prop": 455
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            129,
+            50,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.375,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6580,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 560,
+          "unmix_skipped_hd": 6020,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2177,
+            "actor": 1722,
+            "prop": 454
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            129,
+            50,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.375,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6559,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 554,
+          "unmix_skipped_hd": 6005,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2177,
+            "actor": 1722,
+            "prop": 454
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            129,
+            50,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.372396,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6567,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 552,
+          "unmix_skipped_hd": 6015,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2176,
+            "actor": 1721,
+            "prop": 454
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            129,
+            50,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.377604,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6577,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 554,
+          "unmix_skipped_hd": 6023,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2179,
+            "actor": 1723,
+            "prop": 455
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            127,
+            51,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.395833,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6587,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 546,
+          "unmix_skipped_hd": 6041,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2181,
+            "actor": 1724,
+            "prop": 456
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            127,
+            51,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.393229,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6558,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 562,
+          "unmix_skipped_hd": 5996,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2180,
+            "actor": 1722,
+            "prop": 455
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            127,
+            51,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.388021,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6568,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 604,
+          "unmix_skipped_hd": 5964,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2191,
+            "actor": 1732,
+            "prop": 456
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            127,
+            51,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.388021,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6546,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 654,
+          "unmix_skipped_hd": 5892,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2187,
+            "actor": 1735,
+            "prop": 450
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            127,
+            51,
+            49
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.393229,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6423,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 615,
+          "unmix_skipped_hd": 5808,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2191,
+            "actor": 1736,
+            "prop": 452
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            129,
+            49,
+            52
+          ],
+          "observed_safe_tolerance": 4,
+          "observed_border_support": 0.367188,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6389,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 614,
+          "unmix_skipped_hd": 5775,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2192,
+            "actor": 1734,
+            "prop": 455
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            131,
+            48,
+            52
+          ],
+          "observed_safe_tolerance": 5,
+          "observed_border_support": 0.380208,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6472,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 680,
+          "unmix_skipped_hd": 5792,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2199,
+            "actor": 1736,
+            "prop": 462
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            135,
+            47,
+            58
+          ],
+          "observed_safe_tolerance": 7,
+          "observed_border_support": 0.398438,
+          "background_used": [
+            255,
+            0,
+            255
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 0,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6530,
+          "unmix_punched_hd": 0,
+          "unmix_despilled_hd": 779,
+          "unmix_skipped_hd": 5751,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2199,
+            "actor": 1734,
+            "prop": 465
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            138,
+            46,
+            62
+          ],
+          "observed_safe_tolerance": 9,
+          "observed_border_support": 0.450521,
+          "background_used": [
+            138,
+            46,
+            62
+          ],
+          "tolerance_used": 9,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 193,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6298,
+          "unmix_punched_hd": 52,
+          "unmix_despilled_hd": 1136,
+          "unmix_skipped_hd": 5110,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2175,
+            "actor": 1708,
+            "prop": 467
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            139,
+            45,
+            65
+          ],
+          "observed_safe_tolerance": 9,
+          "observed_border_support": 0.460938,
+          "background_used": [
+            139,
+            45,
+            65
+          ],
+          "tolerance_used": 9,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 190,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6169,
+          "unmix_punched_hd": 44,
+          "unmix_despilled_hd": 1158,
+          "unmix_skipped_hd": 4967,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2117,
+            "actor": 1652,
+            "prop": 465
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            141,
+            44,
+            67
+          ],
+          "observed_safe_tolerance": 10,
+          "observed_border_support": 0.458333,
+          "background_used": [
+            141,
+            44,
+            67
+          ],
+          "tolerance_used": 10,
+          "background_used_source": "sam_union_fallback",
+          "adaptive_status": "low_separation",
+          "used_adaptive_key": false,
+          "witness_fallback_sam_union": true,
+          "drift_rgb_max": 188,
+          "holes_punched_hd": 0,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "rim_px": 6171,
+          "unmix_punched_hd": 38,
+          "unmix_despilled_hd": 1212,
+          "unmix_skipped_hd": 4921,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2119,
+            "actor": 1653,
+            "prop": 466
+          }
+        },
+        {
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "observed_border_rgb": [
+            254,
+            0,
+            254
+          ],
+          "observed_safe_tolerance": 40,
+          "observed_border_support": 1.0,
+          "background_used": [
+            254,
+            0,
+            254
+          ],
+          "tolerance_used": 40,
+          "background_used_source": "observed_border_adaptive",
+          "adaptive_status": "separated",
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 886,
+          "sam_actor_holes_punched_hd": 2,
+          "sam_prop_holes_punched_hd": 267,
+          "rim_px": 6779,
+          "unmix_punched_hd": 594,
+          "unmix_despilled_hd": 5838,
+          "unmix_skipped_hd": 347,
+          "band_px": 2,
+          "medoid_enabled": true,
+          "medoid_cells": {
+            "foreground": 2199,
+            "actor": 1621,
+            "prop": 441
+          }
+        }
+      ]
+    },
+    "actor_deflicker": {
+      "static_flicker_rate_before": 0.00987,
+      "static_flicker_rate_after": 0.004317,
+      "static_flips_before": 407,
+      "static_flips_after": 178,
+      "static_total_px": 41235,
+      "gate_rule_violation_px": 0,
+      "gate_rule_violation_rate": 0.0,
+      "gate_rule_denom_px": 964,
+      "hysteresis_holds_in_silhouette_motion_px": 0,
+      "silhouette_motion_denom_px": 729,
+      "silhouette_motion_hold_rate": 0.0,
+      "hysteresis_holds_px": 794,
+      "palette_colors": 20,
+      "total_estimated_shift_xy": [
+        0,
+        0
+      ],
+      "shifts": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ]
+      ]
+    }
+  }
+}

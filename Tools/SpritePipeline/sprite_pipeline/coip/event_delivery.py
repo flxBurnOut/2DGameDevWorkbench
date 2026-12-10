@@ -17,7 +17,7 @@ from . import dual_track as dual
 from .backends.tokenhub_video import boundary_foreground, resample_indices
 from .contracts import FileRef
 from .frame_ops import L1Budget
-from .kinematic_recovery import run_kinematic_recovery
+from .kinematic_recovery import purify_merged_sequence, run_kinematic_recovery
 from .sam_bridge import SamBridge
 from .stage_ops import visible_mask
 
@@ -74,8 +74,12 @@ def inspect_delivery(path: Path, *, playback=False):
             raster(get(ref))
         terminal = raster(get(manifest["P_S1"]))
         tracks = {}
+        comparators = {}
         preview = None
-        for role, key in (("actor","F_A"), ("prop","F_P"), ("merged","merged_comparator")):
+        roles = [("actor", "F_A"), ("prop", "F_P"), ("merged", "merged_comparator")]
+        if "raw_observed_comparator" in manifest:
+            roles.append(("raw_observed", "raw_observed_comparator"))
+        for role, key in roles:
             ref = manifest[key]
             if ref["path"] != role + "/manifest.json":
                 raise ValueError("轨道路径无效")
@@ -94,12 +98,20 @@ def inspect_delivery(path: Path, *, playback=False):
             gif = get(track["preview"], prefix)
             if role == "merged":
                 preview = gif
-            if playback and (role == "merged" or manifest["verdict"] == PASS):
-                tracks[role] = frames
+            if playback:
+                if role == "raw_observed":
+                    comparators["raw_observed"] = frames
+                elif role == "merged" or manifest["verdict"] == PASS:
+                    tracks[role] = frames
         if seen != set(archive.namelist()):
             raise ValueError("交互包包含未登记文件")
+        media = dict(tracks=tracks, terminal=terminal)
+        if comparators:
+            media["comparators"] = comparators
+        if "merged_source" in manifest:
+            media["merged_source"] = manifest["merged_source"]
         return dict(verdict=manifest["verdict"], stage=stage, applied_to_measured_tracks=False,
-                    sha256=sha256_file(path), verified_files=len(seen)), preview, dict(tracks=tracks, terminal=terminal)
+                    sha256=sha256_file(path), verified_files=len(seen)), preview, media
 
 
 def _count(mask):
@@ -154,11 +166,12 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
     sam_prop_masks = []
     for i, ref in enumerate(frames):
         with Image.open(BytesIO(ref.read_bytes(root))) as image:
+            hd_rgba = image.convert("RGBA")
+            hd_frames.append(hd_rgba)
             witness = boundary_foreground(image, tuple(matte["background"]), matte["tolerance"])
             if tracking:
                 masks = tracking.owner_masks(root, frame_index=i)
                 actor, prop = (tracking.grid.native_mask(masks[k]) for k in ("actor", "prop"))
-                hd_frames.append(image.convert("RGBA"))
                 sam_actor_masks.append(actor)
                 sam_prop_masks.append(prop)
             else:
@@ -191,6 +204,7 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
     legacy_gate_reasons = _gate_reasons(accounts[ACCOUNTS[-1]])
     delivered_tracks = tracks
     reasons = list(base_reasons) + list(legacy_gate_reasons)
+    recovery = None
     if tracking:
         recovery = run_kinematic_recovery(
             hd_frames,
@@ -202,6 +216,7 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             p0=p0,
             p1=p1,
             stationary=anchors.get("stationary"),
+            surface_reference=anchors.get("surface-reference"),
             kinematics=kinematics,
             base_background=tuple(matte["background"]),
             base_tolerance=matte["tolerance"],
@@ -214,7 +229,9 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             endpoint = (a0, p0) if i == 0 else (a1, p1) if i == len(recovered_layers)-1 else None
             delivery_metrics.append(dict(index=i, pts=pts[i], **_metrics(layers, endpoint)))
         v2_gate_reasons = _gate_reasons(delivery_metrics)
-        kinematic_audit = {k: v for k, v in recovery.items() if k != "layers"}
+        kinematic_audit = {
+            k: v for k, v in recovery.items() if k not in ("layers", "purified_foregrounds")
+        }
         kinematic_audit["delivery_metrics"] = delivery_metrics
         kinematic_audit["delivery_gate_reasons"] = v2_gate_reasons
         kinematic_audit["legacy_gate_reasons"] = legacy_gate_reasons
@@ -235,15 +252,53 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
                 "motion": (kinematics or {}).get("motion", "in_place"),
             },
         }
+    verdict = FALLBACK if reasons else PASS
     indices = resample_indices(pts, 8)
+    raw_observed_slots = [observed[i].foreground for i in indices]
+    if verdict == PASS:
+        playable_merged = [
+            Image.alpha_composite(delivered_tracks[i].prop, delivered_tracks[i].actor)
+            for i in indices
+        ]
+        merged_source = "recomposited_dual_tracks"
+    else:
+        if recovery is not None and "purified_foregrounds" in recovery:
+            purified_fgs = recovery["purified_foregrounds"]
+        else:
+            purified_fgs, sig_audit = purify_merged_sequence(
+                hd_frames,
+                alignment.l1_shift_xy_px,
+                a0=a0,
+                p0=p0,
+                p1=p1,
+                base_background=tuple(matte["background"]),
+                base_tolerance=matte["tolerance"],
+            )
+            kinematic_audit["signal_purification"] = sig_audit
+        playable_merged = [purified_fgs[i] for i in indices]
+        merged_source = "purified_merged_fallback"
+    kinematic_audit["package_verdict"] = verdict
+    kinematic_audit["merged_source"] = merged_source
     origin = a0.getbbox()[:2]
     finish = tuple(x+d for x,d in zip(origin, actor_delta))
     with TemporaryDirectory(dir=root) as temp:
         folder = Path(temp) / "tracks"
-        dual.export_dual_tracks(folder, [delivered_tracks[i] for i in indices], [observed[i].foreground for i in indices], p1,
-                                native_size=(native["width"],native["height"]), source_indices=indices,
-                                pts_seconds=[pts[i] for i in indices], fps=8., ground_y=ground,
-                                actor_origins=(origin, finish), sweep=sweep, verdict=FALLBACK if reasons else PASS)
+        dual.export_dual_tracks(
+            folder,
+            [delivered_tracks[i] for i in indices],
+            playable_merged,
+            p1,
+            native_size=(native["width"], native["height"]),
+            source_indices=indices,
+            pts_seconds=[pts[i] for i in indices],
+            fps=8.,
+            ground_y=ground,
+            actor_origins=(origin, finish),
+            sweep=sweep,
+            verdict=verdict,
+            raw_comparator=raw_observed_slots,
+            merged_source=merged_source,
+        )
         with ZipFile(folder.parent / "delivery.zip", "w", ZIP_DEFLATED) as z:
             for file in sorted(folder.rglob("*")):
                 if file.is_file():

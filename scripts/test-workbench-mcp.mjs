@@ -103,9 +103,10 @@ try {
     assert.equal(schema.maxItems, count);
     assert.equal(schema.items.type, 'integer');
   }
-  for (const field of ['amount_y', 'axis', 'tip_inset', 'base_on_top', 'attachments', 'surface_reference']) {
+  for (const field of ['amount_y', 'axis', 'tip_inset', 'base_on_top', 'attachments', 'surface_reference', 'approved_new_colors']) {
     assert.ok(Object.hasOwn(spec, field), `workbench_interaction_event spec missing ${field}`);
   }
+  assert.deepEqual(spec.side.enum, ['left', 'right', 'top', 'stage']);
   const roleEnum = listed.tools.find(t => t.name === 'workbench_interaction_event').inputSchema.properties.role.enum;
   assert.ok(roleEnum.includes('surface_reference'));
   assert.equal(

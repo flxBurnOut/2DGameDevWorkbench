@@ -1,0 +1,232 @@
+{
+  "heldout_occlusion": {
+    "stone_pressure_plate_25f": {
+      "mode": "parametric",
+      "added_occluded_coverage_px_total": 168,
+      "oracle": {
+        "frames": 25,
+        "occluded_gt_px": 168,
+        "occluded_pred_px": 168,
+        "occluded_missed_px": 0,
+        "occluded_false_fill_px": 0,
+        "occluded_iou": 1.0,
+        "occluded_texture_mae": 0.0,
+        "unoccluded_gt_px": 24130,
+        "unoccluded_tamper_px": 0,
+        "evaluated_handle_frames": 0,
+        "missing_handle_frames": 0,
+        "mean_handle_centroid_error_px": null,
+        "max_handle_centroid_error_px": null
+      }
+    },
+    "hinged_door_with_midframe_attachment": {
+      "mode": "parametric",
+      "attachments_applied_in_midframes": [
+        "handle"
+      ],
+      "surface_reference_used_in_midframes": true,
+      "added_occluded_coverage_px_total": 450,
+      "oracle": {
+        "frames": 6,
+        "occluded_gt_px": 450,
+        "occluded_pred_px": 450,
+        "occluded_missed_px": 30,
+        "occluded_false_fill_px": 30,
+        "occluded_iou": 0.875,
+        "occluded_texture_mae": 5.6508,
+        "unoccluded_gt_px": 1302,
+        "unoccluded_tamper_px": 192,
+        "evaluated_handle_frames": 6,
+        "missing_handle_frames": 0,
+        "mean_handle_centroid_error_px": 1.3333,
+        "max_handle_centroid_error_px": 3.0
+      },
+      "adversarial_negative_controls": {
+        "shift_0_plus2px": {
+          "frames": 6,
+          "occluded_gt_px": 450,
+          "occluded_pred_px": 510,
+          "occluded_missed_px": 30,
+          "occluded_false_fill_px": 90,
+          "occluded_iou": 0.777778,
+          "occluded_texture_mae": 10.7937,
+          "unoccluded_gt_px": 1302,
+          "unoccluded_tamper_px": 542,
+          "evaluated_handle_frames": 6,
+          "missing_handle_frames": 0,
+          "mean_handle_centroid_error_px": 2.5831,
+          "max_handle_centroid_error_px": 3.6056
+        },
+        "deleted_handle": {
+          "frames": 6,
+          "occluded_gt_px": 450,
+          "occluded_pred_px": 450,
+          "occluded_missed_px": 30,
+          "occluded_false_fill_px": 30,
+          "occluded_iou": 0.875,
+          "occluded_texture_mae": 5.4444,
+          "unoccluded_gt_px": 1302,
+          "unoccluded_tamper_px": 192,
+          "evaluated_handle_frames": 6,
+          "missing_handle_frames": 6,
+          "mean_handle_centroid_error_px": null,
+          "max_handle_centroid_error_px": null
+        },
+        "wrong_color_occluded_fill": {
+          "frames": 6,
+          "occluded_gt_px": 450,
+          "occluded_pred_px": 450,
+          "occluded_missed_px": 30,
+          "occluded_false_fill_px": 30,
+          "occluded_iou": 0.875,
+          "occluded_texture_mae": 88.4444,
+          "unoccluded_gt_px": 1302,
+          "unoccluded_tamper_px": 192,
+          "evaluated_handle_frames": 6,
+          "missing_handle_frames": 4,
+          "mean_handle_centroid_error_px": 1.0,
+          "max_handle_centroid_error_px": 2.0
+        }
+      }
+    }
+  },
+  "known_trajectory_ghosting": {
+    "delta_motion": 0.045,
+    "delta_hyst": 0.022,
+    "tau_max": 0.12,
+    "low_contrast_pair_oklab": 0.04321,
+    "regimes": {
+      "slow_creep": {
+        "instantaneous": {
+          "frames": 10,
+          "moving_denom_px": 72,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "static_denom_px": 2112,
+          "static_flicker_px": 324,
+          "static_flicker_rate": 0.153409,
+          "static_color_error_px": 180
+        },
+        "motion_gated": {
+          "frames": 10,
+          "moving_denom_px": 72,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "static_denom_px": 2112,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0
+        },
+        "deflicker_internal": {
+          "gate_rule_violation_px": 0,
+          "hysteresis_holds_px": 180,
+          "hysteresis_holds_in_silhouette_motion_px": 0,
+          "silhouette_motion_denom_px": 14
+        }
+      },
+      "fast_arm_swing": {
+        "instantaneous": {
+          "frames": 8,
+          "moving_denom_px": 120,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "static_denom_px": 1125,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0
+        },
+        "motion_gated": {
+          "frames": 8,
+          "moving_denom_px": 120,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "static_denom_px": 1125,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0
+        },
+        "deflicker_internal": {
+          "gate_rule_violation_px": 0,
+          "hysteresis_holds_px": 0,
+          "hysteresis_holds_in_silhouette_motion_px": 0,
+          "silhouette_motion_denom_px": 39
+        }
+      },
+      "disocclusion_reappear": {
+        "instantaneous": {
+          "frames": 9,
+          "moving_denom_px": 60,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "static_denom_px": 1860,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0
+        },
+        "motion_gated": {
+          "frames": 9,
+          "moving_denom_px": 60,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "static_denom_px": 1860,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0
+        },
+        "deflicker_internal": {
+          "gate_rule_violation_px": 0,
+          "hysteresis_holds_px": 0,
+          "hysteresis_holds_in_silhouette_motion_px": 0,
+          "silhouette_motion_denom_px": 0
+        }
+      },
+      "low_contrast_boundary": {
+        "instantaneous": {
+          "frames": 8,
+          "moving_denom_px": 140,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "static_denom_px": 1550,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0
+        },
+        "motion_gated": {
+          "frames": 8,
+          "moving_denom_px": 140,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "static_denom_px": 1550,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0
+        },
+        "deflicker_internal": {
+          "gate_rule_violation_px": 0,
+          "hysteresis_holds_px": 0,
+          "hysteresis_holds_in_silhouette_motion_px": 0,
+          "silhouette_motion_denom_px": 12
+        }
+      }
+    },
+    "stale_hold_negative_control": {
+      "frames": 10,
+      "moving_denom_px": 72,
+      "moving_color_error_px": 72,
+      "stale_color_lag_px": 60,
+      "stale_color_lag_rate": 0.833333,
+      "static_denom_px": 2112,
+      "static_flicker_px": 64,
+      "static_flicker_rate": 0.030303,
+      "static_color_error_px": 0
+    }
+  }
+}

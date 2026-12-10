@@ -23,7 +23,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-REPO = Path("/Users/lzy/Documents/Vibe coding project/2DGameDevWorkbench")
+import os
+REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "Tools" / "SpritePipeline"))
 
 from pixel_prop.quantize import oklab
@@ -32,8 +33,8 @@ from sprite_pipeline.coip.dual_track import calibrate_stage, measure_visible, pr
 from sprite_pipeline.coip.frame_ops import L1Budget
 from sprite_pipeline.coip.gates import palette as extract_palette
 
-ARCHIVE = Path("/Users/lzy/Downloads/COIP-all-art")
-OUT = Path("/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c")
+ARCHIVE = Path(os.environ.get("COIP_ARCHIVE_ROOT", "COIP-all-art"))
+OUT = Path(__file__).resolve().parent / "exp_c"
 OUT.mkdir(parents=True, exist_ok=True)
 
 

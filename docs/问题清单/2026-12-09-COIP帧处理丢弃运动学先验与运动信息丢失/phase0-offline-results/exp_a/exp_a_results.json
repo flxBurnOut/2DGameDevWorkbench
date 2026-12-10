@@ -34,7 +34,7 @@
       473,
       481
     ],
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_a/lantern_2101_compare.png"
+    "board": "phase0-offline-results/exp_a/lantern_2101_compare.png"
   },
   {
     "case": "lantern-2102",
@@ -71,7 +71,7 @@
       478,
       484
     ],
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_a/lantern_2102_compare.png"
+    "board": "phase0-offline-results/exp_a/lantern_2102_compare.png"
   },
   {
     "case": "lantern-2103",
@@ -108,7 +108,7 @@
       478,
       484
     ],
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_a/lantern_2103_compare.png"
+    "board": "phase0-offline-results/exp_a/lantern_2103_compare.png"
   },
   {
     "case": "lever-push-2101",
@@ -145,6 +145,6 @@
       237,
       246
     ],
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_a/lever_push_2101_compare.png"
+    "board": "phase0-offline-results/exp_a/lever_push_2101_compare.png"
   }
 ]

@@ -553,9 +553,17 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
                        independent_terminal: Image.Image, *, native_size: Size, source_indices: Sequence[int],
                        pts_seconds: Sequence[float], fps: float, ground_y: int,
                        actor_origins: tuple[tuple[int,int], tuple[int,int]], sweep: Image.Image,
-                       verdict: Literal["PASS_DUAL_TRACK","FALLBACK_MERGED"]) -> Path:
-    """Atomically publish the four-part contract and its independently recorded merged comparator.
+                       verdict: Literal["PASS_DUAL_TRACK","FALLBACK_MERGED"],
+                       raw_comparator: Sequence[Image.Image] | None = None,
+                       merged_source: Literal[
+                           "recomposited_dual_tracks",
+                           "purified_merged_fallback",
+                           "legacy_observed_foreground",
+                       ] | None = None) -> Path:
+    """Atomically publish the four-part contract and its verdict-faithful merged track.
     PTS and indices address the original video, including repeated delivery slots.
+    Optional ``raw_comparator`` retains raw unpurified foreground observation separately
+    for audit comparison without replacing ``merged_comparator`` or ``preview.gif``.
     """
     size = independent_terminal.size
     if (independent_terminal.mode!="RGBA" or not tracks or not 0 < fps <= 240
@@ -569,6 +577,15 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
             or any((a==b)!=(t==u) for a,b,t,u in zip(source_indices,source_indices[1:],pts_seconds,pts_seconds[1:]))
             or any(im.mode!="RGBA" or im.size!=size for row,im0 in zip(tracks,merged) for im in (row.actor,row.prop,im0))):
         raise ValueError("tracks, independent endpoint and playback clock must share one stage")
+    if raw_comparator is not None:
+        if len(raw_comparator) != len(tracks) or any(im.mode != "RGBA" or im.size != size for im in raw_comparator):
+            raise ValueError("raw comparator frames must share the stage size and RGBA mode")
+    if merged_source is not None and merged_source not in (
+        "recomposited_dual_tracks",
+        "purified_merged_fallback",
+        "legacy_observed_foreground",
+    ):
+        raise ValueError("invalid merged_source")
     _binary(sweep,size)
     def encode(im):
         buf = BytesIO()
@@ -579,7 +596,14 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
     with TemporaryDirectory(prefix=".dual-",dir=target.parent) as tmp:
         pkg = Path(tmp)/"package"
         playbacks = {}
-        for key,ims in (("actor",(r.actor for r in tracks)),("prop",(r.prop for r in tracks)),("merged",merged)):
+        role_streams: list[tuple[str, Any]] = [
+            ("actor", (r.actor for r in tracks)),
+            ("prop", (r.prop for r in tracks)),
+            ("merged", merged),
+        ]
+        if raw_comparator is not None:
+            role_streams.append(("raw_observed", raw_comparator))
+        for key,ims in role_streams:
             files = write_sprite_files(pkg/key,(encode(im) for im in ims),fps)
             playback = dict(format="coip-role-playback-v1",role=key,width=size[0],height=size[1],fps=fps,**files)
             path = pkg/key/"manifest.json"
@@ -605,6 +629,10 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
                         merged_comparator=playbacks["merged"],uncertainty=masks,
                         P_S1=FileRef.capture(pkg,pkg/"prop-terminal.png").model_dump(),
                         S=FileRef.capture(pkg,pkg/"stage.json").model_dump(),applied_to_measured_tracks=False)
+        if raw_comparator is not None:
+            manifest["raw_observed_comparator"] = playbacks["raw_observed"]
+        if merged_source is not None:
+            manifest["merged_source"] = merged_source
         (pkg/"manifest.json").write_text(json.dumps(manifest,indent=2,allow_nan=False)+"\n",encoding="utf8")
         if target.exists():
             raise FileExistsError("choose a new delivery directory")

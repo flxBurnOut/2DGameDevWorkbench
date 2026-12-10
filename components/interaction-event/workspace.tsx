@@ -396,6 +396,7 @@ export function EventWorkspace() {
                   terminal: null,
                   surface_reference: null,
                   attachments: null,
+                  approved_new_colors: null,
                 }
               : {}),
           });
@@ -588,6 +589,7 @@ export function EventWorkspace() {
                           tip_inset: 0,
                           surface_reference: null,
                           attachments: null,
+                          approved_new_colors: null,
                         })
                       }
                     >
@@ -653,6 +655,8 @@ export function EventWorkspace() {
                         >
                           <option value="left">左侧</option>
                           <option value="right">右侧</option>
+                          <option value="top">上方</option>
+                          <option value="stage">原画布配准</option>
                         </select>
                       </label>
                       <label>
@@ -735,6 +739,48 @@ export function EventWorkspace() {
                       )}
                     {draft.motion === 'hinge_swing' && (
                       <div className="ev-refs">{card('surface_reference')}</div>
+                    )}
+                    {draft.motion !== 'in_place' && (
+                      <>
+                        <div className="ev-refs">{card('terminal')}</div>
+                        {draft.terminal && (
+                          <label className="ev-line">
+                            允许局部改色（#RRGGBB，逗号分隔）
+                            <input
+                              type="text"
+                              placeholder="#b66620, #da8a2a, #f2b844"
+                              value={(draft.approved_new_colors || [])
+                                .map(
+                                  ([r, g, b]) =>
+                                    '#' +
+                                    [r, g, b]
+                                      .map((v) => v.toString(16).padStart(2, '0'))
+                                      .join(''),
+                                )
+                                .join(', ')}
+                              onChange={(e) => {
+                                const parsed = e.target.value
+                                  .split(/[,\s]+/)
+                                  .map((s) => s.trim())
+                                  .filter((s) => /^#[0-9a-fA-F]{6}$/.test(s))
+                                  .map(
+                                    (s) =>
+                                      [
+                                        parseInt(s.slice(1, 3), 16),
+                                        parseInt(s.slice(3, 5), 16),
+                                        parseInt(s.slice(5, 7), 16),
+                                      ] as [number, number, number],
+                                  );
+                                edit({
+                                  approved_new_colors: parsed.length
+                                    ? parsed
+                                    : null,
+                                });
+                              }}
+                            />
+                          </label>
+                        )}
+                      </>
                     )}
                     {['rotate_2d', 'hinge_swing'].includes(draft.motion) &&
                       art.prop && (

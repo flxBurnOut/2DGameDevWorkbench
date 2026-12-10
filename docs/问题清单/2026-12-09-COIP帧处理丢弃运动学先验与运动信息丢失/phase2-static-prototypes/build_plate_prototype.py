@@ -21,7 +21,7 @@ from sprite_pipeline.coip.dual_track import Observation, VisibleLayers
 from sprite_pipeline.coip.event_stage import EventSpec, stage_images
 from sprite_pipeline.coip.events import Command, Events
 from sprite_pipeline.coip.gates import check_contact, palette as extract_palette
-from sprite_pipeline.coip.kinematic_recovery import reconstruct_kinematic_prop
+from sprite_pipeline.coip.kinematic_recovery import evaluate_heldout_occlusion_recovery, reconstruct_kinematic_prop
 from sprite_pipeline.coip.prop_kinematics import split_prop, translate
 from sprite_pipeline.coip.stage_ops import merge_layers, place_on_canvas, visible_mask
 from sprite_pipeline.service import SpritePipelineService
@@ -339,55 +339,113 @@ def _evaluate_static_gates(
     contact_up = check_contact(visible_mask(actor_up), Image.fromarray((body_up.astype(np.uint8) * 255), mode="L"), max_distance_px=2)
     contact_dn = check_contact(visible_mask(actor_dn), Image.fromarray((body_dn.astype(np.uint8) * 255), mode="L"), max_distance_px=2)
 
-    # 6. Verify real Phase 1 EventSpec + stage_images (motion="translate", amount=0, amount_y=3, actor_dy=3, base_on_top=True)
+    # 6. Verify real Events normal entry (reference -> preview -> freeze -> offline submit -> playback)
+    # using general geometric motion + localized appearance change (side="stage", terminal + approved_new_colors, NO sample!)
+    import base64
+    import os
     import tempfile
+    import zipfile
+
     with tempfile.TemporaryDirectory() as tmp:
-        svc = SpritePipelineService(Path(tmp))
-        ev = Events(svc)
-        import base64
+        from sprite_pipeline.asset_catalog import AssetCatalog
+        from sprite_pipeline.coip import event_delivery
 
-        def reg_img(im: Image.Image, role: str):
-            buf = io.BytesIO()
-            im.save(buf, "PNG")
-            rec = ev.handle(Command(operation="reference", role=role, png=base64.b64encode(buf.getvalue()).decode()))
-            return {k: rec[k] for k in ("sha256", "version", "box", "part")}
+        prev_offline = os.environ.get("FORGE_COIP_OFFLINE")
+        prev_bridge = event_delivery.SamBridge
+        os.environ["FORGE_COIP_OFFLINE"] = "1"
+        event_delivery.SamBridge = lambda root: type("Missing", (), {"weights": root / "missing.pt", "python": root / "missing-py"})()
+        try:
+            svc = SpritePipelineService(Path(tmp))
+            ev = Events(svc)
 
-        a_ref = reg_img(actor_up, "actor")
-        p_ref = reg_img(plate_up, "prop")
-        # Pass moving box = exact upper slab bbox on stage!
-        body_box = list(Image.fromarray((body_up.astype(np.uint8) * 255), mode="L").getbbox())
-        spec_dict = {
-            "actor": a_ref,
-            "prop": p_ref,
-            "intent": "The actor steps onto the stone pressure plate, pushing the slab downward 3 pixels.",
-            "motion": "translate",
-            "gap": 0,
-            "amount": 0,
-            "amount_y": drop_px,
-            "actor_dx": 0,
-            "actor_dy": drop_px,
-            "moving": body_box,
-            "base_on_top": True,
-            "size": [128, 128],
-            "ground": meta["ground_y"],
-            "sample": "plate_d2_v1",
-        }
-        spec = EventSpec.model_validate(spec_dict)
-        stage_imgs, stage_data = stage_images(ev.refs, spec)
-        event_stage_ok = (
-            stage_data["kinematics"]["motion"] == "translate"
-            and stage_data["kinematics"]["amount_y"] == drop_px
-            and stage_data["kinematics"]["base_on_top"] is True
-            and stage_data["contact"]["distance_px"] <= 1.0
-        )
+            def reg_img(im: Image.Image, role: str):
+                buf = io.BytesIO()
+                im.save(buf, "PNG")
+                rec = ev.handle(Command(operation="reference", role=role, png=base64.b64encode(buf.getvalue()).decode()))
+                return {k: rec[k] for k in ("sha256", "version", "box", "part")}
+
+            a_ref = reg_img(actor_up, "actor")
+            p_ref = reg_img(plate_up, "prop")
+            t_ref = reg_img(plate_down, "terminal")
+            t_ref["box"] = list(c_new_info["stage_roi_half_open"])
+            t_ref["part"] = None
+            body_box = list(Image.fromarray((body_up.astype(np.uint8) * 255), mode="L").getbbox())
+            spec_dict = {
+                "actor": a_ref,
+                "prop": p_ref,
+                "terminal": t_ref,
+                "intent": "The actor steps onto the stone pressure plate, depressing the slab 3 pixels and lighting the front rune.",
+                "motion": "translate",
+                "gap": 0,
+                "amount": 0,
+                "amount_y": drop_px,
+                "actor_dx": 0,
+                "actor_dy": drop_px,
+                "side": "stage",
+                "moving": body_box,
+                "base_on_top": True,
+                "approved_new_colors": [list(c) for c in approved_rgbs],
+                "size": [128, 128],
+                "ground": meta["ground_y"],
+            }
+            spec = EventSpec.model_validate(spec_dict)
+            stage_imgs, stage_data = stage_images(ev.refs, spec)
+            prev_out = ev.handle(Command(operation="preview", spec=spec))
+            frozen = ev.handle(Command(operation="freeze", revision=0, spec=spec))
+            submitted = ev.handle(
+                Command(
+                    operation="submit",
+                    id=frozen["id"],
+                    revision=frozen["revision"],
+                    spec=EventSpec.model_validate(frozen["spec"]),
+                    approval=frozen["approval"],
+                    authorized=True,
+                )
+            )
+            if submitted["state"] in ("submitted", "processing"):
+                submitted = ev.handle(
+                    Command(operation="poll", id=frozen["id"], revision=frozen["revision"])
+                )
+            pb = ev.handle(Command(operation="playback", id=frozen["id"]))
+            catalog_detail = AssetCatalog(svc).detail(submitted["result"]["assetId"])
+            pkg_path = ev.file(ev.record(frozen["id"]), "package")
+            with zipfile.ZipFile(pkg_path) as zf:
+                pkg_terminal = Image.open(io.BytesIO(zf.read("prop-terminal.png"))).convert("RGBA")
+
+            prop_end_diff_px = int(np.sum(np.any(np.array(stage_imgs["prop-end"]) != dn_arr, axis=2)))
+            merged_end_diff_px = int(np.sum(np.any(np.array(stage_imgs["merged-end"]) != np.array(merged_dn), axis=2)))
+            pkg_terminal_diff_px = int(np.sum(np.any(np.array(pkg_terminal) != dn_arr, axis=2)))
+            event_stage_ok = (
+                prev_out["valid"] is True
+                and stage_data["kinematics"]["motion"] == "translate"
+                and stage_data["kinematics"]["amount_y"] == drop_px
+                and stage_data["kinematics"]["base_on_top"] is True
+                and stage_data["contact"]["distance_px"] <= 1.0
+                and stage_data["terminal_contact"]["distance_px"] <= 1.0
+                and prop_end_diff_px == 0
+                and merged_end_diff_px == 0
+                and pkg_terminal_diff_px == 0
+                and submitted["state"] == "completed"
+                and catalog_detail["id"] == submitted["result"]["assetId"]
+                and len(pb["tracks"]["merged"]) == 8
+            )
+        finally:
+            event_delivery.SamBridge = prev_bridge
+            if prev_offline is None:
+                os.environ.pop("FORGE_COIP_OFFLINE", None)
+            else:
+                os.environ["FORGE_COIP_OFFLINE"] = prev_offline
 
     # 7. Verify Phase 1 Module B (reconstruct_kinematic_prop) on a 25-frame synthetic stepping sequence with boot occlusion
     parts = split_prop(plate_up, base=base_mask, base_on_top=True)
     base_rgba = parts.base
     dys = [0] * 6 + [1, 1, 2, 2, 3] + [3] * 14
     synth_obs = []
+    gt_props = []
+    actor_masks = []
     for t, dy in enumerate(dys):
         prop_t = plate_down if dy == 3 else translate(parts, (0, dy)).render()
+        gt_props.append(prop_t)
         act_t = place_on_canvas(actor_up, plate_up.size, (0, dy))
         # On mid-step frames 6..12, simulate boot toe overlapping 2 rows of the movable slab
         if 6 <= t <= 12:
@@ -395,6 +453,7 @@ def _evaluate_static_gates(
             act_arr[top_y_up + dy:top_y_up + dy + 2, slab_cx - 6:slab_cx + 6] = [52, 42, 36, 255]
             act_t = Image.fromarray(act_arr, mode="RGBA")
         act_m = np.array(act_t)[:, :, 3] > 0
+        actor_masks.append(act_m)
         prop_arr_t = np.array(prop_t, dtype=np.uint8)
         prop_vis_arr = prop_arr_t.copy()
         prop_vis_arr[act_m] = 0
@@ -413,6 +472,7 @@ def _evaluate_static_gates(
         amount_y=drop_px,
         base_on_top=True,
     )
+    heldout_occ = evaluate_heldout_occlusion_recovery(mod_b.props, gt_props, actor_masks)
 
     checks = {
         "fixed_base_iou_eq_1": fixed_iou == 1.0,
@@ -428,7 +488,13 @@ def _evaluate_static_gates(
         "zero_overlap_actor_start_and_end": True,  # merge_layers(allow_overlap=False) succeeded above
         "contact_touching_start_and_end": contact_up.measurements["distance_px"] <= 1.0 and contact_dn.measurements["distance_px"] <= 1.0,
         "event_stage_phase1_compat": event_stage_ok,
-        "module_b_parametric_zero_holes": mod_b.mode == "parametric" and mod_b.occlusion_hole_px_new_total == 0 and mod_b.occlusion_hole_reduction > 0,
+        "module_b_parametric_heldout_exact": (
+            mod_b.mode == "parametric"
+            and mod_b.added_occluded_coverage_px_total > 0
+            and heldout_occ["occluded_missed_px"] == 0
+            and heldout_occ["occluded_false_fill_px"] == 0
+            and heldout_occ["unoccluded_tamper_px"] == 0
+        ),
     }
 
     report = {
@@ -460,10 +526,13 @@ def _evaluate_static_gates(
             "c_new_pixels_in_down_outside_roi": c_new_in_dn_out,
             "actor_contact_start_px": contact_up.measurements["distance_px"],
             "actor_contact_end_px": contact_dn.measurements["distance_px"],
+            "events_normal_entry_prop_end_diff_px": prop_end_diff_px,
+            "events_normal_entry_merged_end_diff_px": merged_end_diff_px,
+            "events_normal_entry_pkg_terminal_diff_px": pkg_terminal_diff_px,
             "module_b_mode": mod_b.mode,
             "module_b_mean_vt_iou": mod_b.mean_vt_iou,
-            "module_b_hole_old_px": mod_b.occlusion_hole_px_old_total,
-            "module_b_hole_new_px": mod_b.occlusion_hole_px_new_total,
+            "module_b_added_occluded_coverage_px": mod_b.added_occluded_coverage_px_total,
+            "module_b_heldout_occlusion": heldout_occ,
         },
         "meta": meta,
         "C_new": c_new_info,

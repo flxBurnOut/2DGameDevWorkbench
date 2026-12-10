@@ -94,7 +94,7 @@ class Stage:
 def compose_stage(actor: ImageSource, prop: ImageSource, *, size: XY, motion: XY,
                   ground_y: int | None = None, gap: int = 0,
                   insets: tuple[int, int, int, int] = (0, 0, 0, 0),
-                  actor_side: Literal["left", "right"] | None = None,
+                  actor_side: Literal["left", "right", "top"] | None = None,
                   actor_masks: Mapping[str, ImageSource] | None = None,
                   prop_masks: Mapping[str, ImageSource] | None = None) -> Stage:
     """Align both alpha bottoms to the exclusive ground line.
@@ -111,38 +111,61 @@ def compose_stage(actor: ImageSource, prop: ImageSource, *, size: XY, motion: XY
     integers(w, h, dx, dy, gap, left, top, right, bottom)
     if min(insets) < 0 or w <= left + right or h <= top + bottom:
         raise ValueError("insets must leave a positive stage interior")
-    if actor_side not in (None, "left", "right"):
-        raise ValueError("actor_side must be left or right")
+    if actor_side not in (None, "left", "right", "top"):
+        raise ValueError("actor_side must be left, right, or top")
 
     a, p = (read_image(source).convert("RGBA") for source in (actor, prop))
     ab, pb = a.getchannel("A").getbbox(), p.getchannel("A").getbbox()
     if not ab or not pb:
         raise ValueError("actor and prop must both contain visible pixels")
-    aw, pw = ab[2] - ab[0], pb[2] - pb[0]
-    height = max(ab[3] - ab[1], pb[3] - pb[1])
-    if ground_y is None:
-        ground_y = top + height if dy > 0 else h - bottom
-    integers(ground_y)
-    if ground_y - height < top or ground_y > h - bottom:
-        raise ValueError("sprites do not fit at the requested ground line")
-
-    if actor_side == "left" or (actor_side is None and dx >= 0):
-        ax, px = 0, aw + gap
+    aw, ah = ab[2] - ab[0], ab[3] - ab[1]
+    pw, ph = pb[2] - pb[0], pb[3] - pb[1]
+    if actor_side == "top":
+        total_h = ah + ph + gap
+        if ground_y is None:
+            ground_y = top + total_h if dy > 0 else h - bottom
+        integers(ground_y)
+        if ground_y - total_h < top or ground_y > h - bottom:
+            raise ValueError("sprites do not fit at the requested ground line")
+        pair_w = max(aw, pw)
+        spare = w - right - left - pair_w
+        if spare < 0:
+            raise ValueError("sprite widths and gap exceed the stage")
+        origin = left + (spare if dx < 0 else (spare // 2 if dx == 0 else 0))
+        px = origin + (pair_w - pw) // 2
+        ax = origin + (pair_w - aw) // 2
+        if (px + dx < left or px + pw + dx > w - right
+                or ground_y - ph + dy < top or ground_y + dy > h - bottom):
+            raise ValueError("insufficient clearance for the requested motion and ground line")
+        ay_off = (ground_y - ph) - gap - ab[3]
+        py_off = ground_y - pb[3]
     else:
-        ax, px = pw + gap, 0
-    start, stop = min(ax, px), max(ax + aw, px + pw)
-    spare = w - right - left - (stop - start)
-    if spare < 0:
-        raise ValueError("sprite widths and gap exceed the stage")
-    origin = left - start
-    if dx < 0:
-        origin += spare
-    elif dx == 0:
-        origin += spare // 2
-    ax, px = origin + ax, origin + px
-    if (px + dx < left or px + pw + dx > w - right
-            or ground_y - (pb[3] - pb[1]) + dy < top or ground_y + dy > h - bottom):
-        raise ValueError("insufficient clearance for the requested motion and ground line")
+        height = max(ah, ph)
+        if ground_y is None:
+            ground_y = top + height if dy > 0 else h - bottom
+        integers(ground_y)
+        if ground_y - height < top or ground_y > h - bottom:
+            raise ValueError("sprites do not fit at the requested ground line")
+
+        if actor_side == "left" or (actor_side is None and dx >= 0):
+            ax, px = 0, aw + gap
+        else:
+            ax, px = pw + gap, 0
+        start, stop = min(ax, px), max(ax + aw, px + pw)
+        spare = w - right - left - (stop - start)
+        if spare < 0:
+            raise ValueError("sprite widths and gap exceed the stage")
+        origin = left - start
+        if dx < 0:
+            origin += spare
+        elif dx == 0:
+            origin += spare // 2
+        ax, px = origin + ax, origin + px
+        if (px + dx < left or px + pw + dx > w - right
+                or ground_y - ph + dy < top or ground_y + dy > h - bottom):
+            raise ValueError("insufficient clearance for the requested motion and ground line")
+        ay_off = ground_y - ab[3]
+        py_off = ground_y - pb[3]
 
     def place(image, offset, masks):
         visible = visible_mask(image)
@@ -150,7 +173,7 @@ def compose_stage(actor: ImageSource, prop: ImageSource, *, size: XY, motion: XY
                   for name, mask in (masks or {}).items()}
         return PlacedSprite(place_on_canvas(image, size, offset), offset, placed)
 
-    actor_layer = place(a, (ax - ab[0], ground_y - ab[3]), actor_masks)
-    prop_layer = place(p, (px - pb[0], ground_y - pb[3]), prop_masks)
+    actor_layer = place(a, (ax - ab[0], ay_off), actor_masks)
+    prop_layer = place(p, (px - pb[0], py_off), prop_masks)
     merged = merge_layers(actor_layer.image, prop_layer.image)
     return Stage(actor_layer, prop_layer, merged, ground_y)

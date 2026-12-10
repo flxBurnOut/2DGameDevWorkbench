@@ -351,11 +351,13 @@ def purify_and_project_hd_frame(
     obs_key = _observe_key(hd, c_guard_set, base_tolerance, masked=False, adaptive=True)
     used_adaptive = obs_key.status == "separated" and obs_key.border_rgb is not None
     witness_fallback_sam_union = False
+    background_used_source = "upload_background"
 
     # 2. Exterior keying + conservative enclosed interior holes
     if used_adaptive:
         bg_use: RGB = obs_key.border_rgb
         tol_use: int = int(obs_key.safe_tolerance)
+        background_used_source = "observed_border_adaptive"
         ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
         fg_clean = ~(ext_bg | holes_bg)
     else:
@@ -372,12 +374,14 @@ def purify_and_project_hd_frame(
         if base_border_support >= 0.5:
             bg_use = base_bg
             tol_use = int(base_tolerance)
+            background_used_source = "upload_background"
             ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
             fg_clean = ~(ext_bg | holes_bg)
-        else:
+        elif np.any(a_raw | p_raw):
             # Video background drifted away from static base_bg AND lost full separation:
             # fall back witness to SAM union instead of flooding the entire frame into unresolved.
             witness_fallback_sam_union = True
+            background_used_source = "sam_union_fallback"
             if obs_key.border_rgb is not None and int(obs_key.safe_tolerance) >= 8:
                 bg_use = obs_key.border_rgb
                 tol_use = int(obs_key.safe_tolerance)
@@ -386,6 +390,25 @@ def purify_and_project_hd_frame(
                 tol_use = int(base_tolerance)
             _, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
             fg_clean = (a_raw | p_raw) & (~holes_bg)
+        elif obs_key.border_rgb is not None:
+            # SAM-absent drifted-background fallback: key exterior using observed border color
+            # with a conservative palette-safe tolerance so merged fallback never outputs opaque slabs.
+            bg_use = obs_key.border_rgb
+            if int(obs_key.safe_tolerance) >= 4:
+                tol_use = int(obs_key.safe_tolerance)
+                background_used_source = "observed_border_fallback"
+            else:
+                gap = int(obs_key.palette_gap) if obs_key.palette_gap is not None else 8
+                tol_use = max(4, min(int(base_tolerance), max(4, gap // 2)))
+                background_used_source = "observed_border_conservative"
+            ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+            fg_clean = ~(ext_bg | holes_bg)
+        else:
+            bg_use = base_bg
+            tol_use = int(base_tolerance)
+            background_used_source = "upload_background"
+            ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+            fg_clean = ~(ext_bg | holes_bg)
 
     # Synchronously subtract verified enclosed background holes from witness AND SAM masks
     sam_actor_holes = int(np.sum(a_raw & holes_bg))
@@ -444,8 +467,14 @@ def purify_and_project_hd_frame(
         result_obs = proj
 
     stats: dict[str, Any] = {
+        "upload_background": [int(c) for c in base_bg],
+        "upload_tolerance": int(base_tolerance),
+        "observed_border_rgb": [int(c) for c in obs_key.border_rgb] if obs_key.border_rgb is not None else None,
+        "observed_safe_tolerance": int(obs_key.safe_tolerance) if obs_key.border_rgb is not None else None,
+        "observed_border_support": round(float(obs_key.border_support), 6),
         "background_used": [int(c) for c in bg_use],
         "tolerance_used": int(tol_use),
+        "background_used_source": background_used_source,
         "adaptive_status": str(obs_key.status),
         "used_adaptive_key": bool(used_adaptive),
         "witness_fallback_sam_union": bool(witness_fallback_sam_union),
@@ -468,6 +497,69 @@ def purify_and_project_hd_frame(
     return result_obs, stats
 
 
+def purify_merged_sequence(
+    hd_frames: Sequence[Image.Image],
+    l1_shift_xy_px: tuple[int, int],
+    *,
+    a0: Image.Image,
+    p0: Image.Image,
+    p1: Image.Image,
+    base_background: RGB,
+    base_tolerance: int,
+    alpha_delete_thresh: float = 0.25,
+    max_perp_err: float = 28.0,
+) -> tuple[list[Image.Image], dict[str, Any]]:
+    """Purify merged foreground frames on a transparent stage without requiring SAM masks.
+
+    Used when a package falls back to ``FALLBACK_MERGED`` without a SAM runtime so that
+    ``merged_comparator`` and ``preview.gif`` still play cleanly on a transparent canvas.
+    """
+    n_frames = len(hd_frames)
+    if not n_frames:
+        raise ValueError("hd_frames cannot be empty")
+    a0_rgba = a0.convert("RGBA")
+    p0_rgba = p0.convert("RGBA")
+    p1_rgba = p1.convert("RGBA")
+    stage_size = a0_rgba.size
+    c_guard = extract_palette(a0_rgba) | extract_palette(p0_rgba) | extract_palette(p1_rgba)
+    shift = (int(l1_shift_xy_px[0]), int(l1_shift_xy_px[1]))
+
+    foregrounds: list[Image.Image] = []
+    per_frame_signal: list[dict[str, Any]] = []
+    for hd in hd_frames:
+        blank = Image.new("L", hd.size, 0)
+        obs_stage, sig_stats = purify_and_project_hd_frame(
+            hd,
+            blank,
+            blank,
+            base_background=base_background,
+            base_tolerance=base_tolerance,
+            c_guard=c_guard,
+            stage_size=stage_size,
+            alpha_delete_thresh=alpha_delete_thresh,
+            max_perp_err=max_perp_err,
+        )
+        foregrounds.append(_shift_observation_exact(obs_stage, shift).foreground)
+        per_frame_signal.append(sig_stats)
+
+    summary: dict[str, Any] = {
+        "frames": int(n_frames),
+        "l1_shift_xy_px": [shift[0], shift[1]],
+        "upload_background": [int(c) for c in base_background],
+        "upload_tolerance": int(base_tolerance),
+        "adaptive_separated_frames": int(sum(1 for s in per_frame_signal if s["used_adaptive_key"])),
+        "drift_frames": int(sum(1 for s in per_frame_signal if s["drift_rgb_max"] > 8)),
+        "holes_punched_hd_total": int(sum(s["holes_punched_hd"] for s in per_frame_signal)),
+        "sam_actor_holes_punched_hd_total": 0,
+        "sam_prop_holes_punched_hd_total": 0,
+        "unmix_punched_hd_total": int(sum(s["unmix_punched_hd"] for s in per_frame_signal)),
+        "unmix_despilled_hd_total": int(sum(s["unmix_despilled_hd"] for s in per_frame_signal)),
+        "medoid_enabled": bool(any(s["medoid_enabled"] for s in per_frame_signal)),
+        "per_frame": per_frame_signal,
+    }
+    return foregrounds, summary
+
+
 # ---------------------------------------------------------------------------
 # Module B: COIP-01 Parametric Amodal Prop Reconstruction
 # ---------------------------------------------------------------------------
@@ -487,10 +579,13 @@ class KinematicPropResult:
     max_consec_oom: int
     bridged_low_obs_frames: tuple[int, ...]
     max_consec_low_obs: int
-    occlusion_hole_px_old_total: int
-    occlusion_hole_px_new_total: int
-    occlusion_hole_reduction: int
+    added_occluded_coverage_px_total: int
+    added_occluded_coverage_per_frame: tuple[int, ...]
+    candidate_added_occluded_coverage_px_total: int
     recomposited_coupling_delta: dict[str, Any]
+    attachments_applied_in_midframes: tuple[str, ...] = ()
+    surface_reference_used_in_midframes: bool = False
+    recovery_accuracy: Literal["unknown"] = field(default="unknown", init=False)
     applied_to_measured_tracks: Literal[False] = field(default=False, init=False)
 
 
@@ -584,11 +679,20 @@ def _build_translate_candidates(
 
     thetas: list[tuple[int, int]] = []
     cands: list[Image.Image] = []
+    p1_bytes = p1.tobytes()
     for delta in deltas:
         if delta == (0, 0):
             thetas.append(delta)
             cands.append(p0.copy())
         elif delta == (amount, amount_y):
+            try:
+                moved_end = translate(parts, delta).render()
+                if moved_end.tobytes() != p1_bytes:
+                    # Retain the unlit translated pose before the localized-change terminal p1.
+                    thetas.append(delta)
+                    cands.append(moved_end)
+            except ValueError:
+                pass
             thetas.append(delta)
             cands.append(p1.copy())
         else:
@@ -601,6 +705,17 @@ def _build_translate_candidates(
     return thetas, cands
 
 
+def _box_mask(box: Sequence[int], size: Size) -> Image.Image:
+    w, h = size
+    x0, y0, x1, y1 = (int(v) for v in box)
+    x0, x1 = max(0, min(w, x0)), max(0, min(w, x1))
+    y0, y1 = max(0, min(h, y0)), max(0, min(h, y1))
+    arr = np.zeros((h, w), dtype=np.uint8)
+    if x1 > x0 and y1 > y0:
+        arr[y0:y1, x0:x1] = 255
+    return Image.fromarray(arr, mode="L")
+
+
 def _build_hinge_candidates(
     p0: Image.Image,
     p1: Image.Image,
@@ -611,7 +726,9 @@ def _build_hinge_candidates(
     axis: AxisKind,
     tip_inset: int,
     base_on_top: bool,
-) -> tuple[list[int], list[Image.Image]]:
+    attachment_boxes: Mapping[str, Sequence[int]] | None = None,
+    surface_reference: Image.Image | None = None,
+) -> tuple[list[int], list[Image.Image], tuple[str, ...], bool]:
     size = p0.size
     vis0 = visible_mask(p0)
     vis1 = visible_mask(p1)
@@ -631,7 +748,7 @@ def _build_hinge_candidates(
         else:
             ref_box = body0.getbbox() or body1.getbbox()
             if ref_box is None:
-                return [0, amount], [p0.copy(), p1.copy()]
+                return [0, amount], [p0.copy(), p1.copy()], (), False
             pivot_coord = ref_box[axis_idx] if amount >= 0 else ref_box[axis_idx + 2] - 1
 
     if stat_span is not None and (stat_span[0] - 1 <= pivot_coord <= stat_span[1]):
@@ -658,9 +775,11 @@ def _build_hinge_candidates(
     start_ext = signed_extent(span0)
     target_ext = amount if amount != 0 else signed_extent(span1)
 
-    # Pick the widest valid donor whose moving body meets or adjoins the hinge jamb.
-    donor_options: list[tuple[int, int, Image.Image, Image.Image, Image.Image, tuple[int, int]]] = []
-    for img, bm, body_m, sp in ((p1, base1, body1, span1), (p0, base0, body0, span0)):
+    # Pick the widest valid donor whose moving body meets or adjoins the hinge jamb;
+    # prefer p0 whenever stage-registered attachments or surface_reference are attached to p0.
+    donor_options: list[tuple[int, int, int, Image.Image, Image.Image, Image.Image, tuple[int, int]]] = []
+    prefer_p0 = bool(attachment_boxes) or surface_reference is not None
+    for is_p0, img, bm, body_m, sp in ((True, p0, base0, body0, span0), (False, p1, base1, body1, span1)):
         if sp is not None and (sp[0] - 1 <= hinge_hi and hinge_lo <= sp[1]):
             if sp[0] - 1 <= pivot_coord <= sp[1]:
                 donor_pivot = pivot_coord
@@ -668,19 +787,42 @@ def _build_hinge_candidates(
                 donor_pivot = sp[0] - 1
             else:
                 donor_pivot = sp[1]
-            donor_options.append((sp[1] - sp[0], donor_pivot, img, bm, body_m, sp))
-    donor_options.sort(key=lambda item: item[0], reverse=True)
+            priority = 1 if (prefer_p0 and is_p0) else 0
+            donor_options.append((priority, sp[1] - sp[0], donor_pivot, img, bm, body_m, sp))
+    donor_options.sort(key=lambda item: (item[0], item[1]), reverse=True)
 
     thetas: list[int] = [int(start_ext)]
     cands: list[Image.Image] = [p0.copy()]
+    applied_attachments: tuple[str, ...] = ()
+    used_surface_ref = False
 
     if donor_options and target_ext != 0:
-        _, donor_pivot, donor_img, donor_base, donor_body, donor_sp = donor_options[0]
-        parts = (
-            split_prop(donor_img, base=donor_base, body=donor_body, base_on_top=base_on_top)
-            if donor_base.getbbox()
-            else split_prop(donor_img, base_on_top=base_on_top)
-        )
+        _, _, donor_pivot, donor_img, donor_base, donor_body, donor_sp = donor_options[0]
+        att_masks: dict[str, Image.Image] = {}
+        rem_body = donor_body
+        if donor_img is p0 and attachment_boxes:
+            for name in sorted(attachment_boxes):
+                raw_box = attachment_boxes[name]
+                if len(raw_box) != 4:
+                    continue
+                candidate_mask = ImageChops.darker(_box_mask(raw_box, size), rem_body)
+                if candidate_mask.getbbox() is not None:
+                    att_masks[name] = candidate_mask
+                    rem_body = ImageChops.subtract(rem_body, candidate_mask)
+        if att_masks and rem_body.getbbox() is not None:
+            parts = (
+                split_prop(donor_img, base=donor_base, body=rem_body, attachments=att_masks, base_on_top=base_on_top)
+                if donor_base.getbbox()
+                else split_prop(donor_img, body=rem_body, attachments=att_masks, base_on_top=base_on_top)
+            )
+            applied_attachments = tuple(sorted(att_masks))
+        else:
+            parts = (
+                split_prop(donor_img, base=donor_base, body=donor_body, base_on_top=base_on_top)
+                if donor_base.getbbox()
+                else split_prop(donor_img, base_on_top=base_on_top)
+            )
+        donor_surf_ref = surface_reference.convert("RGBA") if (donor_img is p0 and surface_reference is not None) else None
         donor_start_ext = signed_extent(span0, donor_pivot)
         if target_ext > 0 and donor_sp[1] - 1 > donor_pivot:
             donor_target_ext = donor_sp[1] - 1 - donor_pivot
@@ -705,7 +847,17 @@ def _build_hinge_candidates(
             if ext == 0:
                 continue
             try:
-                swung = hinge_swing(parts, pivot=donor_pivot, extent=ext, axis=axis, tip_inset=tip_inset)
+                swung = hinge_swing(
+                    parts,
+                    pivot=donor_pivot,
+                    extent=ext,
+                    axis=axis,
+                    tip_inset=tip_inset,
+                    surface_reference=donor_surf_ref,
+                    clip_attachments_to_base=True,
+                )
+                if donor_surf_ref is not None:
+                    used_surface_ref = True
                 thetas.append(int(ext))
                 cands.append(swung.render())
             except ValueError:
@@ -714,7 +866,7 @@ def _build_hinge_candidates(
     if target_ext != start_ext or len(cands) == 1:
         thetas.append(int(target_ext))
         cands.append(p1.copy())
-    return thetas, cands
+    return thetas, cands, applied_attachments, used_surface_ref
 
 
 def _build_rotate_candidates(
@@ -811,6 +963,8 @@ def reconstruct_kinematic_prop(
     axis: AxisKind = "vertical",
     tip_inset: int = 0,
     base_on_top: bool = True,
+    attachment_boxes: Mapping[str, Sequence[int]] | None = None,
+    surface_reference: Image.Image | None = None,
     oom_iou_thresh: float = 0.82,
     max_oom_ratio: float = 0.10,
     max_consec_oom: int = 2,
@@ -854,9 +1008,9 @@ def reconstruct_kinematic_prop(
             max_consec_oom=0,
             bridged_low_obs_frames=(),
             max_consec_low_obs=0,
-            occlusion_hole_px_old_total=0,
-            occlusion_hole_px_new_total=0,
-            occlusion_hole_reduction=0,
+            added_occluded_coverage_px_total=0,
+            added_occluded_coverage_per_frame=tuple(0 for _ in range(n_frames)),
+            candidate_added_occluded_coverage_px_total=0,
             recomposited_coupling_delta={
                 "old_detach_gt2": 0,
                 "new_detach_gt2": 0,
@@ -896,6 +1050,8 @@ def reconstruct_kinematic_prop(
 
     # Build candidate library and solve 1D Viterbi trajectory
     low_obs_frames: list[int] = []
+    applied_attachments: tuple[str, ...] = ()
+    used_surface_ref = False
 
     if motion == "translate":
         thetas, cands = _build_translate_candidates(
@@ -919,7 +1075,7 @@ def reconstruct_kinematic_prop(
         path = _viterbi_1d(costs, smooth_w=0.0, mono_penalty=0.0)
 
     elif motion == "hinge_swing":
-        thetas, cands = _build_hinge_candidates(
+        thetas, cands, applied_attachments, used_surface_ref = _build_hinge_candidates(
             p0_rgba,
             p1_rgba,
             stat_mask,
@@ -928,6 +1084,8 @@ def reconstruct_kinematic_prop(
             axis=axis,
             tip_inset=tip_inset,
             base_on_top=base_on_top,
+            attachment_boxes=attachment_boxes,
+            surface_reference=surface_reference,
         )
         cand_masks = [np.array(c)[:, :, 3] > 0 for c in cands]
         cand_rgbs = [np.array(c)[:, :, :3].astype(np.float32) for c in cands]
@@ -989,7 +1147,7 @@ def reconstruct_kinematic_prop(
 
         path = _viterbi_1d(costs, smooth_w=0.01, mono_penalty=0.02)
 
-    # Evaluate per-frame V_t fidelity, OOM frames, occlusion holes, and coupling deltas
+    # Evaluate per-frame V_t fidelity, OOM frames, added occluded coverage, and coupling deltas
     chosen_props = tuple(cands[k] for k in path)
     chosen_thetas = tuple(thetas[k] for k in path)
     low_obs_set = set(low_obs_frames)
@@ -997,7 +1155,7 @@ def reconstruct_kinematic_prop(
     vt_ious: list[float] = []
     vt_maes: list[float] = []
     oom_frames: list[int] = []
-    old_holes_total = 0
+    cand_added_cov_per_frame: list[int] = []
     old_bg_intrusion = 0
     cand_bg_intrusion = 0
     old_gaps: list[int] = []
@@ -1022,7 +1180,7 @@ def reconstruct_kinematic_prop(
         am = actor_masks[t]
         old_pm = np.array(old_props[t])[:, :, 3] > 0
         new_pm = cand_masks[path[t]]
-        old_holes_total += int(np.sum(new_pm & am & (~old_pm)))
+        cand_added_cov_per_frame.append(int(np.sum(new_pm & am & (~old_pm))))
 
         bg_in_vt = vt & (~fg_vt)
         old_bg_intrusion += int(np.sum(old_pm & bg_in_vt))
@@ -1035,6 +1193,7 @@ def reconstruct_kinematic_prop(
         if ng is not None:
             cand_gaps.append(ng)
 
+    cand_added_cov_total = int(sum(cand_added_cov_per_frame))
     max_consec_oom_actual = _max_consecutive(oom_frames)
     max_consec_low_actual = _max_consecutive(low_obs_frames)
     oom_ratio = len(oom_frames) / n_frames
@@ -1062,8 +1221,8 @@ def reconstruct_kinematic_prop(
     if fallback_reason is not None:
         delivered_props = old_props
         mode: Literal["parametric", "sam_fallback"] = "sam_fallback"
-        new_holes_total = old_holes_total
-        hole_reduction = 0
+        added_cov_per_frame = tuple(0 for _ in range(n_frames))
+        added_cov_total = 0
         delivered_detach = old_detach_gt2
         delivered_pen = old_pen_gt2
         delivered_max_gap = old_max_gap
@@ -1071,8 +1230,8 @@ def reconstruct_kinematic_prop(
     else:
         delivered_props = chosen_props
         mode = "parametric"
-        new_holes_total = 0
-        hole_reduction = old_holes_total
+        added_cov_per_frame = tuple(cand_added_cov_per_frame)
+        added_cov_total = cand_added_cov_total
         delivered_detach = cand_detach_gt2
         delivered_pen = cand_pen_gt2
         delivered_max_gap = cand_max_gap
@@ -1115,11 +1274,128 @@ def reconstruct_kinematic_prop(
         max_consec_oom=int(max_consec_oom_actual),
         bridged_low_obs_frames=tuple(int(i) for i in low_obs_frames),
         max_consec_low_obs=int(max_consec_low_actual),
-        occlusion_hole_px_old_total=int(old_holes_total),
-        occlusion_hole_px_new_total=int(new_holes_total),
-        occlusion_hole_reduction=int(hole_reduction),
+        added_occluded_coverage_px_total=int(added_cov_total),
+        added_occluded_coverage_per_frame=added_cov_per_frame,
+        candidate_added_occluded_coverage_px_total=int(cand_added_cov_total),
         recomposited_coupling_delta=coupling_delta,
+        attachments_applied_in_midframes=applied_attachments,
+        surface_reference_used_in_midframes=used_surface_ref,
     )
+
+
+def evaluate_heldout_occlusion_recovery(
+    predicted_props: Sequence[Image.Image],
+    gt_props: Sequence[Image.Image],
+    actor_masks: Sequence[Image.Image | np.ndarray],
+    *,
+    handle_colors: Collection[RGB] | None = None,
+    handle_tolerance: int = 12,
+) -> dict[str, Any]:
+    """Evaluate occluded prop recovery strictly against independent held-out ground truth.
+
+    Never scores a prediction against itself: separates missed occluded pixels, false
+    occluded fills, RGB texture MAE on occluded overlap, unoccluded tampering, and optional
+    rigid-attachment/handle centroid error & missing frames.
+    """
+    n = len(predicted_props)
+    if not n or len(gt_props) != n or len(actor_masks) != n:
+        raise ValueError("predicted_props, gt_props, and actor_masks must share equal nonempty length")
+
+    occ_gt_total = 0
+    occ_pred_total = 0
+    occ_inter_total = 0
+    occ_union_total = 0
+    occ_missed_total = 0
+    occ_false_fill_total = 0
+    occ_abs_err_sum = 0.0
+    occ_abs_err_count = 0
+    unocc_tamper_total = 0
+    unocc_gt_total = 0
+
+    handle_set = {(int(r), int(g), int(b)) for r, g, b in handle_colors} if handle_colors else set()
+    handle_arr = np.array(sorted(handle_set), dtype=np.int16) if handle_set else None
+    handle_errors: list[float] = []
+    missing_handle_frames = 0
+    evaluated_handle_frames = 0
+
+    for t in range(n):
+        pred = np.array(predicted_props[t].convert("RGBA"), dtype=np.uint8)
+        gt = np.array(gt_props[t].convert("RGBA"), dtype=np.uint8)
+        if pred.shape != gt.shape:
+            raise ValueError("predicted and ground-truth props must share dimensions")
+        am = actor_masks[t]
+        if isinstance(am, Image.Image):
+            if am.mode == "RGBA":
+                occ = np.array(am)[:, :, 3] > 0
+            else:
+                occ = np.array(am.convert("L")) > 127
+        else:
+            occ = np.asarray(am, dtype=bool)
+        if occ.shape != pred.shape[:2]:
+            raise ValueError("actor mask must share stage dimensions")
+
+        gt_vis = gt[:, :, 3] > 0
+        pred_vis = pred[:, :, 3] > 0
+
+        gt_occ = gt_vis & occ
+        pred_occ = pred_vis & occ
+        inter_occ = gt_occ & pred_occ
+        union_occ = gt_occ | pred_occ
+
+        occ_gt_total += int(np.sum(gt_occ))
+        occ_pred_total += int(np.sum(pred_occ))
+        occ_inter_total += int(np.sum(inter_occ))
+        occ_union_total += int(np.sum(union_occ))
+        occ_missed_total += int(np.sum(gt_occ & (~pred_occ)))
+        occ_false_fill_total += int(np.sum(pred_occ & (~gt_occ)))
+        if np.any(inter_occ):
+            diff = np.abs(pred[inter_occ][:, :3].astype(np.float64) - gt[inter_occ][:, :3].astype(np.float64))
+            occ_abs_err_sum += float(np.sum(diff))
+            occ_abs_err_count += int(diff.size)
+
+        unocc = ~occ
+        unocc_gt_total += int(np.sum(gt_vis & unocc))
+        unocc_tamper_total += int(np.sum(unocc & np.any(pred != gt, axis=2)))
+
+        if handle_arr is not None:
+            def _match_handle(rgba_arr: np.ndarray, vis_m: np.ndarray) -> np.ndarray:
+                ys_v, xs_v = np.nonzero(vis_m)
+                out_m = np.zeros(vis_m.shape, dtype=bool)
+                if len(ys_v) == 0:
+                    return out_m
+                pts = rgba_arr[ys_v, xs_v, :3].astype(np.int16)
+                d_inf = np.min(np.max(np.abs(pts[:, None, :] - handle_arr[None, :, :]), axis=2), axis=1)
+                hit = d_inf <= handle_tolerance
+                out_m[ys_v[hit], xs_v[hit]] = True
+                return out_m
+
+            gt_hm = _match_handle(gt, gt_vis)
+            if np.any(gt_hm):
+                evaluated_handle_frames += 1
+                pred_hm = _match_handle(pred, pred_vis)
+                if not np.any(pred_hm):
+                    missing_handle_frames += 1
+                else:
+                    gy, gx = np.nonzero(gt_hm)
+                    py, px = np.nonzero(pred_hm)
+                    err = float(np.hypot(float(np.mean(px)) - float(np.mean(gx)), float(np.mean(py)) - float(np.mean(gy))))
+                    handle_errors.append(err)
+
+    return {
+        "frames": int(n),
+        "occluded_gt_px": int(occ_gt_total),
+        "occluded_pred_px": int(occ_pred_total),
+        "occluded_missed_px": int(occ_missed_total),
+        "occluded_false_fill_px": int(occ_false_fill_total),
+        "occluded_iou": round(occ_inter_total / max(1, occ_union_total), 6) if occ_union_total else 1.0,
+        "occluded_texture_mae": round(occ_abs_err_sum / occ_abs_err_count, 4) if occ_abs_err_count else None,
+        "unoccluded_gt_px": int(unocc_gt_total),
+        "unoccluded_tamper_px": int(unocc_tamper_total),
+        "evaluated_handle_frames": int(evaluated_handle_frames),
+        "missing_handle_frames": int(missing_handle_frames),
+        "mean_handle_centroid_error_px": round(float(np.mean(handle_errors)), 4) if handle_errors else None,
+        "max_handle_centroid_error_px": round(float(np.max(handle_errors)), 4) if handle_errors else None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1218,9 +1494,12 @@ def deflicker_actor_sequence(
             "static_flips_before": 0,
             "static_flips_after": 0,
             "static_total_px": 0,
-            "moving_ghost_px": 0,
-            "moving_ghost_rate": 0.0,
-            "moving_total_px": 0,
+            "gate_rule_violation_px": 0,
+            "gate_rule_violation_rate": 0.0,
+            "gate_rule_denom_px": 0,
+            "hysteresis_holds_in_silhouette_motion_px": 0,
+            "silhouette_motion_denom_px": 0,
+            "silhouette_motion_hold_rate": 0.0,
             "hysteresis_holds_px": 0,
             "palette_colors": int(len(pal_set)),
             "total_estimated_shift_xy": [0, 0],
@@ -1319,7 +1598,8 @@ def deflicker_actor_sequence(
     static_thresh = min(0.035, delta_motion)
     moving_thresh = max(0.06, delta_motion)
     static_total = static_flips_before = static_flips_after = 0
-    moving_total = moving_ghosts = 0
+    gate_denom = gate_violations = 0
+    sil_motion_denom = sil_motion_holds = 0
 
     for t in range(1, len(actors)):
         dx, dy = shifts[t]
@@ -1332,12 +1612,25 @@ def deflicker_actor_sequence(
             continue
         diff = np.sqrt(np.sum((labs[t] - pl) ** 2, axis=2))
         static_m = inter & (diff < static_thresh)
-        moving_m = inter & (diff >= moving_thresh)
+        gate_m = inter & (diff >= moving_thresh)
         static_total += int(np.sum(static_m))
         static_flips_before += int(np.sum(static_m & (inst_idx[t] != p_inst)))
         static_flips_after += int(np.sum(static_m & (out_idx[t] != p_out)))
-        moving_total += int(np.sum(moving_m))
-        moving_ghosts += int(np.sum(moving_m & (out_idx[t] != inst_idx[t])))
+        gate_denom += int(np.sum(gate_m))
+        gate_violations += int(np.sum(gate_m & (out_idx[t] != inst_idx[t])))
+
+        # Threshold-independent geometric silhouette motion band: interior pixels adjacent
+        # to local non-rigid silhouette changes after global rigid translation compensation.
+        sil_change = masks[t] ^ pm
+        if np.any(sil_change):
+            sil_band = (
+                np.array(
+                    Image.fromarray(sil_change.astype(np.uint8) * 255, mode="L").filter(ImageFilter.MaxFilter(3))
+                )
+                > 127
+            ) & inter
+            sil_motion_denom += int(np.sum(sil_band))
+            sil_motion_holds += int(np.sum(sil_band & (out_idx[t] != inst_idx[t])))
 
     stats: dict[str, Any] = {
         "static_flicker_rate_before": round(static_flips_before / max(1, static_total), 6),
@@ -1345,15 +1638,296 @@ def deflicker_actor_sequence(
         "static_flips_before": int(static_flips_before),
         "static_flips_after": int(static_flips_after),
         "static_total_px": int(static_total),
-        "moving_ghost_px": int(moving_ghosts),
-        "moving_ghost_rate": round(moving_ghosts / max(1, moving_total), 6),
-        "moving_total_px": int(moving_total),
+        "gate_rule_violation_px": int(gate_violations),
+        "gate_rule_violation_rate": round(gate_violations / max(1, gate_denom), 6),
+        "gate_rule_denom_px": int(gate_denom),
+        "hysteresis_holds_in_silhouette_motion_px": int(sil_motion_holds),
+        "silhouette_motion_denom_px": int(sil_motion_denom),
+        "silhouette_motion_hold_rate": round(sil_motion_holds / max(1, sil_motion_denom), 6),
         "hysteresis_holds_px": int(hysteresis_holds),
         "palette_colors": int(len(pal_rgb)),
         "total_estimated_shift_xy": [int(sum(s[0] for s in shifts)), int(sum(s[1] for s in shifts))],
         "shifts": [[int(dx), int(dy)] for dx, dy in shifts],
     }
     return out_imgs, stats
+
+
+def compare_actor_flicker_end_to_end(
+    legacy_actors: Sequence[Image.Image],
+    delivered_actors: Sequence[Image.Image],
+    *,
+    a0: Image.Image | None = None,
+    static_thresh: float = 0.035,
+) -> dict[str, Any]:
+    """Compare end-to-end actor flicker (legacy after_local_repair -> v2 delivered) on one shared static mask.
+
+    When ``a0`` is provided, both arms are also projected onto ``a0``'s Oklab palette on the shared
+    static mask so sub-JND ±1/255 codec jitter in unquantized legacy frames is separated cleanly from
+    palette-swatch flicker.
+    """
+    n = len(legacy_actors)
+    if n != len(delivered_actors) or n == 0:
+        raise ValueError("legacy_actors and delivered_actors must share equal nonempty length")
+    leg_arrs = [np.array(im.convert("RGBA"), dtype=np.uint8) for im in legacy_actors]
+    del_arrs = [np.array(im.convert("RGBA"), dtype=np.uint8) for im in delivered_actors]
+    leg_masks = [a[:, :, 3] > 0 for a in leg_arrs]
+    del_masks = [a[:, :, 3] > 0 for a in del_arrs]
+    leg_labs = [_rgb_img_to_oklab(a) for a in leg_arrs]
+    del_labs = [_rgb_img_to_oklab(a) for a in del_arrs]
+
+    pal_lab = None
+    if a0 is not None:
+        pal_set = extract_palette(a0.convert("RGBA"))
+        if pal_set:
+            pal_rgb = np.array(sorted(pal_set), dtype=np.uint8)
+            pal_lab = np.array([oklab((int(c[0]), int(c[1]), int(c[2]))) for c in pal_rgb], dtype=np.float32)
+
+    def _nearest_idx(lab_im: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        idx = np.full(mask.shape, -1, dtype=np.int32)
+        if pal_lab is None or not np.any(mask):
+            return idx
+        ys, xs = np.nonzero(mask)
+        pts = lab_im[ys, xs]
+        d2 = np.sum((pts[:, None, :] - pal_lab[None, :, :]) ** 2, axis=2)
+        idx[ys, xs] = np.argmin(d2, axis=1)
+        return idx
+
+    leg_pal_idx = [_nearest_idx(leg_labs[t], leg_masks[t]) for t in range(n)] if pal_lab is not None else None
+    del_pal_idx = [_nearest_idx(del_labs[t], del_masks[t]) for t in range(n)] if pal_lab is not None else None
+
+    shared_denom = 0
+    leg_exact_flips = 0
+    del_exact_flips = 0
+    leg_pal_flips = 0
+    del_pal_flips = 0
+    for t in range(1, n):
+        dx, dy = _estimate_frame_shift(del_labs[t - 1], del_masks[t - 1], del_labs[t], del_masks[t], max_dx=3, max_dy=1)
+        prev_leg_m = _shift_arr(leg_masks[t - 1], dx, dy, fill=False)
+        prev_del_m = _shift_arr(del_masks[t - 1], dx, dy, fill=False)
+        prev_leg_rgb = _shift_arr(leg_arrs[t - 1][:, :, :3], dx, dy, fill=0)
+        prev_del_rgb = _shift_arr(del_arrs[t - 1][:, :, :3], dx, dy, fill=0)
+        prev_leg_lab = _shift_arr(leg_labs[t - 1], dx, dy, fill=0.0)
+        prev_del_lab = _shift_arr(del_labs[t - 1], dx, dy, fill=0.0)
+
+        shared_inter = leg_masks[t] & prev_leg_m & del_masks[t] & prev_del_m
+        if not np.any(shared_inter):
+            continue
+        leg_diff = np.sqrt(np.sum((leg_labs[t] - prev_leg_lab) ** 2, axis=2))
+        # Define the shared static mask strictly from the continuous legacy observation so
+        # discrete palette jumps in delivered_actors are never filtered out of the denominator.
+        shared_static = shared_inter & (leg_diff < static_thresh)
+        if not np.any(shared_static):
+            continue
+        shared_denom += int(np.sum(shared_static))
+        leg_exact_flips += int(np.sum(shared_static & np.any(leg_arrs[t][:, :, :3] != prev_leg_rgb, axis=2)))
+        del_exact_flips += int(np.sum(shared_static & np.any(del_arrs[t][:, :, :3] != prev_del_rgb, axis=2)))
+        if leg_pal_idx is not None and del_pal_idx is not None:
+            prev_leg_p = _shift_arr(leg_pal_idx[t - 1], dx, dy, fill=-1)
+            prev_del_p = _shift_arr(del_pal_idx[t - 1], dx, dy, fill=-1)
+            leg_pal_flips += int(np.sum(shared_static & (leg_pal_idx[t] != prev_leg_p)))
+            del_pal_flips += int(np.sum(shared_static & (del_pal_idx[t] != prev_del_p)))
+
+    leg_exact_rate = round(leg_exact_flips / max(1, shared_denom), 6)
+    del_exact_rate = round(del_exact_flips / max(1, shared_denom), 6)
+    if pal_lab is not None:
+        leg_pal_rate = round(leg_pal_flips / max(1, shared_denom), 6)
+        del_pal_rate = round(del_pal_flips / max(1, shared_denom), 6)
+        return {
+            "comparison_basis": "a0_palette_projected_and_exact_rgb",
+            "shared_static_denom_px": int(shared_denom),
+            "legacy_flips": int(leg_pal_flips),
+            "delivered_flips": int(del_pal_flips),
+            "legacy_flicker_rate": leg_pal_rate,
+            "delivered_flicker_rate": del_pal_rate,
+            "delta_flicker_rate": round(del_pal_rate - leg_pal_rate, 6),
+            "improved": bool(del_pal_flips < leg_pal_flips),
+            "legacy_exact_rgb_flips": int(leg_exact_flips),
+            "delivered_exact_rgb_flips": int(del_exact_flips),
+            "legacy_exact_rgb_flicker_rate": leg_exact_rate,
+            "delivered_exact_rgb_flicker_rate": del_exact_rate,
+        }
+    return {
+        "comparison_basis": "exact_rgb",
+        "shared_static_denom_px": int(shared_denom),
+        "legacy_flips": int(leg_exact_flips),
+        "delivered_flips": int(del_exact_flips),
+        "legacy_flicker_rate": leg_exact_rate,
+        "delivered_flicker_rate": del_exact_rate,
+        "delta_flicker_rate": round(del_exact_rate - leg_exact_rate, 6),
+        "improved": bool(del_exact_flips < leg_exact_flips),
+    }
+
+
+def evaluate_known_trajectory_ghosting(
+    gt_actors: Sequence[Image.Image],
+    predicted_actors: Sequence[Image.Image],
+    *,
+    shifts: Sequence[tuple[int, int]] | None = None,
+) -> dict[str, Any]:
+    """Independently score stale-color lag and moving-pixel accuracy against known ground-truth trajectories."""
+    n = len(gt_actors)
+    if n != len(predicted_actors) or n < 2:
+        raise ValueError("gt_actors and predicted_actors must share equal length >= 2")
+    gt_arrs = [np.array(im.convert("RGBA"), dtype=np.uint8) for im in gt_actors]
+    pred_arrs = [np.array(im.convert("RGBA"), dtype=np.uint8) for im in predicted_actors]
+    gt_masks = [a[:, :, 3] > 0 for a in gt_arrs]
+    pred_masks = [a[:, :, 3] > 0 for a in pred_arrs]
+
+    moving_denom = 0
+    moving_error = 0
+    stale_lag = 0
+    static_denom = 0
+    static_flips = 0
+    static_error = 0
+
+    for t in range(1, n):
+        dx, dy = shifts[t] if shifts is not None else (0, 0)
+        prev_gt_m = _shift_arr(gt_masks[t - 1], dx, dy, fill=False)
+        prev_gt_rgb = _shift_arr(gt_arrs[t - 1][:, :, :3], dx, dy, fill=0)
+        prev_pred_rgb = _shift_arr(pred_arrs[t - 1][:, :, :3], dx, dy, fill=0)
+        gt_m = gt_masks[t]
+        gt_rgb = gt_arrs[t][:, :, :3]
+        pred_rgb = pred_arrs[t][:, :, :3]
+
+        both_vis = gt_m & prev_gt_m
+        gt_changed_color = both_vis & np.any(gt_rgb != prev_gt_rgb, axis=2)
+        gt_reappeared = gt_m & (~prev_gt_m)
+        known_moving = gt_changed_color | gt_reappeared
+        known_static = both_vis & (~gt_changed_color)
+
+        moving_denom += int(np.sum(known_moving))
+        if np.any(known_moving):
+            mismatch = known_moving & ((~pred_masks[t]) | np.any(pred_rgb != gt_rgb, axis=2))
+            moving_error += int(np.sum(mismatch))
+            # Stale lag: on pixels where GT changed color from prev_gt, prediction stayed equal to prev color.
+            stayed_prev = gt_changed_color & pred_masks[t] & np.any(pred_rgb != gt_rgb, axis=2) & (
+                np.all(pred_rgb == prev_gt_rgb, axis=2) | np.all(pred_rgb == prev_pred_rgb, axis=2)
+            )
+            stale_lag += int(np.sum(stayed_prev))
+
+        static_denom += int(np.sum(known_static))
+        if np.any(known_static):
+            static_flips += int(np.sum(known_static & np.any(pred_rgb != prev_pred_rgb, axis=2)))
+            static_error += int(np.sum(known_static & np.any(pred_rgb != gt_rgb, axis=2)))
+
+    return {
+        "frames": int(n),
+        "moving_denom_px": int(moving_denom),
+        "moving_color_error_px": int(moving_error),
+        "stale_color_lag_px": int(stale_lag),
+        "stale_color_lag_rate": round(stale_lag / max(1, moving_denom), 6),
+        "static_denom_px": int(static_denom),
+        "static_flicker_px": int(static_flips),
+        "static_flicker_rate": round(static_flips / max(1, static_denom), 6),
+        "static_color_error_px": int(static_error),
+    }
+
+
+def build_known_trajectory_ghosting_benchmark(
+    *,
+    delta_motion: float = 0.045,
+    delta_hyst: float = 0.022,
+    tau_max: float = 0.12,
+) -> dict[str, Any]:
+    """Run 4 independent known-trajectory regimes + 1 deliberate stale-hold negative control."""
+    c_body_a = (72, 92, 132)
+    c_body_b = (78, 98, 139)  # Close palette neighbor (~0.019 Oklab) for static Voronoi jitter
+    c_arm = (224, 152, 72)
+    c_belt = (188, 62, 68)
+    c_shadow_a = (84, 88, 96)
+    c_shadow_b = (96, 100, 109)  # Low-contrast boundary (< 0.045 Oklab, ~0.031 Oklab)
+
+    ref_arr = np.zeros((32, 32, 4), dtype=np.uint8)
+    ref_arr[6:26, 8:20] = [*c_body_a, 255]
+    ref_arr[6:10, 8:12] = [*c_body_b, 255]
+    ref_arr[10:14, 20:24] = [*c_arm, 255]
+    ref_arr[16:18, 10:18] = [*c_belt, 255]
+    ref_arr[20:24, 10:18] = [*c_shadow_a, 255]
+    ref_arr[24:26, 10:18] = [*c_shadow_b, 255]
+    a0 = Image.fromarray(ref_arr, mode="RGBA")
+    low_contrast_oklab = float(
+        np.linalg.norm(np.array(oklab(c_shadow_a), dtype=np.float32) - np.array(oklab(c_shadow_b), dtype=np.float32))
+    )
+
+    def _run_regime(gt_frames: list[Image.Image], obs_frames: list[Image.Image]) -> dict[str, Any]:
+        out_frames, df_stats = deflicker_actor_sequence(
+            obs_frames, a0, delta_motion=delta_motion, delta_hyst=delta_hyst, tau_max=tau_max
+        )
+        # Baseline instantaneous quantization (delta_hyst=0 disables hysteresis holds)
+        inst_frames, _ = deflicker_actor_sequence(
+            obs_frames, a0, delta_motion=delta_motion, delta_hyst=0.0, tau_max=tau_max
+        )
+        shifts = [(0, 0)] * len(gt_frames)
+        return {
+            "instantaneous": evaluate_known_trajectory_ghosting(gt_frames, inst_frames, shifts=shifts),
+            "motion_gated": evaluate_known_trajectory_ghosting(gt_frames, out_frames, shifts=shifts),
+            "deflicker_internal": {
+                "gate_rule_violation_px": df_stats["gate_rule_violation_px"],
+                "hysteresis_holds_px": df_stats["hysteresis_holds_px"],
+                "hysteresis_holds_in_silhouette_motion_px": df_stats["hysteresis_holds_in_silhouette_motion_px"],
+                "silhouette_motion_denom_px": df_stats["silhouette_motion_denom_px"],
+            },
+        }
+
+    # 1. Slow creep (1 px/frame) with static torso Voronoi jitter
+    gt_slow, obs_slow = [], []
+    for t in range(10):
+        g = np.zeros((32, 32, 4), dtype=np.uint8)
+        g[6:26, 8:20] = [*c_body_a, 255]
+        g[10:14, 10 + t:14 + t] = [*c_arm, 255]
+        o = g.copy()
+        o[18:24, 10:16, :3] = (74, 94, 134) if (t % 2 == 0) else (76, 96, 137)
+        gt_slow.append(Image.fromarray(g, mode="RGBA"))
+        obs_slow.append(Image.fromarray(o, mode="RGBA"))
+
+    # 2. Fast arm swing (4 px/frame)
+    gt_fast, obs_fast = [], []
+    for t in range(8):
+        g = np.zeros((32, 32, 4), dtype=np.uint8)
+        g[6:26, 6:14] = [*c_body_a, 255]
+        x_arm = min(26, 8 + 3 * t)
+        g[10:15, x_arm:min(31, x_arm + 4)] = [*c_arm, 255]
+        gt_fast.append(Image.fromarray(g, mode="RGBA"))
+        obs_fast.append(Image.fromarray(g.copy(), mode="RGBA"))
+
+    # 3. Disocclusion & reappearance (belt hidden behind arm on frames 3..5, reappears on frame 6)
+    gt_disocc, obs_disocc = [], []
+    for t in range(9):
+        g = np.zeros((32, 32, 4), dtype=np.uint8)
+        g[6:26, 8:20] = [*c_body_a, 255]
+        g[15:18, 10:18] = [*c_belt, 255]
+        if 3 <= t <= 5:
+            g[14:19, 11:17] = [*c_arm, 255]
+        gt_disocc.append(Image.fromarray(g, mode="RGBA"))
+        obs_disocc.append(Image.fromarray(g.copy(), mode="RGBA"))
+
+    # 4. Low-contrast boundary transition (Oklab delta < 0.045, deliberately probing sub-threshold sensitivity!)
+    gt_low, obs_low = [], []
+    for t in range(8):
+        g = np.zeros((32, 32, 4), dtype=np.uint8)
+        g[6:26, 8:20] = [*c_shadow_a, 255]
+        # Subtle shadow stripe shifts right 1 px per frame across interior (static silhouette!)
+        g[10:20, 10 + t:14 + t] = [*c_shadow_b, 255]
+        gt_low.append(Image.fromarray(g, mode="RGBA"))
+        obs_low.append(Image.fromarray(g.copy(), mode="RGBA"))
+
+    # Negative control: deliberate 1-frame stale-color hold on slow_creep moving pixels
+    stale_ctrl = [gt_slow[0]] + [gt_slow[t - 1] for t in range(1, len(gt_slow))]
+    neg_ctrl = evaluate_known_trajectory_ghosting(gt_slow, stale_ctrl, shifts=[(0, 0)] * len(gt_slow))
+
+    return {
+        "delta_motion": float(delta_motion),
+        "delta_hyst": float(delta_hyst),
+        "tau_max": float(tau_max),
+        "low_contrast_pair_oklab": round(low_contrast_oklab, 6),
+        "regimes": {
+            "slow_creep": _run_regime(gt_slow, obs_slow),
+            "fast_arm_swing": _run_regime(gt_fast, obs_fast),
+            "disocclusion_reappear": _run_regime(gt_disocc, obs_disocc),
+            "low_contrast_boundary": _run_regime(gt_low, obs_low),
+        },
+        "stale_hold_negative_control": neg_ctrl,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1371,6 +1945,7 @@ def run_kinematic_recovery(
     p0: Image.Image,
     p1: Image.Image,
     stationary: Image.Image | None = None,
+    surface_reference: Image.Image | None = None,
     kinematics: Mapping[str, Any] | None = None,
     base_background: RGB,
     base_tolerance: int,
@@ -1387,7 +1962,7 @@ def run_kinematic_recovery(
     """Run full COIP v2 recovery (Module A -> Module B -> Pre-Quant Audit -> Module C).
 
     Reuses ``l1_shift_xy_px`` directly without refitting, leaves ``registered`` (Post_L1)
-    completely untouched, and reports all 5 anti-cheating audit metrics with
+    completely untouched, and reports all anti-cheating audit metrics with
     ``applied_to_measured_tracks = False``.
     """
     n_frames = len(hd_frames)
@@ -1427,6 +2002,8 @@ def run_kinematic_recovery(
     signal_purification: dict[str, Any] = {
         "frames": int(n_frames),
         "l1_shift_xy_px": [shift[0], shift[1]],
+        "upload_background": [int(c) for c in base_background],
+        "upload_tolerance": int(base_tolerance),
         "adaptive_separated_frames": int(sum(1 for s in per_frame_signal if s["used_adaptive_key"])),
         "drift_frames": int(sum(1 for s in per_frame_signal if s["drift_rgb_max"] > 8)),
         "holes_punched_hd_total": int(sum(s["holes_punched_hd"] for s in per_frame_signal)),
@@ -1450,6 +2027,7 @@ def run_kinematic_recovery(
     axis: AxisKind = kin.get("axis", "vertical")
     tip_inset = int(kin.get("tip_inset", 0))
     base_on_top = bool(kin.get("base_on_top", True))
+    attachment_boxes = kin.get("attachment_boxes")
 
     prop_result = reconstruct_kinematic_prop(
         purified_registered,
@@ -1464,6 +2042,8 @@ def run_kinematic_recovery(
         axis=axis,
         tip_inset=tip_inset,
         base_on_top=base_on_top,
+        attachment_boxes=attachment_boxes,
+        surface_reference=surface_reference,
         oom_iou_thresh=oom_iou_thresh,
         max_oom_ratio=max_oom_ratio,
         max_consec_oom=max_consec_oom,
@@ -1501,7 +2081,7 @@ def run_kinematic_recovery(
         tau_max=tau_max,
     )
 
-    # 5. Assemble final delivery VisibleLayers + all 5 anti-cheating audit blocks
+    # 5. Assemble final delivery VisibleLayers + purified foregrounds + honest audit blocks
     layers = [
         VisibleLayers(
             actor=deflickered_actors[i],
@@ -1514,6 +2094,7 @@ def run_kinematic_recovery(
     return {
         "applied_to_measured_tracks": False,
         "layers": layers,
+        "purified_foregrounds": [obs.foreground for obs in purified_registered],
         "visible_region_fidelity": {
             "mean_vt_iou": prop_result.mean_vt_iou,
             "min_vt_iou": prop_result.min_vt_iou,
@@ -1521,10 +2102,12 @@ def run_kinematic_recovery(
             "vt_iou_per_frame": list(prop_result.vt_iou_per_frame),
             "vt_mae_per_frame": list(prop_result.vt_mae_per_frame),
         },
-        "occlusion_hole_reduction": {
-            "old_hole_px_total": prop_result.occlusion_hole_px_old_total,
-            "new_hole_px_total": prop_result.occlusion_hole_px_new_total,
-            "reduced_px_total": prop_result.occlusion_hole_reduction,
+        "occlusion_coverage": {
+            "added_occluded_coverage_px_total": prop_result.added_occluded_coverage_px_total,
+            "added_occluded_coverage_per_frame": list(prop_result.added_occluded_coverage_per_frame),
+            "candidate_added_occluded_coverage_px_total": prop_result.candidate_added_occluded_coverage_px_total,
+            "recovery_accuracy": prop_result.recovery_accuracy,
+            "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy.",
         },
         "recomposited_coupling_delta": dict(prop_result.recomposited_coupling_delta),
         "actor_cross_entity_pre_quant": actor_cross_entity_pre_quant,
@@ -1539,6 +2122,8 @@ def run_kinematic_recovery(
             "max_consec_oom": prop_result.max_consec_oom,
             "bridged_low_obs_frames": list(prop_result.bridged_low_obs_frames),
             "max_consec_low_obs": prop_result.max_consec_low_obs,
+            "attachments_applied_in_midframes": list(prop_result.attachments_applied_in_midframes),
+            "surface_reference_used_in_midframes": prop_result.surface_reference_used_in_midframes,
         },
         "signal_purification": signal_purification,
         "actor_deflicker": deflicker_stats,

@@ -27,7 +27,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-REPO = Path("/Users/lzy/Documents/Vibe coding project/2DGameDevWorkbench")
+import os
+REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "Tools" / "SpritePipeline"))
 
 from sprite_pipeline.coip.backends.tokenhub_video import (
@@ -41,8 +42,8 @@ from sprite_pipeline.coip.gates import color_mask, palette as extract_palette
 from sprite_pipeline.coip.prop_kinematics import PropParts, hinge_swing, split_prop, translate
 from sprite_pipeline.coip.stage_ops import place_on_canvas, visible_mask
 
-ARCHIVE = Path("/Users/lzy/Downloads/COIP-all-art")
-OUT = Path("/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_b")
+ARCHIVE = Path(os.environ.get("COIP_ARCHIVE_ROOT", "COIP-all-art"))
+OUT = Path(__file__).resolve().parent / "exp_b"
 OUT.mkdir(parents=True, exist_ok=True)
 
 

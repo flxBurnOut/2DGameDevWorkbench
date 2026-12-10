@@ -242,9 +242,9 @@ def test_module_b_translate_reconstructs_occluded_crate_with_zero_holes():
     assert res.fallback_reason is None
     assert res.theta_path == tuple((dx, 0) for dx in dxs)
     assert res.mean_vt_iou >= 0.99
-    assert res.occlusion_hole_px_old_total == 4 * (3 * 6)  # 4 frames x 18 occluded pixels
-    assert res.occlusion_hole_px_new_total == 0
-    assert res.occlusion_hole_reduction == res.occlusion_hole_px_old_total
+    assert res.added_occluded_coverage_px_total == 4 * (3 * 6)  # 4 frames x 18 occluded pixels
+    assert res.recovery_accuracy == "unknown"
+    assert res.candidate_added_occluded_coverage_px_total == res.added_occluded_coverage_px_total
     assert res.recomposited_coupling_delta["delta_detach_gt2"] == 0
     assert res.recomposited_coupling_delta["delta_pen_gt2"] == 0
 
@@ -299,9 +299,9 @@ def test_module_b_hinge_swing_recovers_hand_occluded_door():
     assert res.mode == "parametric"
     assert res.fallback_reason is None
     assert res.mean_vt_iou >= 0.95
-    assert res.occlusion_hole_px_old_total > 0
-    assert res.occlusion_hole_px_new_total == 0
-    assert res.occlusion_hole_reduction == res.occlusion_hole_px_old_total
+    assert res.added_occluded_coverage_px_total > 0
+    assert res.recovery_accuracy == "unknown"
+    assert res.candidate_added_occluded_coverage_px_total == res.added_occluded_coverage_px_total
 
 
 def test_module_b_hinge_swing_reverse_motion_triggers_whole_sequence_oom_fallback():
@@ -344,7 +344,7 @@ def test_module_b_hinge_swing_reverse_motion_triggers_whole_sequence_oom_fallbac
     assert res.mode == "sam_fallback"
     assert res.fallback_reason == "out_of_manifold_motion"
     assert res.max_consec_oom >= 2
-    assert res.occlusion_hole_reduction == 0
+    assert res.added_occluded_coverage_px_total == 0
     # Whole-sequence fallback iron rule: NEVER mix parametric & SAM per frame!
     for t in range(len(registered)):
         assert res.props[t].tobytes() == registered[t].measured.prop.tobytes()
@@ -438,7 +438,7 @@ def test_module_b_rotate_2d_rotsprite_bridge_and_low_obs_cap():
     assert res_ok.fallback_reason is None
     assert res_ok.max_consec_low_obs <= 3
     assert len(res_ok.bridged_low_obs_frames) == 2
-    assert res_ok.occlusion_hole_reduction > 0
+    assert res_ok.added_occluded_coverage_px_total > 0
     # RotSprite majority voting must never invent colors outside p0 | p1
     legal_prop_pal = extract_palette(p0) | extract_palette(p1)
     for prop_im in res_ok.props:
@@ -546,8 +546,9 @@ def test_module_c_reduces_static_flicker_with_zero_moving_limb_ghosting():
     assert stats["total_estimated_shift_xy"] == [9, 0]
     assert stats["static_flicker_rate_before"] > 0.2
     assert stats["static_flicker_rate_after"] < stats["static_flicker_rate_before"] * 0.25
-    assert stats["moving_ghost_px"] == 0
-    assert stats["moving_ghost_rate"] == 0.0
+    assert stats["gate_rule_violation_px"] == 0
+    assert stats["gate_rule_violation_rate"] == 0.0
+    assert "silhouette_motion_denom_px" in stats
     assert stats["hysteresis_holds_px"] > 0
     # Every delivered frame must strictly stay inside a0's palette
     a0_pal = extract_palette(a0)
@@ -577,7 +578,7 @@ def test_module_c_tau_max_ceiling_prevents_holding_out_of_gamut_color():
 
     _, stats = deflicker_actor_sequence([f_hi_0, f_hi_1], a0, delta_motion=0.045, delta_hyst=0.022, tau_max=0.12)
     assert stats["hysteresis_holds_px"] == 0
-    assert stats["moving_ghost_px"] == 0
+    assert stats["gate_rule_violation_px"] == 0
 
     # Verify with f0_mid -> f1_far that large motion diff also produces 0 holds
     _, stats2 = deflicker_actor_sequence([f0_mid, f1_far], a0, delta_motion=0.045, delta_hyst=0.022, tau_max=0.12)
@@ -696,7 +697,7 @@ def test_run_kinematic_recovery_full_pipeline_and_five_audit_metrics():
     audit_keys = (
         "applied_to_measured_tracks",
         "visible_region_fidelity",
-        "occlusion_hole_reduction",
+        "occlusion_coverage",
         "recomposited_coupling_delta",
         "actor_cross_entity_pre_quant",
         "fallback_audit",
@@ -716,8 +717,8 @@ def test_run_kinematic_recovery_full_pipeline_and_five_audit_metrics():
     assert result["fallback_audit"]["mode"] == "parametric"
     assert result["fallback_audit"]["fallback_reason"] is None
     assert result["visible_region_fidelity"]["mean_vt_iou"] >= 0.99
-    assert result["occlusion_hole_reduction"]["reduced_px_total"] > 0
-    assert result["occlusion_hole_reduction"]["new_hole_px_total"] == 0
+    assert result["occlusion_coverage"]["added_occluded_coverage_px_total"] > 0
+    assert result["occlusion_coverage"]["recovery_accuracy"] == "unknown"
     assert result["recomposited_coupling_delta"]["delta_detach_gt2"] == 0
     assert result["recomposited_coupling_delta"]["delta_pen_gt2"] == 0
 
@@ -726,7 +727,7 @@ def test_run_kinematic_recovery_full_pipeline_and_five_audit_metrics():
     assert result["actor_cross_entity_pre_quant"]["total_cross_entity"] == 2
 
     # Module C de-flicker stats
-    assert result["actor_deflicker"]["moving_ghost_px"] == 0
+    assert result["actor_deflicker"]["gate_rule_violation_px"] == 0
     assert result["actor_deflicker"]["static_flicker_rate_after"] < result["actor_deflicker"]["static_flicker_rate_before"]
 
 
@@ -767,8 +768,8 @@ def test_module_b_translate_vertical_amount_y_with_stationary_base():
     assert res.mode == "parametric"
     assert res.fallback_reason is None
     assert res.theta_path == tuple((0, dy) for dy in dys)
-    assert res.occlusion_hole_reduction > 0
-    assert res.occlusion_hole_px_new_total == 0
+    assert res.added_occluded_coverage_px_total > 0
+    assert res.recovery_accuracy == "unknown"
 
 
 def test_module_b_hinge_swing_horizontal_axis():
@@ -994,11 +995,11 @@ def test_event_delivery_publish_integrates_kinematic_recovery_with_mocked_sam(tm
     assert kr["fallback_audit"]["mode"] == "parametric"
     assert kr["fallback_audit"]["fallback_reason"] is None
     assert kr["visible_region_fidelity"]["mean_vt_iou"] >= 0.99
-    assert kr["occlusion_hole_reduction"]["reduced_px_total"] > 0
-    assert kr["occlusion_hole_reduction"]["new_hole_px_total"] == 0
+    assert kr["occlusion_coverage"]["added_occluded_coverage_px_total"] > 0
+    assert kr["occlusion_coverage"]["recovery_accuracy"] == "unknown"
     assert kr["signal_purification"]["holes_punched_hd_total"] > 0
     assert kr["actor_cross_entity_pre_quant"]["measured_before_quantization"] is True
-    assert kr["actor_deflicker"]["moving_ghost_px"] == 0
+    assert kr["actor_deflicker"]["gate_rule_violation_px"] == 0
     # Post_L1 raw measurement remained strictly untouched (occluded frame 3 still shows fewer prop pixels than delivered)
     assert measurements["accounts"]["Post_L1"][3]["prop_pixels"] < kr["delivery_metrics"][3]["prop_pixels"]
 
@@ -1114,6 +1115,275 @@ def test_module_b_hinge_swing_two_pixel_jamb_accepts_closed_side_pivot():
     assert res.fallback_reason is None
     assert len(set(res.theta_path)) >= 4
     assert res.mean_vt_iou >= 0.95
+
+
+def test_event_delivery_drifted_background_forced_fallback_both_sam_and_no_sam(tmp_path, monkeypatch):
+    """Drifted background + forced FALLBACK_MERGED must yield 0 full-frame opaque slots and transparent GIF
+    both when SAM fails gate AND when SAM is absent, while retaining raw_observed_comparator separately."""
+    import base64
+    import io
+    from sprite_pipeline.coip import event_delivery
+    from sprite_pipeline.jsonio import atomic_write_json, sha256_file
+
+    def make_drifted_root(sub: str):
+        root, record, sam_a, sam_p = _build_delivery_fixture(tmp_path / sub)
+        token = record["request"]["approval_token"]
+        drifted_bg = (135, 5, 223)
+        frame_dir = root / "coip-video" / token
+        native_path = root / "coip-video" / f"{token}.json"
+        import json
+        native = json.loads(native_path.read_text(encoding="utf-8"))
+        # Rewrite HD frames with drifted background (135,5,223) far from upload (255,0,255) tolerance 40!
+        for item in native["frames"]:
+            fpath = root / item["path"]
+            im = Image.open(fpath).convert("RGBA")
+            arr = np.array(im, dtype=np.uint8)
+            is_bg = (arr[:, :, 0] == 255) & (arr[:, :, 1] == 0) & (arr[:, :, 2] == 255)
+            arr[is_bg, :3] = drifted_bg
+            Image.fromarray(arr, mode="RGBA").save(fpath, format="PNG")
+            item["sha256"] = sha256_file(fpath)
+        atomic_write_json(native_path, native)
+        return root, record, sam_a, sam_p
+
+    # Case A: SAM present but deliberately failing endpoint gate -> forced FALLBACK_MERGED
+    root_a, record_a, sam_a, sam_p = make_drifted_root("sam_fallback_drifted")
+    dummy_weights = root_a / "sam.pt"
+    dummy_python = root_a / "python"
+    dummy_weights.write_bytes(b"weights")
+    dummy_python.write_bytes(b"python")
+
+    class FakeBridge:
+        def __init__(self, _root):
+            self.weights = dummy_weights
+            self.python = dummy_python
+
+    class FakeGrid:
+        def native_mask(self, mask):
+            return mask
+
+    class FailingSamTracking:
+        def __init__(self):
+            self.grid = FakeGrid()
+
+        def owner_masks(self, _root, *, frame_index):
+            if frame_index == len(sam_a) - 1:
+                # Corrupt terminal SAM mask so endpoint IoU < 0.88 -> forces FALLBACK_MERGED
+                return {"actor": Image.new("L", sam_a[0].size, 0), "prop": sam_p[frame_index]}
+            return {"actor": sam_a[frame_index], "prop": sam_p[frame_index]}
+
+    monkeypatch.setattr(event_delivery, "SamBridge", FakeBridge)
+    monkeypatch.setattr(event_delivery.dual, "track_owners", lambda *args, **kwargs: FailingSamTracking())
+
+    pub_a = event_delivery.publish(root_a, record_a)
+    assert pub_a["verdict"] == event_delivery.FALLBACK
+    contract_a, gif_a, media_a = event_delivery.inspect_delivery(root_a / "delivery.zip", playback=True)
+    assert contract_a["verdict"] == event_delivery.FALLBACK
+    assert media_a["merged_source"] == "purified_merged_fallback"
+    assert "raw_observed" in media_a["comparators"]
+    for b64_png in media_a["tracks"]["merged"]:
+        im = Image.open(io.BytesIO(base64.b64decode(b64_png))).convert("RGBA")
+        opaque_ratio = float(np.mean(np.array(im)[:, :, 3] > 0))
+        assert opaque_ratio < 0.90  # No full-frame opaque slab!
+    # Raw observed comparator faithfully preserves the unpurified drifted full-frame observation
+    raw_im0 = Image.open(io.BytesIO(base64.b64decode(media_a["comparators"]["raw_observed"][0]))).convert("RGBA")
+    assert float(np.mean(np.array(raw_im0)[:, :, 3] > 0)) > 0.95
+    with Image.open(io.BytesIO(gif_a)) as gif_im:
+        assert gif_im.info.get("transparency") == 255
+        assert gif_im.convert("RGBA").getpixel((0, 0))[3] == 0
+
+    # Case B: SAM absent -> FALLBACK_MERGED on drifted background must still be transparent!
+    root_b, record_b, _, _ = make_drifted_root("no_sam_drifted")
+
+    class MissingBridge:
+        def __init__(self, r):
+            self.weights = r / "missing.pt"
+            self.python = r / "missing-python"
+
+    monkeypatch.setattr(event_delivery, "SamBridge", MissingBridge)
+    pub_b = event_delivery.publish(root_b, record_b)
+    assert pub_b["verdict"] == event_delivery.FALLBACK
+    contract_b, gif_b, media_b = event_delivery.inspect_delivery(root_b / "delivery.zip", playback=True)
+    assert contract_b["verdict"] == event_delivery.FALLBACK
+    assert media_b["merged_source"] == "purified_merged_fallback"
+    for b64_png in media_b["tracks"]["merged"]:
+        im = Image.open(io.BytesIO(base64.b64decode(b64_png))).convert("RGBA")
+        assert float(np.mean(np.array(im)[:, :, 3] > 0)) < 0.90
+    with Image.open(io.BytesIO(gif_b)) as gif_im:
+        assert gif_im.info.get("transparency") == 255
+        assert gif_im.convert("RGBA").getpixel((0, 0))[3] == 0
+
+
+def test_heldout_occlusion_oracle_and_three_adversarial_controls():
+    from sprite_pipeline.coip.kinematic_recovery import evaluate_heldout_occlusion_recovery
+
+    stage_size = (48, 32)
+    actor_col = (40, 90, 200, 255)
+    crate_col = (165, 110, 50, 255)
+    handle_col = (240, 205, 40, 255)
+
+    p0 = _rect_rgba(stage_size, (16, 12, 27, 24), crate_col)
+    ImageDraw.Draw(p0).rectangle((16, 16, 17, 18), fill=handle_col)
+    parts = split_prop(p0)
+    a0 = _rect_rgba(stage_size, (4, 8, 15, 24), actor_col)
+    dxs = [0, 2, 4, 6, 8, 10]
+    p1 = translate(parts, (10, 0)).render()
+
+    gt_props = []
+    actor_masks = []
+    registered = []
+    for i, dx in enumerate(dxs):
+        prop_gt = translate(parts, (dx, 0)).render()
+        actor_im = _rect_rgba(stage_size, (4 + dx, 8, 15 + dx, 24), actor_col)
+        if 1 <= i <= 4:
+            # Actor hand covers the 2-px gold handle AND spans top & bottom edges of the crate (penetration <= 2 px)
+            ImageDraw.Draw(actor_im).rectangle((16 + dx, 10, 17 + dx, 26), fill=actor_col)
+        gt_props.append(prop_gt)
+        actor_masks.append(visible_mask(actor_im))
+        registered.append(_make_obs(actor_im, prop_gt))
+
+    res = reconstruct_kinematic_prop(
+        registered, a0=a0, p0=p0, p1=p1, stationary=None, motion="translate", pivot=None, amount=10
+    )
+    assert res.mode == "parametric"
+
+    # Exact oracle pass
+    exact = evaluate_heldout_occlusion_recovery(
+        res.props, gt_props, actor_masks, handle_colors={handle_col[:3]}
+    )
+    assert exact["occluded_gt_px"] > 0
+    assert exact["occluded_missed_px"] == 0
+    assert exact["occluded_false_fill_px"] == 0
+    assert exact["occluded_texture_mae"] == 0.0
+    assert exact["unoccluded_tamper_px"] == 0
+    assert exact["missing_handle_frames"] == 0
+    assert exact["mean_handle_centroid_error_px"] == 0.0
+
+    # Adversarial control 1: shift predicted prop by (0, +2) px -> misses top & false-fills bottom under occlusion!
+    shifted = []
+    for im in res.props:
+        c = Image.new("RGBA", stage_size, (0, 0, 0, 0))
+        c.paste(im, (0, 2))
+        shifted.append(c)
+    adv_shift = evaluate_heldout_occlusion_recovery(
+        shifted, gt_props, actor_masks, handle_colors={handle_col[:3]}
+    )
+    assert adv_shift["occluded_missed_px"] > 0
+    assert adv_shift["occluded_false_fill_px"] > 0
+    assert adv_shift["mean_handle_centroid_error_px"] >= 1.5
+
+    # Adversarial control 2: delete handle pixels -> caught!
+    no_handle = []
+    for im in res.props:
+        arr = np.array(im, dtype=np.uint8)
+        hm = np.all(arr[:, :, :3] == handle_col[:3], axis=2) & (arr[:, :, 3] > 0)
+        arr[hm, :3] = crate_col[:3]
+        no_handle.append(Image.fromarray(arr, mode="RGBA"))
+    adv_del = evaluate_heldout_occlusion_recovery(
+        no_handle, gt_props, actor_masks, handle_colors={handle_col[:3]}
+    )
+    assert adv_del["missing_handle_frames"] == len(dxs)
+
+    # Adversarial control 3: wrong color fill under occlusion -> caught by texture MAE!
+    wrong_col = []
+    for im, am in zip(res.props, actor_masks):
+        arr = np.array(im, dtype=np.uint8)
+        occ = (np.array(am) > 127) & (arr[:, :, 3] > 0)
+        arr[occ, :3] = (20, 220, 40)
+        wrong_col.append(Image.fromarray(arr, mode="RGBA"))
+    adv_col = evaluate_heldout_occlusion_recovery(
+        wrong_col, gt_props, actor_masks, handle_colors={handle_col[:3]}
+    )
+    assert adv_col["occluded_texture_mae"] > 30.0
+
+
+def test_module_b_hinge_swing_midframe_attachments_and_surface_reference():
+    stage_size = (64, 40)
+    actor_col = (45, 95, 195, 255)
+    jamb_col = (70, 50, 35, 255)
+    door_col = (165, 115, 60, 255)
+    under_col = (130, 88, 42, 255)
+    border_col = (95, 65, 30, 255)
+    handle_col = (240, 200, 30, 255)
+
+    jamb = _rect_rgba(stage_size, (28, 8, 30, 31), jamb_col)
+    bare = jamb.copy()
+    ImageDraw.Draw(bare).rectangle((31, 10, 46, 29), fill=door_col, outline=border_col)
+    p0 = bare.copy()
+    ImageDraw.Draw(p0).rectangle((42, 18, 43, 19), fill=handle_col)
+
+    handle_box = (42, 18, 44, 20)
+    handle_mask = Image.new("L", stage_size, 0)
+    ImageDraw.Draw(handle_mask).rectangle((42, 18, 43, 19), fill=255)
+    body_mask = ImageChops.subtract(ImageChops.subtract(visible_mask(p0), visible_mask(jamb)), handle_mask)
+    parts0 = split_prop(p0, base=visible_mask(jamb), body=body_mask, attachments={"handle": handle_mask})
+    p1 = hinge_swing(parts0, pivot=30, extent=6, surface_reference=bare, clip_attachments_to_base=True).render()
+    a0 = _rect_rgba(stage_size, (6, 12, 18, 31), actor_col)
+
+    extents = [16, 14, 12, 10, 8, 6]
+    registered = []
+    for ext in extents:
+        if ext == 16:
+            gt = p0.copy()
+        elif ext == 6:
+            gt = p1.copy()
+        else:
+            gt = hinge_swing(parts0, pivot=30, extent=ext, surface_reference=bare, clip_attachments_to_base=True).render()
+        registered.append(_make_obs(a0, gt))
+
+    res = reconstruct_kinematic_prop(
+        registered,
+        a0=a0,
+        p0=p0,
+        p1=p1,
+        stationary=jamb,
+        motion="hinge_swing",
+        pivot=(30, 20),
+        amount=6,
+        attachment_boxes={"handle": handle_box},
+        surface_reference=bare,
+    )
+    assert res.mode == "parametric"
+    assert res.attachments_applied_in_midframes == ("handle",)
+    assert res.surface_reference_used_in_midframes is True
+    # Verify handle survives intact on mid-frame 2!
+    mid_arr = np.array(res.props[2], dtype=np.uint8)
+    handle_px = int(np.sum(np.all(mid_arr[:, :, :3] == handle_col[:3], axis=2) & (mid_arr[:, :, 3] > 0)))
+    assert handle_px == 4
+
+
+def test_module_c_four_regime_known_trajectory_ghosting_benchmark_and_negative_control():
+    from sprite_pipeline.coip.kinematic_recovery import (
+        build_known_trajectory_ghosting_benchmark,
+        compare_actor_flicker_end_to_end,
+    )
+
+    bench = build_known_trajectory_ghosting_benchmark()
+    assert bench["low_contrast_pair_oklab"] < 0.045
+    assert set(bench["regimes"]) == {
+        "slow_creep",
+        "fast_arm_swing",
+        "disocclusion_reappear",
+        "low_contrast_boundary",
+    }
+    for name in ("slow_creep", "fast_arm_swing", "disocclusion_reappear"):
+        reg = bench["regimes"][name]["motion_gated"]
+        assert reg["moving_denom_px"] > 0
+        assert reg["stale_color_lag_px"] == 0
+    # Static flicker drops in slow_creep without inducing stale color lag
+    slow = bench["regimes"]["slow_creep"]
+    assert slow["motion_gated"]["static_flicker_px"] < slow["instantaneous"]["static_flicker_px"]
+    # Negative control: deliberate 1-frame stale hold MUST trigger stale_color_lag_px > 0!
+    assert bench["stale_hold_negative_control"]["stale_color_lag_px"] > 0
+
+    # End-to-end actor flicker helper sanity check
+    f0 = _rect_rgba((16, 16), (2, 2, 12, 12), (80, 90, 110, 255))
+    f1_jit = _rect_rgba((16, 16), (2, 2, 12, 12), (82, 92, 112, 255))
+    e2e = compare_actor_flicker_end_to_end([f0, f1_jit, f0], [f0, f0, f0])
+    assert e2e["shared_static_denom_px"] > 0
+    assert e2e["legacy_flips"] > 0
+    assert e2e["delivered_flips"] == 0
+    assert e2e["improved"] is True
+
 
 
 

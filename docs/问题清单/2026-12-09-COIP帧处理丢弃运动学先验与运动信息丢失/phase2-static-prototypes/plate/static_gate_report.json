@@ -15,7 +15,7 @@
     "zero_overlap_actor_start_and_end": true,
     "contact_touching_start_and_end": true,
     "event_stage_phase1_compat": true,
-    "module_b_parametric_zero_holes": true
+    "module_b_parametric_heldout_exact": true
   },
   "metrics": {
     "stage_size": [
@@ -49,10 +49,27 @@
     "c_new_pixels_in_down_outside_roi": 0,
     "actor_contact_start_px": 1.0,
     "actor_contact_end_px": 1.0,
+    "events_normal_entry_prop_end_diff_px": 0,
+    "events_normal_entry_merged_end_diff_px": 0,
+    "events_normal_entry_pkg_terminal_diff_px": 0,
     "module_b_mode": "parametric",
     "module_b_mean_vt_iou": 1.0,
-    "module_b_hole_old_px": 168,
-    "module_b_hole_new_px": 0
+    "module_b_added_occluded_coverage_px": 168,
+    "module_b_heldout_occlusion": {
+      "frames": 25,
+      "occluded_gt_px": 168,
+      "occluded_pred_px": 168,
+      "occluded_missed_px": 0,
+      "occluded_false_fill_px": 0,
+      "occluded_iou": 1.0,
+      "occluded_texture_mae": 0.0,
+      "unoccluded_gt_px": 24130,
+      "unoccluded_tamper_px": 0,
+      "evaluated_handle_frames": 0,
+      "missing_handle_frames": 0,
+      "mean_handle_centroid_error_px": null,
+      "max_handle_centroid_error_px": null
+    }
   },
   "meta": {
     "native_bbox": [

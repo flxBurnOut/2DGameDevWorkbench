@@ -21,7 +21,7 @@
       "moving_ghost_px": 0,
       "moving_ghost_rate": 0.0
     },
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c/actor_crate-2101_deflicker.png"
+    "board": "phase0-offline-results/exp_c/actor_crate-2101_deflicker.png"
   },
   {
     "case": "high-2101",
@@ -45,7 +45,7 @@
       "moving_ghost_px": 0,
       "moving_ghost_rate": 0.0
     },
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c/actor_high-2101_deflicker.png"
+    "board": "phase0-offline-results/exp_c/actor_high-2101_deflicker.png"
   },
   {
     "case": "low-2101",
@@ -69,7 +69,7 @@
       "moving_ghost_px": 0,
       "moving_ghost_rate": 0.0
     },
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c/actor_low-2101_deflicker.png"
+    "board": "phase0-offline-results/exp_c/actor_low-2101_deflicker.png"
   },
   {
     "case": "lantern-2101",
@@ -93,6 +93,6 @@
       "moving_ghost_px": 0,
       "moving_ghost_rate": 0.0
     },
-    "board": "/Users/lzy/.gemini/antigravity/brain/2cef816e-0c45-4dbe-8e2f-588d6a9af01f/scratch/phase0_coip_v2/exp_c/actor_lantern-2101_deflicker.png"
+    "board": "phase0-offline-results/exp_c/actor_lantern-2101_deflicker.png"
   }
 ]

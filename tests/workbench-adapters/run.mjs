@@ -247,8 +247,25 @@ try {
         axis: 'horizontal',
         tip_inset: 2,
         base_on_top: false,
+        side: 'top',
         attachments: { handle: [1, 2, 3, 4] },
+        approved_new_colors: [
+          [182, 102, 32],
+          [218, 138, 42],
+        ],
         surface_reference: propBinding,
+      },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    validateInput(event, {
+      operation: 'preview',
+      spec: {
+        intent: 'Pre-registered stage plate press',
+        actor,
+        prop: propBinding,
+        side: 'stage',
       },
     }),
     [],
@@ -266,6 +283,10 @@ try {
     { ...submit.spec, axis: 'diagonal' },
     { ...submit.spec, tip_inset: -1 },
     { ...submit.spec, base_on_top: 'yes' },
+    { ...submit.spec, side: 'bottom' },
+    { ...submit.spec, approved_new_colors: [] },
+    { ...submit.spec, approved_new_colors: [[300, 0, 0]] },
+    { ...submit.spec, approved_new_colors: [[1, 2]] },
     { ...submit.spec, attachments: { '  ': [0, 0, 1, 1] } },
     { ...submit.spec, surface_reference: { sha256: 'bad', version: 'v1', box: [0, 0, 1, 1] } },
     { ...submit.spec, unknownKey: 1 },

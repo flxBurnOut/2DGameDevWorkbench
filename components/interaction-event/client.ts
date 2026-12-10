@@ -1,6 +1,7 @@
 export type Role = 'actor' | 'prop' | 'terminal' | 'surface_reference';
 export type Point = [number, number];
 export type Box = [number, number, number, number];
+export type RgbTriple = [number, number, number];
 export type Source = {
   sha256: string;
   version: string;
@@ -31,10 +32,11 @@ export type EventSpec = {
   base_on_top?: boolean;
   size: Point;
   ground: number | null;
-  side: 'left' | 'right';
+  side: 'left' | 'right' | 'top' | 'stage';
   pivot: Point | null;
   moving: Box | null;
   attachments?: Record<string, Box> | null;
+  approved_new_colors?: RgbTriple[] | null;
   sample: string | null;
 };
 export type Draft = Omit<EventSpec, 'actor' | 'prop'> & {
@@ -71,6 +73,9 @@ type ReadyPreview = {
     tip_inset: number;
     base_on_top: boolean;
     attachments: string[];
+    attachment_boxes?: Record<string, Box>;
+    approved_new_colors?: RgbTriple[];
+    change_region_box?: Box;
   };
 };
 
@@ -137,6 +142,12 @@ export type EventData = {
 };
 export type Media = {
   tracks: { actor?: string[]; prop?: string[]; merged: string[] };
+  comparators?: { raw_observed?: string[] };
+  merged_source?:
+    | 'recomposited_dual_tracks'
+    | 'purified_merged_fallback'
+    | 'legacy_observed_foreground'
+    | null;
   terminal: string;
   measurements: { accounts: Record<string, unknown> };
 };
@@ -199,6 +210,8 @@ export function normalizeEventSpec(
   if (draft.base_on_top === false) spec.base_on_top = false;
   if (draft.attachments && Object.keys(draft.attachments).length > 0)
     spec.attachments = draft.attachments;
+  if (draft.approved_new_colors && draft.approved_new_colors.length > 0)
+    spec.approved_new_colors = draft.approved_new_colors;
   if (draft.surface_reference) spec.surface_reference = draft.surface_reference;
   return spec;
 }

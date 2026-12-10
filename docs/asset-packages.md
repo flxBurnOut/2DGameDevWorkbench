@@ -52,4 +52,6 @@
 
 `forge-assets.json` 中的 `kind=event` 条目包含 7 个文件。四张 PNG 分别为角色与物件的独立初末图，另有合体预览 `preview.gif`、分账 `measurements.json` 和实际播放包 `dual-track.zip`。导入时先核验外层清单的相对路径、字节数和 SHA-256，再校验内层 FileRef、轨道角色、尺寸、帧序、共享时钟、终态像素和降级原因。检查未通过时保留不完整标记，不能恢复为有效交付。
 
-重新导入保存可播放和可再次下载的素材。它不创建原始生产任务，也不恢复旧授权。用原机的事件 ID 可返回原始联合预览。检查结果按 `Pre_Calibration`、`Post_L1`、`after_local_repair` 分列，当前管线交付另附独立顶层字段 `kinematic_reconstruction`（记录 `delivered_source`、可见区保真度、遮挡缺口减少与回退审计）；局修与运动学重建的 `applied_to_measured_tracks` 必须为 false。unknown 保留未判读含义。
+当前 `coip-dual-track-v1` 合约按判定忠实生成 `merged_comparator` 与 `preview.gif`（均为透明舞台）：`PASS_DUAL_TRACK` 写入实际交付双轨重合成 `F_P + F_A`（`merged_source = "recomposited_dual_tracks"`）；`FALLBACK_MERGED` 写入净化后的透明舞台合体降级轨（`merged_source = "purified_merged_fallback"`），同时保留独立终态 `P_S1`。未净化的原始观测序列可作为可选字段 `raw_observed_comparator`（`raw_observed/manifest.json`）独立随包留证，导入校验同样覆盖其全部哈希与帧序，但绝不作为默认 `preview.gif` 或降级成品。
+
+重新导入保存可播放和可再次下载的素材。它不创建原始生产任务，也不恢复旧授权。用原机的事件 ID 可返回原始联合预览。检查结果按 `Pre_Calibration`、`Post_L1`、`after_local_repair` 分列，当前管线交付另附独立顶层字段 `kinematic_reconstruction`（记录 `delivered_source`、`package_verdict`、可见区保真度、遮挡新增覆盖 `occlusion_coverage` 及 `recovery_accuracy = "unknown"`、回退审计与信号净化溯源）；局修与运动学重建的 `applied_to_measured_tracks` 必须为 false。unknown 保留未判读含义。

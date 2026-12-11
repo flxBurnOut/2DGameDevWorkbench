@@ -2876,9 +2876,15 @@
             13,
             14
           ],
-          "release_frame": 16,
+          "release_frame": 22,
           "unknown_contact_frames": [
-            15
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21
           ],
           "candidate_grasp_detach_regression_frames": [
             11,
@@ -2914,9 +2920,15 @@
             14
           ],
           "occluded_unknown_frames": [
-            15
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21
           ],
-          "release_frame": 16,
+          "release_frame": 22,
           "candidate_grasp_detach_regression_frames": [
             11,
             12,
@@ -3653,8 +3665,10 @@
             14,
             15
           ],
-          "release_frame": 16,
-          "unknown_contact_frames": [],
+          "release_frame": 17,
+          "unknown_contact_frames": [
+            16
+          ],
           "candidate_grasp_detach_regression_frames": [],
           "grasp_max_obs_body_gap_px": 3,
           "grasp_max_cand_body_gap_px": 0
@@ -3681,8 +3695,10 @@
             14,
             15
           ],
-          "occluded_unknown_frames": [],
-          "release_frame": 16,
+          "occluded_unknown_frames": [
+            16
+          ],
+          "release_frame": 17,
           "candidate_grasp_detach_regression_frames": [],
           "frames_8_to_10": [
             {

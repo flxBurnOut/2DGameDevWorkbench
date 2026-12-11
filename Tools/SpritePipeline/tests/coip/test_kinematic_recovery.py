@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import numpy as np
+import pytest
 from PIL import Image, ImageChops, ImageDraw
 
 from sprite_pipeline.coip.dual_track import Observation, measure_visible, project_visible, translate_observation
@@ -1759,6 +1760,84 @@ def test_rotate_2d_coupling_audit_and_zero_motion_and_scoring_guards():
         evaluate_known_trajectory_ghosting([black_gt, black_gt], [black_gt, black_gt], shifts=[(0, 0)])
     with pytest.raises(ValueError, match="stage size"):
         compare_actor_flicker_end_to_end([black_gt], [Image.new("RGBA", (10, 10), (0, 0, 0, 0))])
+
+
+def _build_hinge_occlusion_sequence(missing):
+    size = (64, 40)
+    actor = Image.new("RGBA", size)
+    ImageDraw.Draw(actor).rectangle((4, 12, 14, 31), fill=(45, 95, 195, 255))
+    jamb = Image.new("RGBA", size)
+    ImageDraw.Draw(jamb).rectangle((40, 8, 41, 31), fill=(70, 50, 35, 255))
+
+    def panel(x0, x1):
+        out = jamb.copy()
+        ImageDraw.Draw(out).rectangle(
+            (x0, 10, x1, 29), fill=(165, 115, 60, 255), outline=(95, 65, 30, 255)
+        )
+        return out
+
+    closed, swing, opened = panel(24, 39), panel(32, 53), panel(42, 57)
+    frames = []
+    for index in range(25):
+        pose = actor.copy()
+        if index in (1, 2):
+            ImageDraw.Draw(pose).rectangle((14, 17, 24, 18), fill=(45, 95, 195, 255))
+        elif index == 3:
+            ImageDraw.Draw(pose).rectangle((14, 17, 31, 21), fill=(45, 95, 195, 255))
+        item = closed if index < 3 else swing if index == 3 else opened
+        source = Image.alpha_composite(item, pose)
+        am = visible_mask(pose)
+        pm = ImageChops.subtract(visible_mask(item), am)
+        if index == 2 and missing:
+            # Lose only the prop labels, never the RGB foreground or hand.
+            rect = (25, 17, 39, 18) if missing == "band" else (24, 10, 39, 29)
+            ImageDraw.Draw(pm).rectangle(rect, fill=0)
+        frames.append(measure_visible(source, am, pm, visible_mask(source)))
+
+    result = reconstruct_kinematic_prop(
+        frames,
+        a0=actor,
+        p0=closed,
+        p1=opened,
+        stationary=jamb,
+        motion="hinge_swing",
+        pivot=(40, 29),
+        amount=17,
+    )
+    # The fixed jamb is not the moving panel.
+    panel_row = (np.asarray(result.props[3])[17, :, 3] > 0) & (np.asarray(jamb)[17, :, 3] == 0)
+    gap = int(np.flatnonzero(panel_row)[0]) - 31 - 1
+    return frames, result, gap
+
+
+@pytest.mark.parametrize("missing,unknown_px", [(None, 0), ("band", 30), ("whole", 318)])
+def test_unknown_is_not_a_release(missing, unknown_px):
+    frames, result, gap = _build_hinge_occlusion_sequence(missing)
+    if missing:
+        control, _, _ = _build_hinge_occlusion_sequence(None)
+        assert all(
+            a.foreground.tobytes() == b.foreground.tobytes()
+            and a.measured.actor.tobytes() == b.measured.actor.tobytes()
+            for a, b in zip(frames, control)
+        )
+    assert np.count_nonzero(np.asarray(frames[2].measured.unresolved)) == unknown_px
+    audit = result.recomposited_coupling_delta
+    details = dict(
+        case=missing or "visible",
+        mode=result.mode,
+        reason=result.fallback_reason,
+        release=audit["release_frame"],
+        unknown=audit["unknown_contact_frames"],
+        regressed=audit["candidate_grasp_detach_regression_frames"],
+        gap_at_3=gap,
+    )
+    assert gap <= 2, details
+    if missing:
+        assert 2 in audit["unknown_contact_frames"], details
+    assert audit["release_frame"] in (None, 4), details
+    if 3 in audit["candidate_grasp_detach_regression_frames"]:
+        assert result.mode == "sam_fallback", details
+
 
 
 

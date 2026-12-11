@@ -292,7 +292,7 @@ def build_embedded_gallery() -> list[dict[str, str]]:
     specs = [
         ("phase3", "Phase 3 生产", "低把手木门 low-2103（8 槽位生产对比）", OUT_DIR / "boards" / "door_low-2103_v2_production.png", "实际交付双轨：parametric 模式，mean V_t IoU = 1.0000，遮挡新增覆盖 +492 px（握持期 0 拉开并保留松手自然分离；真实视频无遮挡真值，准确度记 unknown）。"),
         ("phase3", "Phase 3 生产", "高把手木门 high-2103（8 槽位生产对比）", OUT_DIR / "boards" / "door_high-2103_v2_production.png", "实际交付双轨：parametric 模式，mean V_t IoU = 0.9860，遮挡新增覆盖 +302 px（#14 新增覆盖 +13 px；握持期 0 拉开并保留松手自然分离）。"),
-        ("phase3", "Phase 3 生产", "高把手木门 high-2102（握持期把手耦合回退）", OUT_DIR / "boards" / "door_high-2102_v2_production.png", "实际交付双轨（PASS_DUAL_TRACK）：触发 grasp_coupling_regression → 诚实回退 sam_fallback，保住 y=38 #8–#10 握持推进期手与把手 5 空列贴合（避免跳扩至 15 空列），同时保留 #11+ 松手后自然分离。"),
+        ("phase3", "Phase 3 生产", "高把手木门 high-2102（握持期把手耦合回退）", OUT_DIR / "boards" / "door_high-2102_v2_production.png", "实际交付双轨（PASS_DUAL_TRACK）：触发 grasp_coupling_regression → 诚实回退 sam_fallback，在 y=38 #8–#10 避免额外拉开 10 px、恢复原有 5 px 间隙（现有证据不能确认手已握住把手），同时保留 #11+ 松手后自然分离。"),
         ("phase3", "Phase 3 生产", "港灯 lantern-2101-auto（8 槽位净化对比）", OUT_DIR / "boards" / "lantern_2101-auto_v2_production.png", "实际交付双轨（in_place 保持观测物件序列）：统一 observed_border_rgb 渗漏 33 → 2 px，#23 MAE = 2.3476 与 Workbench 一致，0/8 满画幅不透明槽位。"),
         ("phase3", "Phase 3 生产", "木箱 crate-2101（含 #23 MAE 上升反例）", OUT_DIR / "boards" / "crate_2101_v2_production.png", "实际交付双轨：parametric 平移 +18 px，已评接触耦合 0 脱手/0 穿模；完整保留 #23 MAE 24.1040 → 26.0566 反例。"),
         ("phase3", "Phase 3 生产", "红柄拉杆 lever-push-2101（真实合体降级）", OUT_DIR / "boards" / "lever_push-2101_v2_production.png", "包判定 FALLBACK_MERGED：实际交付透明净化合体降级轨（0/8 不透明槽位，ZIP 回读 #21=2.4262 / #24=1.3511 / P_S1=0.0000，原生 #23=2.3384），第 3 行物件轨明确标注“仅诊断候选，未交付”（诊断候选 #23=5.7473）。"),
@@ -930,7 +930,7 @@ updatePlayBtn();
     }},
     {{
       t: "反例 4：high-2102 #8–#10 握持推进期把手间距复核与诚实回退",
-      b: `严格区分“<strong>物件外观完整</strong>”与“<strong>握持期手仍贴住把手</strong>”：${{h2GraspDesc}}。因参数化门板候选在握持期拉开手与把手间距，触发 <code>grasp_coupling_regression</code> 整段诚实回退为 <code>sam_fallback</code>（包级保持 <code>PASS_DUAL_TRACK</code>），既保住 #8–#10 贴合又保留 ${{h2Release}} 松手后自然分离。对照：<code>high-2103</code>（<code>+${{h3.coip_v2.occlusion_coverage.added_occluded_coverage_px_total}} px</code>）与 <code>low-2103</code>（<code>+${{l3.coip_v2.occlusion_coverage.added_occluded_coverage_px_total}} px</code>）握持期 0 拉开并保留松手自然分离。`
+      b: `严格区分“<strong>物件外观完整</strong>”与“<strong>手与把手间距退化</strong>”：${{h2GraspDesc}}（现有证据不能确认手已握住把手）。因参数化门板候选在 #8–#10 额外拉开 10 px，触发 <code>grasp_coupling_regression</code> 整段诚实回退为 <code>sam_fallback</code>（包级保持 <code>PASS_DUAL_TRACK</code>），避免额外拉开 10 px、恢复原有 5 px 间隙，同时保留 ${{h2Release}} 松手后自然分离。对照：<code>high-2103</code>（<code>+${{h3.coip_v2.occlusion_coverage.added_occluded_coverage_px_total}} px</code>）与 <code>low-2103</code>（<code>+${{l3.coip_v2.occlusion_coverage.added_occluded_coverage_px_total}} px</code>）握持期 0 拉开并保留松手自然分离。`
     }},
     {{
       t: "反例 5：3 条左侵木门 + 1 条握持耦合木门诚实回退",

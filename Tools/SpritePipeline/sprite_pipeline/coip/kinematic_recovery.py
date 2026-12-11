@@ -1025,6 +1025,38 @@ def _match_palette_mask(rgba_arr: np.ndarray, pal_arr: np.ndarray, tol: int = 16
     return out
 
 
+def _band_gap_has_unresolved(
+    actor_m: np.ndarray,
+    unres_m: np.ndarray,
+    lead: int,
+    near: int,
+    *,
+    actor_on_neg_side: bool,
+    axis_idx: int,
+    band_depth: int = 4,
+) -> bool:
+    """Return True if unclassified foreground (unresolved) occupies the gap between hand and prop."""
+    if not np.any(unres_m) or not np.any(actor_m):
+        return False
+    lo, hi = (lead + 1, near) if actor_on_neg_side else (near + 1, lead)
+    if lo >= hi:
+        return False
+    h, w = actor_m.shape
+    if axis_idx == 0:
+        x_idx = np.arange(w)[None, :]
+        eff_m = actor_m & ((x_idx >= lead - band_depth) if actor_on_neg_side else (x_idx <= lead + band_depth))
+        eff_orth = np.unique(np.nonzero(eff_m)[0])
+        if len(eff_orth) == 0:
+            return False
+        return bool(np.any(unres_m[eff_orth, lo:hi]))
+    y_idx = np.arange(h)[:, None]
+    eff_m = actor_m & ((y_idx >= lead - band_depth) if actor_on_neg_side else (y_idx <= lead + band_depth))
+    eff_orth = np.unique(np.nonzero(eff_m)[1])
+    if len(eff_orth) == 0:
+        return False
+    return bool(np.any(unres_m[lo:hi, eff_orth]))
+
+
 def _evaluate_hinge_grasp_coupling(
     actor_masks: Sequence[np.ndarray],
     old_props: Sequence[Image.Image],
@@ -1036,6 +1068,7 @@ def _evaluate_hinge_grasp_coupling(
     pivot: tuple[int, int] | None,
     amount: int,
     attachment_boxes: Mapping[str, Sequence[int]] | None,
+    unresolved_masks: Sequence[np.ndarray] | None = None,
 ) -> dict[str, Any]:
     """Audit active-grasp/push hand-to-door (and registered handle) coupling without penalizing post-release."""
     n_frames = len(actor_masks)
@@ -1107,7 +1140,8 @@ def _evaluate_hinge_grasp_coupling(
             am, cand_mov, actor_on_neg_side=actor_on_neg_side, axis_idx=axis_idx
         )
         if lead_t is None:
-            prev_lead = lead_0
+            if first_contact_seen and not released:
+                unknown_contact_frames.append(int(t))
             continue
 
         extended = (lead_t > lead_0 + 4) if actor_on_neg_side else (lead_t < lead_0 - 4)
@@ -1125,13 +1159,35 @@ def _evaluate_hinge_grasp_coupling(
                 continue
 
         if not released:
-            if (not advancing) and ((obs_gap is None or obs_gap > 6) or crossed_to_open):
+            # Unobservable moving prop (or unclassified foreground inside the observed gap)
+            # is strictly unknown: preserve active grasp state and resume auditing once visible.
+            if obs_gap is None or obs_near is None:
+                unknown_contact_frames.append(int(t))
+                prev_lead = lead_t
+                continue
+            if (
+                obs_gap > 5
+                and unresolved_masks is not None
+                and _band_gap_has_unresolved(
+                    am,
+                    unresolved_masks[t],
+                    lead_t,
+                    obs_near,
+                    actor_on_neg_side=actor_on_neg_side,
+                    axis_idx=axis_idx,
+                )
+            ):
+                unknown_contact_frames.append(int(t))
+                prev_lead = lead_t
+                continue
+
+            if (not advancing) and (obs_gap > 6 or crossed_to_open):
                 released = True
                 release_frame = int(t)
                 prev_lead = lead_t
                 continue
 
-            if obs_gap is None or obs_gap > 5:
+            if obs_gap > 5:
                 unknown_contact_frames.append(int(t))
                 prev_lead = lead_t
                 continue
@@ -1470,6 +1526,7 @@ def reconstruct_kinematic_prop(
 
     hinge_coupling: dict[str, Any] | None = None
     if motion == "hinge_swing":
+        unresolved_masks = [np.array(obs.measured.unresolved) > 127 for obs in registered]
         hinge_coupling = _evaluate_hinge_grasp_coupling(
             actor_masks,
             old_props,
@@ -1480,6 +1537,7 @@ def reconstruct_kinematic_prop(
             pivot=pivot,
             amount=amount,
             attachment_boxes=attachment_boxes,
+            unresolved_masks=unresolved_masks,
         )
 
     # Whole-sequence honest fallback decision (NEVER mix parametric & SAM per frame!)

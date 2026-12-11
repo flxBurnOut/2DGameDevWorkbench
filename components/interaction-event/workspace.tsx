@@ -48,14 +48,24 @@ const states: Record<string, string> = {
   stale: '需要刷新结构',
 };
 
-function InitialPair({ preview, draft }: { preview?: Preview; draft: Draft }) {
+function InitialPair({
+  preview,
+  draft,
+  waitMessage,
+}: {
+  preview?: Preview;
+  draft: Draft;
+  waitMessage?: string | null;
+}) {
   if (!preview)
     return (
       <div className="ev-placeholder ev-checker">
         <p>
-          {draft.actor && draft.prop
-            ? '正在按像素计算…'
-            : '选择角色与交互物后，在这里查看首末帧'}
+          {waitMessage
+            ? waitMessage
+            : draft.actor && draft.prop
+              ? '正在按像素计算…'
+              : '选择角色与交互物后，在这里查看首末帧'}
         </p>
       </div>
     );
@@ -155,6 +165,13 @@ export function EventWorkspace() {
     Boolean(draft.sample);
   const complete = !!(draft.actor && draft.prop);
   const parsedColors = parseApprovedColorsInput(colorInput);
+  const colorPreviewGate =
+    draft.motion !== 'in_place' && draft.terminal
+      ? parsedColors.error ||
+        (!draft.approved_new_colors?.length
+          ? '几何运动绑定终态图时请填写至少一个核准色（#RRGGBB）以生成预览'
+          : null)
+      : null;
   const blocker = freezeBlocker(draft, preview, parsedColors.error);
   const spec = normalizeEventSpec(draft, '摆位预览');
   const refKey = JSON.stringify(spec);
@@ -262,13 +279,7 @@ export function EventWorkspace() {
   }, []);
   useEffect(() => {
     if (!refKey || (event && event.state !== 'draft')) return;
-    if (
-      draft.motion !== 'in_place' &&
-      draft.terminal &&
-      (parsedColors.error || !draft.approved_new_colors?.length)
-    ) {
-      return;
-    }
+    if (colorPreviewGate) return;
     const request = new AbortController();
     const current = ++generation.current;
     const update = setTimeout(() => {
@@ -288,7 +299,7 @@ export function EventWorkspace() {
       request.abort();
       clearTimeout(update);
     };
-  }, [refKey, event, draft, parsedColors.error]);
+  }, [refKey, event, draft, colorPreviewGate]);
   useEffect(() => {
     if (
       !event ||
@@ -588,7 +599,11 @@ export function EventWorkspace() {
                 <h2>同框预览</h2>
                 <small>本机计算 · 0 付费</small>
               </div>
-              <InitialPair preview={preview} draft={draft} />
+              <InitialPair
+                preview={preview}
+                draft={draft}
+                waitMessage={colorPreviewGate}
+              />
               {!draft.sample && (
                 <fieldset disabled={locked} className="ev-controls">
                   <label className="ev-line">

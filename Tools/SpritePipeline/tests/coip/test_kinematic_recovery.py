@@ -1839,6 +1839,89 @@ def test_unknown_is_not_a_release(missing, unknown_px):
         assert result.mode == "sam_fallback", details
 
 
+def test_hinge_grasp_hold_on_open_side_short_reach_and_translate_missing_frame():
+    """Second-order adversarial regressions:
+    1) Holding still while touching an open-side door (obs_gap==0, crossed_to_open) must NOT trigger premature release.
+    2) Short approach (<= 4 px reach from obs_gap_0==3 to contact) must still enter grasp auditing.
+    3) Missing SAM prop on an approach frame in translate must NOT inflate unpaired cand_gaps into false coupling_regression.
+    """
+    from sprite_pipeline.coip.kinematic_recovery import _evaluate_hinge_grasp_coupling
+
+    size = (64, 40)
+    actor_col = (45, 95, 195, 255)
+    jamb_col = (70, 50, 35, 255)
+    door_col = (165, 115, 60, 255)
+    jamb = _rect_rgba(size, (40, 8, 41, 31), jamb_col)
+    p0 = jamb.copy()
+    ImageDraw.Draw(p0).rectangle((24, 10, 39, 29), fill=door_col)
+    p1 = jamb.copy()
+    ImageDraw.Draw(p1).rectangle((42, 10, 57, 29), fill=door_col)
+
+    # 1) Actor touches door at t=1 (x=24), pushes onto open side at t=2 (x=41, obs_near=42, obs_gap=0),
+    # holds STILL touching open door at t=3 (x=41, obs_near=42, obs_gap=0 -> must NOT release!),
+    # then at t=4 candidate detaches to x=52 (cand_gap=10) while observed still touches at x=42 -> must catch t=4!
+    a0 = _rect_rgba(size, (4, 12, 20, 31), actor_col)  # starts 3 px away (short reach <= 4 px to x=24!)
+    actor_masks = []
+    old_props = []
+    cand_props = []
+    for t in range(6):
+        pose = a0.copy()
+        if t == 1:
+            ImageDraw.Draw(pose).rectangle((20, 17, 24, 21), fill=actor_col)
+            op, cp = p0.copy(), p0.copy()
+        elif t in (2, 3):
+            ImageDraw.Draw(pose).rectangle((20, 17, 41, 21), fill=actor_col)
+            op, cp = p1.copy(), p1.copy()
+        elif t == 4:
+            ImageDraw.Draw(pose).rectangle((20, 17, 41, 21), fill=actor_col)
+            op = p1.copy()
+            cp = jamb.copy()
+            ImageDraw.Draw(cp).rectangle((52, 10, 57, 29), fill=door_col)
+        elif t == 5:
+            op, cp = p1.copy(), p1.copy()  # retracted back to x=20 -> obs_gap=21 > 6 -> real release at t=5
+        else:
+            op, cp = p0.copy(), p0.copy()
+        actor_masks.append(np.asarray(pose)[:, :, 3] > 0)
+        old_props.append(op)
+        cand_props.append(cp)
+
+    hc = _evaluate_hinge_grasp_coupling(
+        actor_masks,
+        old_props,
+        cand_props,
+        p0_rgba=p0,
+        stat_mask=visible_mask(jamb),
+        axis="vertical",
+        pivot=(40, 29),
+        amount=17,
+        attachment_boxes=None,
+    )
+    assert 1 in hc["grasp_frames"] and 3 in hc["grasp_frames"], hc
+    assert 4 in hc["candidate_grasp_detach_regression_frames"], hc
+    assert hc["release_frame"] == 5, hc
+
+    # 3) Translate with SAM dropping old_props[0] on an approach frame (gap=4 > 2) must stay parametric
+    t_size = (48, 32)
+    crate_col = (160, 110, 55, 255)
+    ta0 = _rect_rgba(t_size, (4, 10, 11, 24), actor_col)
+    tp0 = _rect_rgba(t_size, (16, 14, 24, 24), crate_col)
+    tparts = split_prop(tp0)
+    tp1 = translate(tparts, (8, 0)).render()
+    reg_t = []
+    for i, dx in enumerate([0, 2, 4, 6, 8]):
+        pgt = translate(tparts, (dx, 0)).render()
+        aim = ta0.copy() if i == 0 else _rect_rgba(t_size, (8 + dx, 10, 15 + dx, 24), actor_col)
+        am = visible_mask(aim)
+        pm = Image.new("L", t_size, 0) if i == 0 else ImageChops.subtract(visible_mask(pgt), am)
+        src = Image.alpha_composite(pgt, aim)
+        reg_t.append(measure_visible(src, am, pm, visible_mask(src)))
+    res_t = reconstruct_kinematic_prop(
+        reg_t, a0=ta0, p0=tp0, p1=tp1, stationary=None, motion="translate", pivot=None, amount=8
+    )
+    assert res_t.mode == "parametric", (res_t.mode, res_t.fallback_reason, res_t.recomposited_coupling_delta)
+
+
+
 
 
 

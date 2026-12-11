@@ -1118,13 +1118,6 @@ def _evaluate_hinge_grasp_coupling(
     prev_lead = lead_0
     max_obs_gap_in_grasp: int | None = None
     max_cand_gap_in_grasp: int | None = None
-    obs_gap_0, _, _ = _band_axis_empty_gap(
-        actor_masks[0],
-        (np.array(old_props[0].convert("RGBA"), dtype=np.uint8)[:, :, 3] > 0) & (~stat_m),
-        actor_on_neg_side=actor_on_neg_side,
-        axis_idx=axis_idx,
-    )
-    started_in_contact = obs_gap_0 is not None and obs_gap_0 <= 2
 
     for t in range(n_frames):
         am = actor_masks[t]
@@ -1144,7 +1137,6 @@ def _evaluate_hinge_grasp_coupling(
                 unknown_contact_frames.append(int(t))
             continue
 
-        extended = (lead_t > lead_0 + 4) if actor_on_neg_side else (lead_t < lead_0 - 4)
         advancing = (lead_t > prev_lead) if actor_on_neg_side else (lead_t < prev_lead)
         crossed_to_open = (
             obs_near is not None
@@ -1152,21 +1144,22 @@ def _evaluate_hinge_grasp_coupling(
         )
 
         if not first_contact_seen:
-            if (extended or started_in_contact) and obs_gap is not None and obs_gap <= 2:
+            if obs_gap is not None and obs_gap <= 2:
                 first_contact_seen = True
             else:
                 prev_lead = lead_t
                 continue
 
         if not released:
-            # Unobservable moving prop (or unclassified foreground inside the observed gap)
+            # Unobservable moving prop (or unclassified foreground inside a separation gap)
             # is strictly unknown: preserve active grasp state and resume auditing once visible.
             if obs_gap is None or obs_near is None:
                 unknown_contact_frames.append(int(t))
                 prev_lead = lead_t
                 continue
             if (
-                obs_gap > 5
+                obs_gap > 2
+                and (obs_gap > 5 or crossed_to_open)
                 and unresolved_masks is not None
                 and _band_gap_has_unresolved(
                     am,
@@ -1181,7 +1174,7 @@ def _evaluate_hinge_grasp_coupling(
                 prev_lead = lead_t
                 continue
 
-            if (not advancing) and (obs_gap > 6 or crossed_to_open):
+            if (not advancing) and (obs_gap > 6 or (crossed_to_open and obs_gap > 2)):
                 released = True
                 release_frame = int(t)
                 prev_lead = lead_t
@@ -1506,9 +1499,8 @@ def reconstruct_kinematic_prop(
             axis_idx=coupling_axis_idx,
             actor_on_neg_side=coupling_actor_on_neg,
         )
-        if og is not None:
+        if og is not None and ng is not None:
             old_gaps.append(og)
-        if ng is not None:
             cand_gaps.append(ng)
 
     cand_added_cov_total = int(sum(cand_added_cov_per_frame))
@@ -2415,6 +2407,8 @@ def run_kinematic_recovery(
         raise ValueError("a0, p0, p1 must share the stage size")
 
     c_guard = extract_palette(a0_rgba) | extract_palette(p0_rgba) | extract_palette(p1_rgba)
+    if surface_reference is not None:
+        c_guard = c_guard | extract_palette(surface_reference.convert("RGBA"))
     shift = (int(l1_shift_xy_px[0]), int(l1_shift_xy_px[1]))
 
     # 1. Module A: HD signal purification + dual-path projection, reusing exact L1 shift
@@ -2510,6 +2504,7 @@ def run_kinematic_recovery(
     total_allowed = sum(row["allowed"] for row in pre_quant_per_frame)
     total_cross = sum(row["cross_entity"] for row in pre_quant_per_frame)
     total_oop = sum(row["out_of_palette"] for row in pre_quant_per_frame)
+    total_disallowed_new = sum(row["disallowed_new"] for row in pre_quant_per_frame)
     actor_cross_entity_pre_quant: dict[str, Any] = {
         "measured_before_quantization": True,
         "palette_tolerance": float(palette_tolerance),
@@ -2517,6 +2512,7 @@ def run_kinematic_recovery(
         "total_allowed": int(total_allowed),
         "total_cross_entity": int(total_cross),
         "total_out_of_palette": int(total_oop),
+        "total_disallowed_new": int(total_disallowed_new),
         "cross_entity_rate": round(total_cross / max(1, total_px), 6),
         "per_frame": pre_quant_per_frame,
     }

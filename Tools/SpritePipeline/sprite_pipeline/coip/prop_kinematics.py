@@ -14,22 +14,30 @@ from .stage_ops import ImageSource, XY, integers, part_mask, place_on_canvas, re
 
 @dataclass(frozen=True)
 class PropParts:
-    """Full-size transparent layers. Static foreground pixels take precedence at a joint."""
+    """Full-size transparent layers. Static foreground pixels take precedence at a joint unless base_on_top is False."""
     base: Image.Image
     body: Image.Image
     attachments: dict[str, Image.Image]
+    base_on_top: bool = True
 
     def render(self) -> Image.Image:
-        image = self.body.copy()
+        if self.base_on_top:
+            image = self.body.copy()
+            for part in self.attachments.values():
+                image.paste(part, mask=part.getchannel("A"))
+            image.paste(self.base, mask=self.base.getchannel("A"))
+            return image
+        image = self.base.copy()
+        image.paste(self.body, mask=self.body.getchannel("A"))
         for part in self.attachments.values():
             image.paste(part, mask=part.getchannel("A"))
-        image.paste(self.base, mask=self.base.getchannel("A"))
         return image
 
 
 def split_prop(source: ImageSource, *, base: ImageSource | None = None,
                body: ImageSource | None = None,
-               attachments: Mapping[str, ImageSource] | None = None) -> PropParts:
+               attachments: Mapping[str, ImageSource] | None = None,
+               base_on_top: bool = True) -> PropParts:
     """Partition the visible sprite. Supplied masks must be disjoint.
 
     With no body mask the remainder moves; with only a body mask the remainder
@@ -71,12 +79,13 @@ def split_prop(source: ImageSource, *, base: ImageSource | None = None,
         base_region = available
     elif available.getbbox():
         raise ValueError("explicit prop masks leave unassigned visible pixels")
-    return PropParts(layer(base_region), layer(body_region), details)
+    return PropParts(layer(base_region), layer(body_region), details, base_on_top=base_on_top)
 
 
 def _move(parts: PropParts, transform: Callable[[Image.Image], Image.Image]) -> PropParts:
     return PropParts(parts.base.copy(), transform(parts.body),
-                     {name: transform(part) for name, part in parts.attachments.items()})
+                     {name: transform(part) for name, part in parts.attachments.items()},
+                     base_on_top=parts.base_on_top)
 
 
 def in_place(parts: PropParts) -> PropParts:
@@ -89,9 +98,38 @@ def translate(parts: PropParts, delta: XY) -> PropParts:
     return _move(parts, lambda image: place_on_canvas(image, image.size, delta))
 
 
-def rotate_2d(parts: PropParts, *, pivot: XY, degrees: float) -> PropParts:
+def _majority_downsample(image: Image.Image, width: int, height: int, factor: int) -> Image.Image:
+    """Downsample a supersampled RGBA image by factor via opaque majority vote without blending."""
+    raw = image.tobytes()
+    row_bytes = width * factor * 4
+    area = factor * factor
+    threshold = (area + 1) // 2
+    block_bytes = factor * 4
+    out = bytearray(width * height * 4)
+    for by in range(height):
+        y_base = by * factor
+        out_row = by * width * 4
+        for bx in range(width):
+            x_byte = bx * block_bytes
+            opaque = []
+            for dy in range(factor):
+                start = (y_base + dy) * row_bytes + x_byte
+                for dx in range(0, block_bytes, 4):
+                    if raw[start + dx + 3]:
+                        opaque.append(raw[start + dx:start + dx + 4])
+            if len(opaque) >= threshold:
+                winner = (opaque[0] if len(opaque) == area and opaque.count(opaque[0]) == area
+                          else Counter(opaque).most_common(1)[0][0])
+                pos = out_row + bx * 4
+                out[pos:pos + 4] = winner
+    return Image.frombytes("RGBA", (width, height), bytes(out))
+
+
+def rotate_2d(parts: PropParts, *, pivot: XY, degrees: float, supersample: int = 1) -> PropParts:
     """Rotate moving layers clockwise around the center of the named stage pixel."""
     integers(*pivot)
+    if type(supersample) is not int or not 1 <= supersample <= 8:
+        raise ValueError("supersample must be an integer between 1 and 8")
     if not isfinite(degrees):
         raise ValueError("rotation must be a finite angle")
     angle = radians(degrees % 360)
@@ -110,9 +148,20 @@ def rotate_2d(parts: PropParts, *, pivot: XY, degrees: float) -> PropParts:
         w = ceil(max(x for x, _ in corners)) - x0
         h = ceil(max(y for _, y in corners)) - y0
         # Render the full transformed footprint first so bounds checks see clipping.
-        inverse = (c, s, px + c*(x0-px) + s*(y0-py),
-                   -s, c, py - s*(x0-px) + c*(y0-py))
-        patch = image.transform((w, h), Image.Transform.AFFINE, inverse, Image.Resampling.NEAREST)
+        if supersample == 1:
+            inverse = (c, s, px + c*(x0-px) + s*(y0-py),
+                       -s, c, py - s*(x0-px) + c*(y0-py))
+            patch = image.transform((w, h), Image.Transform.AFFINE, inverse, Image.Resampling.NEAREST)
+        else:
+            hi_res = image.resize((image.width * supersample, image.height * supersample),
+                                  Image.Resampling.NEAREST)
+            px_hi, py_hi = px * supersample, py * supersample
+            x0_hi, y0_hi = x0 * supersample, y0 * supersample
+            inverse_hi = (c, s, px_hi + c*(x0_hi-px_hi) + s*(y0_hi-py_hi),
+                          -s, c, py_hi - s*(x0_hi-px_hi) + c*(y0_hi-py_hi))
+            hi_patch = hi_res.transform((w * supersample, h * supersample),
+                                        Image.Transform.AFFINE, inverse_hi, Image.Resampling.NEAREST)
+            patch = _majority_downsample(hi_patch, w, h, supersample)
         if not patch.getchannel("A").getbbox():
             raise ValueError("rotation on the pixel grid erased a moving part")
         return place_on_canvas(patch, image.size, (x0, y0))
@@ -177,7 +226,8 @@ def _registered_surface(parts: PropParts, reference: ImageSource) -> Image.Image
 def hinge_swing(parts: PropParts, *, pivot: int, extent: int,
                 axis: Literal["vertical", "horizontal"] = "vertical", tip_inset: int = 0,
                 attachment_positions: Mapping[str, int] | None = None,
-                surface_reference: ImageSource | None = None) -> PropParts:
+                surface_reference: ImageSource | None = None,
+                clip_attachments_to_base: bool = False) -> PropParts:
     """Project a panel between the fixed axis pixel and free-edge pixel pivot + extent.
 
     A vertical axis uses stage x; a horizontal axis uses stage y. tip_inset
@@ -240,7 +290,9 @@ def hinge_swing(parts: PropParts, *, pivot: int, extent: int,
             face.paste(strip, (x, y+edge_depth))
     silhouette = face.getchannel("A")
 
-    occupied = orient(parts.base).getchannel("A")
+    base_mask = orient(parts.base).getchannel("A")
+    occupied_attachments = Image.new("L", body.size)
+    blank = Image.new("RGBA", body.size)
     details = {}
     for name, part in parts.attachments.items():
         native = orient(part)
@@ -258,8 +310,77 @@ def hinge_swing(parts: PropParts, *, pivot: int, extent: int,
         mask = moved.getchannel("A")
         if not ImageChops.darker(mask, silhouette).getbbox():
             raise ValueError(f"attachment {name!r} misses the panel")
-        if ImageChops.darker(mask, occupied).getbbox():
+        if parts.base_on_top and ImageChops.darker(mask, base_mask).getbbox():
+            if not clip_attachments_to_base:
+                raise ValueError(f"attachment {name!r} would be occluded")
+            mask = ImageChops.subtract(mask, base_mask)
+            if not mask.getbbox() or not ImageChops.darker(mask, silhouette).getbbox():
+                raise ValueError(f"attachment {name!r} would be occluded")
+            moved = Image.composite(moved, blank, mask)
+        if ImageChops.darker(mask, occupied_attachments).getbbox():
             raise ValueError(f"attachment {name!r} would be occluded")
-        occupied = ImageChops.lighter(occupied, mask)
+        occupied_attachments = ImageChops.lighter(occupied_attachments, mask)
         details[name] = orient(moved)
-    return PropParts(parts.base.copy(), orient(face), details)
+    return PropParts(parts.base.copy(), orient(face), details, base_on_top=parts.base_on_top)
+
+
+def hinge_sweep_candidates(
+    parts: PropParts,
+    *,
+    pivot: int,
+    start_extent: int,
+    end_extent: int,
+    axis: Literal["vertical", "horizontal"] = "vertical",
+    tip_inset: int = 0,
+    surface_reference: ImageSource | None = None,
+) -> list[tuple[int, Image.Image]]:
+    """Generate rendered RGBA candidates for every valid integer extent from start_extent to end_extent.
+
+    Steps monotonically in the signed direction from start_extent toward end_extent,
+    skipping zero and any narrow/degenerate extents where hinge_swing raises ValueError.
+    Attachments are clipped against the static base layer instead of aborting on partial overlap.
+    """
+    integers(pivot, start_extent, end_extent, tip_inset)
+    if axis not in ("vertical", "horizontal") or tip_inset < 0:
+        raise ValueError("expected a hinge axis and nonnegative tip inset")
+    resolved = (
+        parts if surface_reference is None
+        else PropParts(parts.base, _registered_surface(parts, surface_reference),
+                       parts.attachments, base_on_top=parts.base_on_top)
+    )
+    oriented_body = (
+        resolved.body.transpose(Image.Transpose.TRANSPOSE) if axis == "horizontal" else resolved.body
+    )
+    bounds = oriented_body.getchannel("A").getbbox()
+    if not bounds:
+        raise ValueError("hinge requires a visible body")
+    l, top, r, bottom = bounds
+    if not l - 1 <= pivot <= r:
+        raise ValueError("hinge axis must meet or adjoin the source body")
+    if bottom - top <= 2 * tip_inset:
+        raise ValueError("hinge would clip or collapse the panel")
+
+    min_extent = -pivot
+    max_extent = oriented_body.width - 1 - pivot
+    clamped_start = max(min_extent, min(max_extent, start_extent))
+    clamped_end = max(min_extent, min(max_extent, end_extent))
+    step = 1 if end_extent >= start_extent else -1
+    if (clamped_end - clamped_start) * step < 0:
+        return []
+    candidates: list[tuple[int, Image.Image]] = []
+    for extent in range(clamped_start, clamped_end + step, step):
+        if extent == 0:
+            continue
+        try:
+            posed = hinge_swing(
+                resolved,
+                pivot=pivot,
+                extent=extent,
+                axis=axis,
+                tip_inset=tip_inset,
+                clip_attachments_to_base=True,
+            )
+        except ValueError:
+            continue
+        candidates.append((extent, posed.render()))
+    return candidates

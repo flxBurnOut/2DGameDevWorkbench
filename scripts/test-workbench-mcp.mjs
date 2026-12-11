@@ -11,7 +11,7 @@ import { access, readFile, readdir } from 'node:fs/promises';
 import { loadManifest } from '../lib/workbench/workbench-manifest.mjs';
 import { agentRequest } from '../lib/workbench/agent-api.mjs';
 import { imageEditOperationSchema } from '../lib/workbench/image-edit-contract.mjs';
-import { clientProfile, clientEnvironment } from '../lib/workbench/mcp-client.mjs';
+import { clientProfile, clientEnvironment, eventMedia } from '../lib/workbench/mcp-client.mjs';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, '..');
@@ -74,17 +74,35 @@ try {
   const byName = (a, b) => a.localeCompare(b);
   assert.deepEqual([...names].sort(byName), [...(await loadManifest()).agentAssets.mcpServer.tools].sort(byName));
   for (const [clientName, expected] of [['codex-mcp-client', 'codex'], ['Antigravity IDE', 'antigravity'],
-    ['agy', 'antigravity'], ['CodeBuddy', 'workbuddy'], ['other', 'generic']]) {
+    ['agy', 'antigravity'], ['opencode', 'opencode'], ['OpenCode Desktop', 'opencode'], ['CodeBuddy', 'workbuddy'], ['other', 'generic']]) {
     assert.equal(clientProfile(clientName, ''), expected);
   }
   const starting = {status:'starting', frontend:{ready:false, hostAction:{tool:'present_files'}}, message:'WorkBuddy'};
-  for (const host of ['codex', 'antigravity']) {
+  for (const host of ['codex', 'antigravity', 'opencode']) {
     const named = clientEnvironment({environment:starting}, host, 'test');
     assert.equal(named.mcp.host, host);
     assert.equal(named.environment.frontend.ready, false);
     assert.doesNotMatch(JSON.stringify(named), /WorkBuddy|present_files/);
   }
   assert.equal(clientEnvironment(starting, 'workbuddy', 'test'), starting);
+  const rawSecret = Buffer.from('RAW_OBSERVED_PIXELS').toString('base64');
+  const pbPayload = {
+    verdict: 'FALLBACK_MERGED',
+    merged_source: 'purified_merged_fallback',
+    tracks: { merged: [rawSecret] },
+    comparators: { raw_observed: [rawSecret, rawSecret] },
+    terminal: rawSecret,
+    measurements: { accounts: {} },
+  };
+  for (const mode of ['images', 'metadata']) {
+    const stripped = eventMedia(pbPayload, { operation: 'playback', media: mode, track: 'merged' }, 'opencode');
+    assert.equal(stripped.comparators, undefined, `eventMedia(${mode}) must strip raw comparator pixels`);
+    assert.deepEqual(stripped.availableComparators, ['raw_observed']);
+    if (mode === 'metadata') {
+      assert.equal(stripped.images, undefined);
+      assert.doesNotMatch(JSON.stringify(stripped), new RegExp(rawSecret));
+    }
+  }
   const fill = rgba => imageEditOperationSchema.safeParse({type:'fill', x:1, y:1, rgba}).success;
   assert(fill([0, 1, 2, 255]));
   for (const invalid of [[0,1,2], [0,1,2,3,4], [0,1,2,256], [-1,1,2,3], [0,1.5,2,3]]) assert(!fill(invalid));
@@ -103,6 +121,12 @@ try {
     assert.equal(schema.maxItems, count);
     assert.equal(schema.items.type, 'integer');
   }
+  for (const field of ['amount_y', 'axis', 'tip_inset', 'base_on_top', 'attachments', 'surface_reference', 'approved_new_colors']) {
+    assert.ok(Object.hasOwn(spec, field), `workbench_interaction_event spec missing ${field}`);
+  }
+  assert.deepEqual(spec.side.enum, ['left', 'right', 'top', 'stage']);
+  const roleEnum = listed.tools.find(t => t.name === 'workbench_interaction_event').inputSchema.properties.role.enum;
+  assert.ok(roleEnum.includes('surface_reference'));
   assert.equal(
     listed.tools.find((tool) => tool.name === 'workbench_start_frontend')
       .annotations.readOnlyHint,

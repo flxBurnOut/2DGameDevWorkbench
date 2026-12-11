@@ -15,7 +15,8 @@ from sprite_pipeline.asset_catalog import AssetCatalog
 from sprite_pipeline.collaboration.contracts import digest
 from sprite_pipeline.collaboration.structure_parser import PARSER_VERSION
 from sprite_pipeline.coip import event_video
-from sprite_pipeline.coip.events import Command, Events
+from sprite_pipeline.coip.event_stage import EventSpec, stage_images
+from sprite_pipeline.coip.events import Command, Events, fingerprint
 from sprite_pipeline.coip.ledger import ExperimentLedger
 from sprite_pipeline.errors import ConflictError
 from sprite_pipeline.jsonio import atomic_write_json
@@ -208,3 +209,385 @@ def test_read_only_ledger_extended_namespace(tmp_path):
         assert db.execute("select count(*) from probe").fetchone() == (0,)
         with pytest.raises(sqlite3.OperationalError):
             db.execute("insert into probe values (5)")
+
+
+def test_event_spec_serializer_omits_defaults_and_preserves_fingerprint(workspace):
+    data = draft(workspace)
+    spec = EventSpec.model_validate(data)
+    dumped = spec.model_dump(mode="json")
+    new_keys = ("amount_y", "axis", "tip_inset", "base_on_top", "attachments", "surface_reference")
+    for key in new_keys:
+        assert key not in dumped
+    legacy_spec = dict(
+        actor={**data["actor"], "box": list(data["actor"]["box"])},
+        prop={**data["prop"], "box": list(data["prop"]["box"])},
+        terminal=None, intent=data["intent"], motion="translate",
+        gap=2, amount=8, actor_dx=8, actor_dy=0, moving=None, pivot=None, side="left", size=[64, 48],
+        ground=40, sample=None,
+    )
+    assert dumped == legacy_spec
+    base = dict(id="a"*32, revision=1, request={"request_id": "req-1"}, anchors={"merged-start": "0"*64}, fixture=None)
+    assert fingerprint({**base, "spec": dumped}) == fingerprint({**base, "spec": legacy_spec})
+
+    extended = EventSpec.model_validate({
+        **data, "amount_y": 3, "axis": "horizontal", "tip_inset": 2, "base_on_top": False,
+        "attachments": {"handle": [8, 10, 10, 12]}, "surface_reference": data["prop"],
+    })
+    ext_dump = extended.model_dump(mode="json")
+    for key in new_keys:
+        assert key in ext_dump
+    assert EventSpec.model_validate(ext_dump) == extended
+
+
+def test_vertical_translate_preview_and_freeze(workspace):
+    data = {
+        **draft(workspace),
+        "motion": "translate",
+        "amount": 0,
+        "amount_y": 3,
+        "actor_dx": 0,
+        "actor_dy": 3,
+        "intent": "The actor lowers the block downward.",
+    }
+    preview = workspace.handle(Command(operation="preview", spec=data))
+    assert preview["valid"] and preview["start"] != preview["end"]
+    assert preview["terminal_contact"]["distance_px"] == preview["contact"]["distance_px"]
+    assert preview["kinematics"]["motion"] == "translate"
+    assert preview["kinematics"]["amount"] == 0 and preview["kinematics"]["amount_y"] == 3
+    assert preview["kinematics"]["attachments"] == []
+
+    spec = EventSpec.model_validate(data)
+    images, stage_data = stage_images(workspace.refs, spec)
+    assert set(images) == {"actor-start", "prop-start", "actor-end", "prop-end", "merged-start", "merged-end", "stationary"}
+    sbox, ebox = images["prop-start"].getbbox(), images["prop-end"].getbbox()
+    assert (ebox[0] - sbox[0], ebox[1] - sbox[1]) == (0, 3)
+
+    ori = event_video._orientation_args(spec, images, stage_data)
+    x, y = stage_data["contact"]["closest_pair"][1]
+    assert "--to" in ori
+    idx = ori.index("--to")
+    assert ori[idx + 1:idx + 3] == [str(x), str(y + 3)]
+
+    if shutil.which("ffmpeg"):
+        row = workspace.handle(Command(operation="freeze", revision=0, spec=data))
+        assert row["state"] == "frozen"
+        assert row["spec"]["amount_y"] == 3
+        assert row["preview"]["kinematics"]["amount_y"] == 3
+        assert set(row["anchors"]) == set(images)
+
+
+def test_hinge_swing_with_attachments_and_surface_reference(workspace):
+    bare = Image.new("RGBA", (32, 32))
+    ImageDraw.Draw(bare).rectangle((4, 6, 15, 25), fill=(40, 90, 200, 255))
+    door = bare.copy()
+    handle_color = (240, 200, 30, 255)
+    ImageDraw.Draw(door).rectangle((11, 14, 12, 15), fill=handle_color)
+
+    def register(image, role):
+        out = io.BytesIO()
+        image.save(out, "PNG")
+        rec = workspace.handle(Command(operation="reference", role=role, png=base64.b64encode(out.getvalue()).decode()))
+        return {k: rec[k] for k in ("sha256", "version", "box", "part")}
+
+    actor_ref = ref(workspace, "actor", "green")
+    door_ref = register(door, "prop")
+    surface_ref = register(bare, "surface_reference")
+    assert surface_ref["part"] is None
+    data = dict(
+        actor=actor_ref,
+        prop=door_ref,
+        surface_reference=surface_ref,
+        intent="The actor swings the hinged door panel open.",
+        motion="hinge_swing",
+        gap=2,
+        amount=6,
+        axis="vertical",
+        tip_inset=1,
+        moving=[4, 6, 16, 26],
+        attachments={"handle": [11, 14, 13, 16]},
+        size=[64, 48],
+        ground=40,
+    )
+    preview = workspace.handle(Command(operation="preview", spec=data))
+    assert preview["valid"] and preview["start"] != preview["end"]
+    assert preview["kinematics"]["motion"] == "hinge_swing"
+    assert preview["kinematics"]["axis"] == "vertical"
+    assert preview["kinematics"]["tip_inset"] == 1
+    assert preview["kinematics"]["attachments"] == ["handle"]
+
+    spec = EventSpec.model_validate(data)
+    images, stage_data = stage_images(workspace.refs, spec)
+    end_pixels = images["prop-end"].load()
+    handle_coords = [
+        (x, y)
+        for y in range(images["prop-end"].height)
+        for x in range(images["prop-end"].width)
+        if end_pixels[x, y] == handle_color
+    ]
+    assert len(handle_coords) == 4
+    xs = [p[0] for p in handle_coords]
+    ys = [p[1] for p in handle_coords]
+    assert (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1) == (2, 2)
+
+    horiz_data = {**data, "axis": "horizontal", "amount": -6, "ground": 40}
+    horiz_spec = EventSpec.model_validate(horiz_data)
+    horiz_images, horiz_stage = stage_images(workspace.refs, horiz_spec)
+    horiz_ori = event_video._orientation_args(horiz_spec, horiz_images, horiz_stage)
+    assert "--hinge-axis" in horiz_ori and horiz_ori[horiz_ori.index("--hinge-axis") + 1] == "horizontal"
+    hx, _ = horiz_stage["contact"]["closest_pair"][1]
+    _, hpy = horiz_stage["pivot"]
+    assert horiz_ori[horiz_ori.index("--to") + 1:horiz_ori.index("--to") + 3] == [str(hx), str(hpy - 6)]
+
+    if shutil.which("ffmpeg"):
+        row = workspace.handle(Command(operation="freeze", revision=0, spec=data))
+        assert row["state"] == "frozen"
+        assert row["preview"]["kinematics"]["attachments"] == ["handle"]
+        assert "surface_reference" in row["spec"]
+        # Mutating the surface_reference source image must invalidate the frozen record on get.
+        (workspace.refs.folder / (surface_ref["sha256"] + ".png")).write_bytes(b"corrupted")
+        stale = workspace.handle(Command(operation="get", id=row["id"]))
+        assert stale["state"] == "stale"
+
+
+def test_stone_pressure_plate_normal_entry_parity_and_localized_change_guards(workspace, monkeypatch):
+    import json
+    import zipfile
+    from pathlib import Path
+    import numpy as np
+
+    plate_dir = (
+        Path(__file__).resolve().parents[4]
+        / "docs"
+        / "问题清单"
+        / "2026-12-09-COIP帧处理丢弃运动学先验与运动信息丢失"
+        / "phase2-static-prototypes"
+        / "plate"
+    )
+    actor_start = Image.open(plate_dir / "actor-start.png").convert("RGBA")
+    prop_start = Image.open(plate_dir / "prop-start.png").convert("RGBA")
+    prop_end = Image.open(plate_dir / "prop-end.png").convert("RGBA")
+    merged_end = Image.open(plate_dir / "merged-end.png").convert("RGBA")
+    stationary_mask = Image.open(plate_dir / "stationary-mask.png").convert("L")
+    c_new = json.loads((plate_dir / "C_new.json").read_text(encoding="utf-8"))
+    approved = [
+        [int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)]
+        for h in c_new["approved"]
+    ]
+    body_mask = Image.fromarray(
+        ((np.array(prop_start)[:, :, 3] > 0) & (np.array(stationary_mask) < 128)).astype(np.uint8) * 255,
+        mode="L",
+    )
+    moving_box = list(body_mask.getbbox())
+
+    def register(image: Image.Image, role: str) -> dict:
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        rec = workspace.handle(
+            Command(operation="reference", role=role, png=base64.b64encode(buf.getvalue()).decode())
+        )
+        return {k: rec[k] for k in ("sha256", "version", "box", "part")}
+
+    a_ref = register(actor_start, "actor")
+    p_ref = register(prop_start, "prop")
+    t_ref = register(prop_end, "terminal")
+    t_ref["box"] = list(c_new["stage_roi_half_open"])
+    t_ref["part"] = None
+
+    base_spec = {
+        "actor": a_ref,
+        "prop": p_ref,
+        "terminal": t_ref,
+        "intent": "Actor steps onto stone pressure plate, dropping slab 3 px and lighting front rune.",
+        "motion": "translate",
+        "gap": 0,
+        "amount": 0,
+        "amount_y": 3,
+        "actor_dx": 0,
+        "actor_dy": 3,
+        "side": "stage",
+        "moving": moving_box,
+        "base_on_top": True,
+        "approved_new_colors": approved,
+        "size": [128, 128],
+        "ground": 106,
+    }
+
+    preview = workspace.handle(Command(operation="preview", spec=base_spec))
+    assert preview["valid"] is True
+    assert preview["contact"]["distance_px"] == 1.0
+    assert preview["terminal_contact"]["distance_px"] == 1.0
+    assert preview["kinematics"]["approved_new_colors"] == approved
+    assert preview["kinematics"]["change_region_box"] == list(c_new["stage_roi_half_open"])
+
+    images, _ = stage_images(workspace.refs, EventSpec.model_validate(base_spec))
+    assert images["prop-end"].tobytes() == prop_end.tobytes()
+    assert images["merged-end"].tobytes() == merged_end.tobytes()
+
+    # Negative test 1: 漏亮 (unlit translated terminal with 0 approved new pixels inside ROI)
+    unlit_arr = np.array(prop_end, dtype=np.uint8)
+    rx0, ry0, rx1, ry1 = c_new["stage_roi_half_open"]
+    unlit_arr[ry0:ry1, rx0:rx1] = np.array(prop_start, dtype=np.uint8)[ry0:ry1, rx0:rx1]
+    t_unlit = register(Image.fromarray(unlit_arr, mode="RGBA"), "terminal")
+    t_unlit["box"] = list(c_new["stage_roi_half_open"])
+    t_unlit["part"] = None
+    miss_glow = workspace.handle(Command(operation="preview", spec={**base_spec, "terminal": t_unlit}))
+    assert miss_glow["valid"] is False
+
+    # Negative test 2: 越界改色 (unapproved color inside ROI + approved glow outside ROI)
+    bad_color_arr = np.array(prop_end, dtype=np.uint8)
+    bad_color_arr[ry0 + 1, rx0 + 1, :3] = (0, 255, 0)
+    t_bad_col = register(Image.fromarray(bad_color_arr, mode="RGBA"), "terminal")
+    t_bad_col["box"] = list(c_new["stage_roi_half_open"])
+    t_bad_col["part"] = None
+    assert workspace.handle(Command(operation="preview", spec={**base_spec, "terminal": t_bad_col}))["valid"] is False
+
+    oob_arr = np.array(prop_end, dtype=np.uint8)
+    oob_arr[ry0, rx0 - 2, :3] = tuple(approved[0])
+    t_oob = register(Image.fromarray(oob_arr, mode="RGBA"), "terminal")
+    t_oob["box"] = list(c_new["stage_roi_half_open"])
+    t_oob["part"] = None
+    assert workspace.handle(Command(operation="preview", spec={**base_spec, "terminal": t_oob}))["valid"] is False
+
+    # Negative test 3: 擅改底座 (unauthorized base pixel tampered outside change region)
+    tamper_arr = np.array(prop_end, dtype=np.uint8)
+    tamper_arr[102, 62, :3] = (200, 30, 30)
+    t_tamper = register(Image.fromarray(tamper_arr, mode="RGBA"), "terminal")
+    t_tamper["box"] = list(c_new["stage_roi_half_open"])
+    t_tamper["part"] = None
+    assert workspace.handle(Command(operation="preview", spec={**base_spec, "terminal": t_tamper}))["valid"] is False
+
+    # Test top placement support as well
+    top_preview = workspace.handle(
+        Command(
+            operation="preview",
+            spec={
+                "actor": ref(workspace, "actor", "green"),
+                "prop": ref(workspace, "prop", "red"),
+                "intent": "Step from top.",
+                "motion": "translate",
+                "gap": 1,
+                "amount": 0,
+                "amount_y": 2,
+                "actor_dx": 0,
+                "actor_dy": 2,
+                "side": "top",
+                "size": [48, 48],
+                "ground": 44,
+            },
+        )
+    )
+    assert top_preview["valid"] is True
+
+    # Legacy default EventSpec serialization non-regression (no approved_new_colors key emitted when None)
+    legacy_spec = EventSpec.model_validate(draft(workspace)).model_dump(mode="json")
+    assert "approved_new_colors" not in legacy_spec
+    assert legacy_spec["side"] == "left"
+
+    # Full normal Events flow: freeze -> offline submit -> playback + AssetCatalog + P_S1 exact byte match
+    if shutil.which("ffmpeg"):
+        monkeypatch.setenv("FORGE_COIP_OFFLINE", "1")
+        monkeypatch.setattr(
+            "sprite_pipeline.coip.event_delivery.SamBridge",
+            lambda root: type("Missing", (), {"weights": root / "missing.pt", "python": root / "missing-py"})(),
+        )
+        frozen = workspace.handle(Command(operation="freeze", revision=0, spec=base_spec))
+        assert frozen["state"] == "frozen"
+        done = workspace.handle(
+            Command(
+                operation="submit",
+                id=frozen["id"],
+                revision=frozen["revision"],
+                spec=EventSpec.model_validate(frozen["spec"]),
+                approval=frozen["approval"],
+                authorized=True,
+            )
+        )
+        if done["state"] in ("submitted", "processing"):
+            done = workspace.handle(
+                Command(operation="poll", id=frozen["id"], revision=frozen["revision"])
+            )
+        assert done["state"] == "completed"
+        pb = workspace.handle(Command(operation="playback", id=frozen["id"]))
+        assert len(pb["tracks"]["merged"]) == 8
+        assert "raw_observed" in pb.get("comparators", {})
+        saved = AssetCatalog(workspace.service).detail(done["result"]["assetId"])
+        assert saved["id"] == done["result"]["assetId"]
+        pkg_path = workspace.file(workspace.record(frozen["id"]), "package")
+        with zipfile.ZipFile(pkg_path) as zf:
+            p_s1 = Image.open(io.BytesIO(zf.read("prop-terminal.png"))).convert("RGBA")
+        assert p_s1.tobytes() == prop_end.tobytes()
+
+
+def test_event_stage_bounds_dirty_transparent_rgb_and_in_place_colors(workspace):
+    """Regression: side=stage validates ground bounds, localized diff ignores alpha=0 RGB, in_place rejects approved_new_colors."""
+    def encode_png(im: Image.Image) -> str:
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
+    def bind_ref(item: dict) -> dict:
+        return {k: item[k] for k in ("sha256", "version", "box", "part")}
+
+    actor = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    ImageDraw.Draw(actor).rectangle((4, 10, 10, 24), fill=(50, 90, 200, 255))
+    prop = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    ImageDraw.Draw(prop).rectangle((16, 16, 24, 24), fill=(150, 110, 70, 255))
+
+    # Build a translated terminal with approved color inside ROI AND dirty RGB (255,255,255,0) outside ROI
+    term = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    ImageDraw.Draw(term).rectangle((18, 16, 26, 24), fill=(150, 110, 70, 255))
+    term.putpixel((22, 20), (240, 200, 40, 255))
+    term.putpixel((2, 2), (255, 255, 255, 0))
+
+    a_ref = workspace.handle(Command(operation="reference", role="actor", png=encode_png(actor)))
+    p_ref = workspace.handle(Command(operation="reference", role="prop", png=encode_png(prop)))
+    t_ref = workspace.handle(Command(operation="reference", role="terminal", png=encode_png(term)))
+
+    # 1) Dirty RGB behind alpha=0 must pass localized appearance validation
+    valid_spec = EventSpec.model_validate({
+        "actor": bind_ref(a_ref),
+        "prop": bind_ref(p_ref),
+        "terminal": {**bind_ref(t_ref), "box": [22, 20, 23, 21], "part": None},
+        "intent": "push and glow",
+        "motion": "translate",
+        "gap": 0,
+        "amount": 2,
+        "side": "stage",
+        "size": [32, 32],
+        "ground": 25,
+        "approved_new_colors": [[240, 200, 40]],
+    })
+    images, meta = stage_images(workspace.refs, valid_spec)
+    assert meta["ground"] == 25 and images["prop-end"].getpixel((22, 20)) == (240, 200, 40, 255)
+
+    # 2) Out-of-bounds ground with side=stage must be rejected before freeze/submit
+    for bad_ground in (-5, 33):
+        bad_spec = EventSpec.model_validate({
+            "actor": bind_ref(a_ref),
+            "prop": bind_ref(p_ref),
+            "intent": "push",
+            "motion": "translate",
+            "gap": 0,
+            "amount": 2,
+            "side": "stage",
+            "size": [32, 32],
+            "ground": bad_ground,
+        })
+        with pytest.raises(ValueError, match="地平线"):
+            stage_images(workspace.refs, bad_spec)
+
+    # 3) in_place with approved_new_colors must be rejected cleanly
+    bad_in_place = EventSpec.model_validate({
+        "actor": bind_ref(a_ref),
+        "prop": bind_ref(p_ref),
+        "terminal": bind_ref(t_ref),
+        "intent": "light",
+        "motion": "in_place",
+        "gap": 0,
+        "side": "stage",
+        "size": [32, 32],
+        "approved_new_colors": [[240, 200, 40]],
+    })
+    with pytest.raises(ValueError, match="原位切换"):
+        stage_images(workspace.refs, bad_in_place)
+

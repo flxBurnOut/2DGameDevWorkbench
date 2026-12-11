@@ -1,6 +1,6 @@
 # Agent 客户端接入
 
-Codex、Antigravity 和 WorkBuddy 通过同一个 `2d-game-workbench` 服务使用 Forge。三个客户端共用[对话指南](../workbench/conversation-guide.md)、工具和任务记录。浏览器展示由各自宿主处理。
+Codex、Antigravity、OpenCode 和 WorkBuddy 通过同一个 `2d-game-workbench` 服务使用 Forge。各客户端共用[对话指南](../workbench/conversation-guide.md)、工具和任务记录。浏览器展示由各自宿主处理。
 
 ## 快速导航
 
@@ -23,11 +23,12 @@ Codex、Antigravity 和 WorkBuddy 通过同一个 `2d-game-workbench` 服务使�
 ```powershell
 node scripts/agent-mcp-config.mjs codex
 node scripts/agent-mcp-config.mjs antigravity
+node scripts/agent-mcp-config.mjs opencode
 ```
 
-首次配置且目标文件不存在时，在对应命令末尾加 `--write`。也可以执行 `npm run mcp:config -- codex --write` 或 `npm run mcp:config -- antigravity --write`。脚本使用本机 Node、服务脚本与仓库根目录的绝对路径。它只新建项目配置，遇到已有文件会停止。保留其他服务器和原有审批策略，只合并 Forge 条目。迁移仓库或升级 Node 后核对路径。
+首次配置且目标文件不存在时，在对应命令末尾加 `--write`。也可以执行 `npm run mcp:config -- codex --write`、`npm run mcp:config -- antigravity --write` 或 `npm run mcp:config -- opencode --write`。脚本使用本机 Node、服务脚本与仓库根目录的绝对路径。它只新建项目配置，遇到已有文件会停止。保留其他服务器和原有审批策略，只合并 Forge 条目。迁移仓库或升级 Node 后核对路径。
 
-这两份配置只在本机保存。模型密钥留在 Forge 服务端，配置中无需添加。不要为了解决工具不可见而关闭宿主审批。支持相对工作目录的其他客户端可参考 [STDIO 配置](../.mcp.json)，请将工作目录设为仓库根。手动启动 `npm run workbench:mcp` 后等待协议消息是正常行为。
+这些本地项目配置只在本机保存。模型密钥留在 Forge 服务端，配置中无需添加。不要为了解决工具不可见而关闭宿主审批。支持相对工作目录的其他客户端可参考 [STDIO 配置](../.mcp.json)，请将工作目录设为仓库根。手动启动 `npm run workbench:mcp` 后等待协议消息是正常行为。
 
 ### Codex
 
@@ -39,17 +40,22 @@ node scripts/agent-mcp-config.mjs antigravity
 1. IDE 和 CLI 支持项目级 `.agents/mcp_config.json`，条目在 `mcpServers` 下。IDE 可从 `MCP Servers → Manage MCP Servers → View raw config` 查看配置，CLI 用 `/mcp` 查看连接。见 [Antigravity MCP 配置](https://antigravity.google/docs/mcp/)。
 2. 在 Antigravity App 中打开 `Customizations → Installed → MCP Servers`，用 `Copy Config File Path` 确认当前实际读取的文件。若项目条目未加载，将生成的 `2d-game-workbench` 条目合并到该文件的 `mcpServers`，避免同名重复注册。对该服务执行 `Restart`。
 
+### OpenCode
+
+1. OpenCode V2 支持项目级 `.opencode/opencode.json`（与根目录 `opencode.json(c)` 合并时优先级更高），条目位于 `mcp.servers["2d-game-workbench"]`，采用 `type: "local"`、`protocol: "legacy"`，并通过 `environment.FORGE_MCP_HOST = "opencode"` 启用按需预览与原生图片块返回。OpenCode V2 默认启用 Code Mode（`codemode: true`），如需在原生工具列表中直接暴露工具，可在该服务器条目中设置 `"codemode": false`。见 [OpenCode MCP 配置](https://opencode.ai/docs/mcp-servers)。
+2. 配置保存后 OpenCode 会自动热重载（无需重启；必要时在对话中运行 `/reload`）。在项目根运行 `opencode mcp list` 或在界面执行 `/mcps` 确认状态为 `connected`。
+
 ### 验证连接与工具
 
 在客户端中直接调用以下只读工具，区分宿主挂载、服务兼容性和实际页面到达。**无需提交任何生成请求。**
 
 | 步骤 | 应观察到的结果 |
 | --- | --- |
-| `workbench_get_environment({})` | 项目配置下的 Codex / Antigravity 返回 `mcp.host` 和 `mcp.version`。检查 `pipeline.online`、`pipeline.capabilities.interactionEvent.compatible`。`keyConfigured` 仅指 PixelLab |
+| `workbench_get_environment({})` | 项目配置下的 Codex / Antigravity / OpenCode 返回 `mcp.host` 和 `mcp.version`。检查 `pipeline.online`、`pipeline.capabilities.interactionEvent.compatible`。`keyConfigured` 仅指 PixelLab |
 | `workbench_list_capabilities({})` 和 `workbench_get_guidance({"topic":"interaction-event"})` | 列表包含交互事件，能读到冻结、授权、恢复与交付说明 |
 | `workbench_interaction_event({"operation":"list"})` | 返回 `items` 和 `offline`。空列表也可说明入口可用，不能证明模型已开通 |
 
-如果只有部分工具可用，检查客户端允许或禁用的工具列表、是否仍连接旧进程，再按[验收场景](agent-client-validation.md)复查。CLI 后备成功只能证明运行时可用。Codex 和 Antigravity 支持无页面工作，按需[显示指定事件](agent-preview-follow.md)。
+如果只有部分工具可用，检查客户端允许或禁用的工具列表、是否仍连接旧进程，再按[验收场景](agent-client-validation.md)复查。CLI 后备成功只能证明运行时可用。Codex、Antigravity 和 OpenCode 支持无页面工作，按需[显示指定事件](agent-preview-follow.md)。
 
 ### WorkBuddy 识别与重信任
 

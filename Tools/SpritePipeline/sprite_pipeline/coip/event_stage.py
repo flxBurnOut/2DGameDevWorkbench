@@ -6,17 +6,18 @@ import hashlib
 import math
 from io import BytesIO
 from PIL import UnidentifiedImageError
-from typing import Literal
+from typing import Annotated, Literal
 
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_serializer
 
 from ..collaboration.structure_parser import PARSER_VERSION
 from ..collaboration.structures import VisualStructures
 from ..errors import ConflictError
 from ..jsonio import inside, read_json, sha256_file
 from . import prop_kinematics as motion
-from .gates import check_contact
+from .gates import check_contact, palette
 from .stage_ops import compose_stage, merge_layers, place_on_canvas, visible_mask
 
 
@@ -25,6 +26,8 @@ class Input(BaseModel):
 
 
 Box = tuple[StrictInt, StrictInt, StrictInt, StrictInt]
+Channel = Annotated[StrictInt, Field(ge=0, le=255)]
+RgbTriple = tuple[Channel, Channel, Channel]
 
 
 class Binding(Input):
@@ -46,10 +49,44 @@ class EventSpec(Input):
     actor_dy: StrictInt = Field(default=0, ge=-512, le=512)
     moving: Box | None = None
     pivot: tuple[StrictInt, StrictInt] | None = None
-    side: Literal["left", "right"] = "left"
+    side: Literal["left", "right", "top", "stage"] = "left"
     size: tuple[StrictInt, StrictInt] = (128, 128)
     ground: StrictInt | None = None
     sample: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    amount_y: StrictInt = Field(default=0, ge=-512, le=512)
+    axis: Literal["vertical", "horizontal"] = "vertical"
+    tip_inset: StrictInt = Field(default=0, ge=0, le=128)
+    base_on_top: StrictBool = True
+    attachments: dict[str, Box] | None = None
+    surface_reference: Binding | None = None
+    approved_new_colors: list[RgbTriple] | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("approved_new_colors")
+    @classmethod
+    def _unique_approved_colors(cls, value):
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("核准的新颜色不能包含重复项")
+        return value
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        # Preserve original JSON bytes and approval fingerprints when new fields keep defaults.
+        if self.amount_y == 0:
+            data.pop("amount_y", None)
+        if self.axis == "vertical":
+            data.pop("axis", None)
+        if self.tip_inset == 0:
+            data.pop("tip_inset", None)
+        if self.base_on_top is True:
+            data.pop("base_on_top", None)
+        if self.attachments is None:
+            data.pop("attachments", None)
+        if self.surface_reference is None:
+            data.pop("surface_reference", None)
+        if self.approved_new_colors is None:
+            data.pop("approved_new_colors", None)
+        return data
 
 
 def png(image: Image.Image) -> str:
@@ -171,61 +208,183 @@ def stage_images(refs: References, spec: EventSpec):
         raise ValueError("请输入交互意图")
     actor, effector = refs.resolve(spec.actor)
     prop, target = refs.resolve(spec.prop)
-    if spec.terminal and spec.motion != "in_place":
-        raise ValueError("独立终态图仅用于原位状态切换")
+    prop_source_size = prop.size
+    if spec.approved_new_colors is not None and spec.terminal is None:
+        raise ValueError("声明核准的新颜色时须提供终态参考图与变化区域")
+    if spec.approved_new_colors is not None and spec.motion == "in_place":
+        raise ValueError("原位切换无需声明局部改色核准色")
+    if spec.terminal and spec.motion != "in_place" and not spec.approved_new_colors:
+        raise ValueError("几何运动叠加局部外观变化须声明核准的新颜色")
     prop_masks = {"target": target}
     if spec.moving:
         prop_masks["body"] = validate_box(prop, spec.moving)
-    if spec.sample:
+    if spec.attachments:
+        for name, box in spec.attachments.items():
+            if not name or not name.strip():
+                raise ValueError("附件名称不能为空")
+            prop_masks[f"attachment:{name}"] = validate_box(prop, box)
+    if spec.sample or spec.side == "stage":
         if actor.size != spec.size or prop.size != spec.size or spec.gap != 0:
-            raise ValueError("归档参考图需在已登记的原始舞台预览")
+            raise ValueError("归档或原画布配准参考图需与舞台同尺寸且间距为 0")
         start = merge_layers(actor, prop)
         offsets = [(0, 0), (0, 0)]
         ground = spec.ground if spec.ground is not None else max(actor.getbbox()[3], prop.getbbox()[3])
+        if not 0 <= ground <= h:
+            raise ValueError("地平线超出舞台范围")
     else:
-        delta = spec.amount if spec.motion in ("translate", "hinge_swing") else 0
+        if spec.motion == "translate":
+            stage_motion = (spec.amount, spec.amount_y)
+        elif spec.motion == "hinge_swing":
+            stage_motion = (spec.amount, 0) if spec.axis == "vertical" else (0, spec.amount)
+        else:
+            stage_motion = (0, 0)
         stage = compose_stage(actor, prop, size=spec.size, gap=spec.gap, ground_y=spec.ground,
-                              motion=(delta, 0), actor_side=spec.side, actor_masks={"effector": effector},
+                              motion=stage_motion, actor_side=spec.side, actor_masks={"effector": effector},
                               prop_masks=prop_masks)
         actor, prop = stage.actor.image, stage.prop.image
         effector, prop_masks = stage.actor.masks["effector"], stage.prop.masks
         offsets = [stage.actor.offset, stage.prop.offset]
         start, ground = stage.merged_start, stage.ground_y
-    parts = motion.split_prop(prop, body=prop_masks.get("body"))
+    attachment_masks = {name: prop_masks[f"attachment:{name}"] for name in (spec.attachments or ())}
+    body_mask = prop_masks.get("body")
+    if body_mask is not None and attachment_masks:
+        for mask in attachment_masks.values():
+            body_mask = ImageChops.subtract(body_mask, mask)
+    parts = motion.split_prop(prop, body=body_mask, attachments=attachment_masks or None,
+                              base_on_top=spec.base_on_top)
     if not parts.body.getbbox():
         raise ValueError("可动区域没有覆盖可见像素")
     l, t, r, b = parts.body.getbbox()
-    pivot = ((spec.pivot[0]+offsets[1][0], spec.pivot[1]+offsets[1][1]) if spec.pivot
-             else (l if spec.amount >= 0 else r-1, b-1))
+    if spec.pivot:
+        pivot = (spec.pivot[0]+offsets[1][0], spec.pivot[1]+offsets[1][1])
+    elif spec.motion == "hinge_swing" and spec.axis == "horizontal":
+        pivot = (l, t if spec.amount >= 0 else b-1)
+    else:
+        pivot = (l if spec.amount >= 0 else r-1, b-1)
     if not (0 <= pivot[0] < w and 0 <= pivot[1] < h):
         raise ValueError("转轴超出舞台")
+    surface_ref = None
     if spec.motion == "translate":
-        end = motion.translate(parts, (spec.amount, 0)).render()
+        end = motion.translate(parts, (spec.amount, spec.amount_y)).render()
     elif spec.motion == "rotate_2d":
         end = motion.rotate_2d(parts, pivot=pivot, degrees=spec.amount).render()
     elif spec.motion == "hinge_swing":
-        end = motion.hinge_swing(parts, pivot=pivot[0], extent=spec.amount).render()
+        if spec.axis not in ("vertical", "horizontal"):
+            raise ValueError("铰链轴向必须是 vertical 或 horizontal")
+        hinge_pivot = pivot[0] if spec.axis == "vertical" else pivot[1]
+        if spec.surface_reference:
+            source, _ = refs.resolve(spec.surface_reference)
+            if source.size != prop_source_size:
+                raise ValueError("底面参考图须与物件初态使用同一网格")
+            surface_ref = place_on_canvas(source, spec.size, offsets[1])
+        end = motion.hinge_swing(parts, pivot=hinge_pivot, extent=spec.amount, axis=spec.axis,
+                                 tip_inset=spec.tip_inset, surface_reference=surface_ref).render()
     else:
         end = motion.in_place(parts).render()
         if spec.terminal:
             source, _ = refs.resolve(spec.terminal)
-            if source.size != refs.lookup(spec.prop.sha256)[0].size:
+            if source.size != prop_source_size:
                 raise ValueError("终态图须与物件初态使用同一网格")
             end = place_on_canvas(source, spec.size, offsets[1])
+    appearance_region_box = None
+    if spec.terminal and spec.motion != "in_place":
+        source, part_region_src = refs.resolve(spec.terminal)
+        if source.size != prop_source_size:
+            raise ValueError("终态图须与物件初态使用同一网格")
+        terminal_stage = place_on_canvas(source, spec.size, offsets[1])
+        if spec.terminal.part:
+            region_src = part_region_src
+        else:
+            rl, rt, rr, rb = spec.terminal.box
+            region_src = Image.new("L", source.size, 0)
+            ImageDraw.Draw(region_src).rectangle((rl, rt, rr - 1, rb - 1), fill=255)
+        change_region = place_on_canvas(region_src, spec.size, offsets[1])
+        approved_set = {(int(cr), int(cg), int(cb)) for cr, cg, cb in (spec.approved_new_colors or ())}
+        initial_pal = palette(prop)
+        if approved_set & initial_pal:
+            raise ValueError("核准的新颜色不能与物件初态已有颜色重复")
+        geom_arr = np.array(end.convert("RGBA"), dtype=np.uint8)
+        term_arr = np.array(terminal_stage.convert("RGBA"), dtype=np.uint8)
+        geom_vis = geom_arr[:, :, 3] > 0
+        term_vis = term_arr[:, :, 3] > 0
+        diff_mask = (term_vis != geom_vis) | (
+            term_vis & np.any(term_arr[:, :, :3] != geom_arr[:, :, :3], axis=2)
+        )
+        reg_b = np.array(change_region) > 127
+        base_b = np.array(visible_mask(parts.base)) > 127
+        if np.any(diff_mask & (~reg_b) & base_b):
+            raise ValueError("终态图在登记变化区域外擅自修改了固定底座像素")
+        if np.any(diff_mask & (~reg_b)):
+            raise ValueError("终态图在登记变化区域外存在越界改色或几何不一致")
+        changed_in_reg = diff_mask & reg_b
+        if not np.any(changed_in_reg):
+            raise ValueError("登记的变化区域内未检测到核准新增色（漏亮）")
+        changed_rgba = term_arr[changed_in_reg]
+        changed_on_base = base_b[changed_in_reg]
+        for px, on_base in zip(changed_rgba, changed_on_base):
+            rgb = (int(px[0]), int(px[1]), int(px[2]))
+            if int(px[3]) != 255 or rgb not in approved_set:
+                if on_base:
+                    raise ValueError("变化区域内不得将固定底座改为未核准颜色或透明")
+                raise ValueError("变化区域内仅允许使用已核准的新颜色")
+        observed_new = {(int(px[0]), int(px[1]), int(px[2])) for px in changed_rgba}
+        if observed_new != approved_set:
+            raise ValueError("登记的变化区域存在漏亮，未覆盖全部核准新增色")
+        end = terminal_stage
+        appearance_region_box = list(change_region.getbbox()) if change_region.getbbox() else None
     end_actor = place_on_canvas(actor, spec.size, (spec.actor_dx, spec.actor_dy))
     merged = merge_layers(end_actor, end)
     check = check_contact(effector, prop_masks["target"], max_distance_px=2)
-    # A translated target has a corresponding mask. For other primitives a
-    # deformed or hidden part cannot be inferred from the end silhouette.
+    # A translated target has a deterministic final mask even when only a moving slab translates.
     terminal_contact = None
-    if spec.motion == "translate" and not spec.moving:
+    if spec.motion == "translate":
         final_effector = place_on_canvas(effector, spec.size, (spec.actor_dx, spec.actor_dy))
-        final_target = place_on_canvas(prop_masks["target"], spec.size, (spec.amount, 0))
+        if not spec.moving:
+            final_target = place_on_canvas(prop_masks["target"], spec.size, (spec.amount, spec.amount_y))
+        else:
+            moving_vis = visible_mask(parts.body)
+            for att_im in parts.attachments.values():
+                moving_vis = ImageChops.lighter(moving_vis, visible_mask(att_im))
+            target_body = ImageChops.darker(prop_masks["target"], moving_vis)
+            target_base = ImageChops.darker(prop_masks["target"], visible_mask(parts.base))
+            moved_target = place_on_canvas(target_body, spec.size, (spec.amount, spec.amount_y))
+            if spec.base_on_top:
+                moved_target = ImageChops.subtract(moved_target, visible_mask(parts.base))
+            final_target = ImageChops.lighter(moved_target, target_base)
         last = check_contact(final_effector, final_target, max_distance_px=2)
         terminal_contact = dict(**last.measurements, codes=list(last.codes))
-    return ({"actor-start": actor, "prop-start": prop, "actor-end": end_actor, "prop-end": end,
-             "merged-start": start, "merged-end": merged, "stationary": parts.base},
+    kinematics = dict(
+        motion=spec.motion,
+        pivot=list(pivot),
+        amount=spec.amount,
+        amount_y=spec.amount_y,
+        axis=spec.axis,
+        tip_inset=spec.tip_inset,
+        base_on_top=spec.base_on_top,
+        attachments=sorted(spec.attachments) if spec.attachments else [],
+    )
+    if attachment_masks:
+        kinematics["attachment_boxes"] = {
+            name: list(mask.getbbox()) for name, mask in attachment_masks.items() if mask.getbbox()
+        }
+    if spec.approved_new_colors is not None:
+        kinematics["approved_new_colors"] = [list(c) for c in spec.approved_new_colors]
+        if appearance_region_box is not None:
+            kinematics["change_region_box"] = appearance_region_box
+    images = {
+        "actor-start": actor,
+        "prop-start": prop,
+        "actor-end": end_actor,
+        "prop-end": end,
+        "merged-start": start,
+        "merged-end": merged,
+        "stationary": parts.base,
+    }
+    if surface_ref is not None:
+        images["surface-reference"] = surface_ref
+    return (images,
             dict(offsets=offsets, ground=ground, pivot=pivot, terminal_contact=terminal_contact,
+                 kinematics=kinematics,
                  contact=dict(**check.measurements, codes=list(check.codes),
                               scope="initial", evidence="region" if spec.actor.part or spec.prop.part else "box")))
 

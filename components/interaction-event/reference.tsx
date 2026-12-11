@@ -13,12 +13,18 @@ import {
   type Point,
 } from './client';
 
-const names = { actor: '角色', prop: '交互物', terminal: '物件终态' };
+const names: Record<Role, string> = {
+  actor: '角色',
+  prop: '交互物',
+  terminal: '物件终态',
+  surface_reference: '底面参考图',
+};
 type Props = {
   role: Role;
   art?: Art;
   binding?: Source;
   locked: boolean;
+  allowBox?: boolean;
   onSelect: (art: Art) => void;
   onBox: (binding: Source) => void;
   onError: (message: string) => void;
@@ -215,6 +221,7 @@ export function Reference({
   art,
   binding,
   locked,
+  allowBox,
   onBox,
   onSelect,
   onError,
@@ -274,6 +281,9 @@ export function Reference({
     onBox({ ...binding, box, part: null });
   };
   const box = binding?.box;
+  const fixedGrid = allowBox
+    ? false
+    : role === 'terminal' || role === 'surface_reference';
   return (
     <div className="ev-ref">
       <div className="ev-line">
@@ -292,7 +302,7 @@ export function Reference({
             aria-label={names[role] + '部件框'}
             style={{ aspectRatio: art.width + '/' + art.height }}
             onPointerDown={(e) => {
-              if (locked || role === 'terminal') return;
+              if (locked || fixedGrid) return;
               e.currentTarget.setPointerCapture(e.pointerId);
               drag.current = {
                 start: point(e),
@@ -314,7 +324,7 @@ export function Reference({
             }}
           >
             <img alt={names[role]} draggable={false} src={imageUrl(art.png)} />
-            {role !== 'terminal' && (
+            {!fixedGrid && (
               <i
                 data-box=""
                 style={{
@@ -326,7 +336,7 @@ export function Reference({
               />
             )}
           </div>
-          {role !== 'terminal' && (
+          {!fixedGrid && (
             <>
               <select
                 aria-label={names[role] + '部件'}

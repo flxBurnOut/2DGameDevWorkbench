@@ -63,6 +63,9 @@ CLAUDE.md
 /.codex/
 /.agents/mcp_config.json
 /.claude/
+/.opencode/
+/opencode.json
+/opencode.jsonc
 /.aws/
 /.sites-runtime/
 
@@ -132,3 +135,4 @@ logs/
 !/docs/image-editing.md
 !/docs/motion-adjustments.md
 !/docs/sprite-review-evaluation.md
+!/docs/问题清单/

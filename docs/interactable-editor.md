@@ -9,7 +9,7 @@
 | 使用方式 | 适用场景 | 推荐接口与数据去向 |
 | --- | --- | --- |
 | **Web 编辑器** | 拖拽范围/碰撞、试玩模拟、上传素材与视觉微调 | IndexedDB 自动草稿 + Bridge 共享工程；导出建 runtime 任务 |
-| **共享文档 MCP（日常推荐）** | Agent 与网页实时接续编辑同一 `projectId` | `workbench_list/get/create/save_document`、`workbench_apply_document_commands` → `work/editor-documents/` |
+| **共享文档 MCP（日常推荐）** | Agent 与网页实时接续编辑同一 `projectId` | `workbench_list_documents`、`workbench_get_document`、`workbench_create_document`、`workbench_save_document`、`workbench_apply_document_commands` → `work/editor-documents/` |
 | **任务式 MCP / CLI** | 离线归档源工程或直接产出可审计 Godot ZIP | `interactable-editor` 能力的 `save-project` / `export-godot` → `work/tasks/` 与 `outputs/<task-id>/` |
 
 - 共享保存、资产库 `save-project` 与 `export-godot` 彼此独立：保存源工程不自动导出 Godot。

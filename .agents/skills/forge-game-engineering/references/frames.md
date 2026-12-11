@@ -8,7 +8,7 @@ Inspect the real export recipe from `Tools/SpritePipeline/sprite_pipeline/servic
 
 | Recipe field | Engineering use |
 | --- | --- |
-| `job_id`, `candidate_index`, `character_id`, `action_id`, `manifest_action_name` | Provenance and explicit action alias |
+| `job_id`, `candidate_index`, `object_id`, `object_type`, `character_id`, `action_id`, `manifest_action_name` | Provenance and explicit action alias (`object_type=interactable` omits `source_facing`) |
 | `source_frames[]` with index/path/sha256, `frame_order` | Ordered individual PNGs; match metadata, not lexicographic directory scanning |
 | `source_region_px[]` | Exact atlas rectangles in playback order |
 | `frame_cells`, `cell_width`, `cell_height`, `columns`, `rows` | Cross-check rectangles and dimensions; unused cells are padding |

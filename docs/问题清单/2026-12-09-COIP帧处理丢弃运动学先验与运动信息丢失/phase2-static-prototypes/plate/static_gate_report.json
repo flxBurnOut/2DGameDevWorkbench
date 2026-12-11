@@ -1,0 +1,105 @@
+{
+  "prototype": "stone_pressure_plate_d2",
+  "gate_verdict": "PASS_STATIC_ALL",
+  "checks": {
+    "fixed_base_iou_eq_1": true,
+    "fixed_base_f1_eq_1": true,
+    "fixed_non_rune_changed_rgba_eq_0": true,
+    "slab_drop_px_ge_2": true,
+    "up_walkable_strictly_above_base": true,
+    "down_walkable_not_below_base": true,
+    "unobstructed_walkable_width_ge_24": true,
+    "seam_void_px_eq_0": true,
+    "c_new_detectable_ge_24_Linf": true,
+    "c_new_isolated_to_roi": true,
+    "zero_overlap_actor_start_and_end": true,
+    "contact_touching_start_and_end": true,
+    "event_stage_phase1_compat": true,
+    "module_b_parametric_heldout_exact": true
+  },
+  "metrics": {
+    "stage_size": [
+      128,
+      128
+    ],
+    "ground_y": 106,
+    "seam_y": 93,
+    "up_palette_colors": 18,
+    "down_palette_colors": 21,
+    "fixed_base_iou": 1.0,
+    "fixed_base_f1": 1.0,
+    "fixed_non_rune_changed_rgba": 0,
+    "top_y_up": 84,
+    "top_y_down": 87,
+    "base_min_y": 93,
+    "slab_drop_px": 3,
+    "clearance_above_base_up_px": 9,
+    "clearance_above_base_down_px": 6,
+    "unobstructed_walkable_width_up_px": 38,
+    "unobstructed_walkable_width_down_px": 38,
+    "up_seam_void_px": 0,
+    "down_seam_void_px": 0,
+    "c_new_min_Linf_to_up": {
+      "#b66620": 91,
+      "#da8a2a": 107,
+      "#f2b844": 101
+    },
+    "c_new_pixels_in_up": 0,
+    "c_new_pixels_in_down_roi": 34,
+    "c_new_pixels_in_down_outside_roi": 0,
+    "actor_contact_start_px": 1.0,
+    "actor_contact_end_px": 1.0,
+    "events_normal_entry_prop_end_diff_px": 0,
+    "events_normal_entry_merged_end_diff_px": 0,
+    "events_normal_entry_pkg_terminal_diff_px": 0,
+    "module_b_mode": "parametric",
+    "module_b_mean_vt_iou": 1.0,
+    "module_b_added_occluded_coverage_px": 168,
+    "module_b_heldout_occlusion": {
+      "frames": 25,
+      "occluded_gt_px": 168,
+      "occluded_pred_px": 168,
+      "occluded_missed_px": 0,
+      "occluded_false_fill_px": 0,
+      "occluded_iou": 1.0,
+      "occluded_texture_mae": 0.0,
+      "unoccluded_gt_px": 24130,
+      "unoccluded_tamper_px": 0,
+      "evaluated_handle_frames": 0,
+      "missing_handle_frames": 0,
+      "mean_handle_centroid_error_px": null,
+      "max_handle_centroid_error_px": null
+    }
+  },
+  "meta": {
+    "native_bbox": [
+      113,
+      521,
+      911,
+      848
+    ],
+    "native_seam_y": 659,
+    "stage_x0": 58,
+    "stage_y0": 84,
+    "stage_w": 54,
+    "stage_h": 22,
+    "seam_y": 93,
+    "ground_y": 106
+  },
+  "C_new": {
+    "ownership": "prop",
+    "activation": "only when the rune is visibly lit",
+    "stage_roi_half_open": [
+      73,
+      96,
+      97,
+      104
+    ],
+    "approved": [
+      "#b66620",
+      "#da8a2a",
+      "#f2b844"
+    ],
+    "rune_pixels": 34
+  }
+}

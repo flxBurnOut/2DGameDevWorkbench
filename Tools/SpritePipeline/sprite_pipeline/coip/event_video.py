@@ -67,17 +67,24 @@ def execute(root, operation, identity, args=()):
 def _orientation_args(spec, anchors, preview):
     """Give the existing wording guard a measured contact ray, never a synthetic pose."""
     pair = preview["contact"]["closest_pair"]
-    if not pair or not spec.amount or spec.motion == "in_place":
+    if not pair or spec.motion == "in_place":
+        return []
+    if spec.motion == "translate":
+        if not (spec.amount or spec.amount_y):
+            return []
+    elif not spec.amount:
         return []
     left, top, right, bottom = anchors["actor-start"].getbbox()
     x, y = pair[1]
     args = ["--actor-at", str((left+right-1)/2), str((top+bottom-1)/2), "--target-at", str(x), str(y)]
     if spec.motion == "translate":
-        return args + ["--to", str(x+spec.amount), str(y)]
+        return args + ["--to", str(x+spec.amount), str(y+spec.amount_y)]
     px, py = preview["pivot"]
     args += ["--pivot", str(px), str(py)]
     if spec.motion == "rotate_2d":
         return args + ["--turn", str(spec.amount)]
+    if spec.axis == "horizontal":
+        return args + ["--hinge-axis", "horizontal", "--to", str(x), str(py+spec.amount)]
     return args + ["--hinge-axis", "vertical", "--to", str(px+spec.amount), str(y)]
 
 

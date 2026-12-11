@@ -1,0 +1,31 @@
+{
+  "ownership": "prop",
+  "coordinate_space": "128x128; bounding rectangle half-open",
+  "region_xyxy": [
+    71,
+    81,
+    98,
+    84
+  ],
+  "approved": [
+    "#c17925",
+    "#c78535",
+    "#d89a33",
+    "#e6b242",
+    "#e9b74f",
+    "#f2cb63",
+    "#f3ca56",
+    "#f3da7b"
+  ],
+  "min_Linf_to_cp": {
+    "#c17925": 30,
+    "#c78535": 32,
+    "#d89a33": 49,
+    "#e6b242": 56,
+    "#e9b74f": 43,
+    "#f2cb63": 25,
+    "#f3ca56": 36,
+    "#f3da7b": 40
+  },
+  "detectable_endpoint_pixels": 45
+}

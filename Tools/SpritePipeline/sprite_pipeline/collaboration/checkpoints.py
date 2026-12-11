@@ -1,5 +1,6 @@
 """Real, hash-bound pose checkpoints. Models advise; explicit review unlocks continuation."""
 from __future__ import annotations
+from datetime import datetime
 import hashlib
 from .contracts import digest
 from .model_config import ModelRegistry
@@ -10,6 +11,18 @@ from ..models import CandidateStatus, utc_now
 from ..vision_evidence import image_part, raster
 from .review_inputs import prop_review_context, review_dimensions, observation_content, audit_content
 from .state_chain import confirmed_state, transition
+
+
+def _has_valid_timestamp(value) -> bool:
+    if isinstance(value, datetime):
+        return True
+    if isinstance(value, str) and value:
+        try:
+            datetime.fromisoformat(value)
+            return True
+        except ValueError:
+            return False
+    return False
 
 
 def checked_plan(job):
@@ -120,10 +133,16 @@ class Checkpoints:
         if run.state == 'reviewing':
             with self.s.store.locked_job(job_id) as current:
                 r = self.run_record(current,index,stage)
-                r.review = {**(r.review or {}), 'state':'unknown', 'verdict':'uncertain',
-                            'summary':'分段视觉请求曾被中断，未自动重发；请检查真实帧后裁决。'}
+                review = {**(r.review or {}), 'state':'unknown', 'verdict':'uncertain',
+                          'summary':'分段视觉请求曾被中断，未自动重发；请检查真实帧后裁决。'}
+                had_reviewed_at = _has_valid_timestamp(review.get('reviewed_at'))
+                if not had_reviewed_at:
+                    review['reviewed_at'] = utc_now().isoformat()
+                r.review = review
                 r.state = 'awaiting_review'; current.plan_control.enabled = False
                 current.plan_control.message = '分段检查曾中断，等待实际画面确认'
+                if not had_reviewed_at:
+                    current.touch('open_motion_checkpoint_ready', candidate_index=index, stage=stage, recovered=True)
             return
         if run.state != 'complete': return
         evidence = self.evidence(job,index,stage)
@@ -190,7 +209,9 @@ class Checkpoints:
             report = {'state':'failed','verdict':'uncertain','summary':str(exc) if isinstance(exc,ValidationHarnessError) else '分段视觉检查未完成，未自动重试；请人工检查。'}
         with self.s.store.locked_job(job_id) as current:
             r = self.run_record(current,index,stage)
-            r.review.update(report); r.review.setdefault('reviewed_at', utc_now().isoformat())
+            r.review.update(report)
+            if not _has_valid_timestamp(r.review.get('reviewed_at')):
+                r.review['reviewed_at'] = utc_now().isoformat()
             r.state = 'awaiting_review'
             current.plan_control.enabled = False
             current.plan_control.message = f'第 {stage+1} 段已保存，等待确认实际姿势后继续'
@@ -275,7 +296,7 @@ class Checkpoints:
                     self.run_record(current,index,stage).state_checkpoint = {
                         **frame, 'frame': end, 'token': token,
                         'path': path.relative_to(self.s.store.job_dir(job_id)).as_posix(), 'note': note.strip(),
-                        'human_seconds':human_seconds,'reviewer': reviewer, 'accepted_at': utc_now(), 'acknowledge_warnings': acknowledge}
+                        'human_seconds':human_seconds,'reviewer': reviewer, 'accepted_at': utc_now().isoformat(), 'acknowledge_warnings': acknowledge}
                     current.plan_control.enabled = False
                     current.plan_control.message = '状态帧已锁定，过渡仍待修复或确认'
                     current.touch('open_motion_state_frame_accepted', candidate_index=index, stage=stage, frame=end)

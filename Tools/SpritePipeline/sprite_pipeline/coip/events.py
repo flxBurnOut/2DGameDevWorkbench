@@ -25,7 +25,7 @@ class Command(Input):
                        "poll", "recover", "playback", "sample"]
     id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     revision: StrictInt | None = Field(default=None, ge=0)
-    role: Literal["actor", "prop", "terminal"] | None = None
+    role: Literal["actor", "prop", "terminal", "surface_reference"] | None = None
     png: str | None = Field(default=None, max_length=12*1024*1024)
     sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     spec: EventSpec | None = None
@@ -129,7 +129,7 @@ class Events:
 
     def _bound(self, row):
         spec = EventSpec.model_validate(row["spec"])
-        for binding in (spec.actor, spec.prop, spec.terminal):
+        for binding in (spec.actor, spec.prop, spec.terminal, spec.surface_reference):
             if binding:
                 self.refs.resolve(binding)
         _, fixture_hash = self._fixture(spec)

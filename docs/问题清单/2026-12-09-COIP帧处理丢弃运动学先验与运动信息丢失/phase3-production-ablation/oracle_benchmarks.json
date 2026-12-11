@@ -1,0 +1,311 @@
+{
+  "heldout_occlusion": {
+    "stone_pressure_plate_25f": {
+      "asset_provenance": "phase2-static-prototypes/plate",
+      "mode": "parametric",
+      "added_occluded_coverage_px_total": 168,
+      "oracle": {
+        "frames": 25,
+        "occluded_gt_px": 168,
+        "occluded_pred_px": 168,
+        "occluded_missed_px": 0,
+        "occluded_false_fill_px": 0,
+        "occluded_iou": 1.0,
+        "occluded_texture_mae": 0.0,
+        "unoccluded_gt_px": 24130,
+        "unoccluded_tamper_px": 0,
+        "evaluated_handle_frames": 0,
+        "missing_handle_frames": 0,
+        "mean_handle_centroid_error_px": null,
+        "max_handle_centroid_error_px": null
+      }
+    },
+    "hinged_door_with_midframe_attachment": {
+      "asset_provenance": "synthetic_64x40_script_constructed_not_chest",
+      "mode": "parametric",
+      "attachments_applied_in_midframes": [
+        "handle"
+      ],
+      "surface_reference_used_in_midframes": true,
+      "added_occluded_coverage_px_total": 450,
+      "oracle": {
+        "frames": 6,
+        "occluded_gt_px": 450,
+        "occluded_pred_px": 450,
+        "occluded_missed_px": 0,
+        "occluded_false_fill_px": 0,
+        "occluded_iou": 1.0,
+        "occluded_texture_mae": 0.0,
+        "unoccluded_gt_px": 1302,
+        "unoccluded_tamper_px": 0,
+        "evaluated_handle_frames": 6,
+        "missing_handle_frames": 0,
+        "mean_handle_centroid_error_px": 0.0,
+        "max_handle_centroid_error_px": 0.0
+      },
+      "adversarial_negative_controls": {
+        "shift_0_plus2px": {
+          "frames": 6,
+          "occluded_gt_px": 450,
+          "occluded_pred_px": 510,
+          "occluded_missed_px": 0,
+          "occluded_false_fill_px": 60,
+          "occluded_iou": 0.882353,
+          "occluded_texture_mae": 7.5037,
+          "unoccluded_gt_px": 1302,
+          "unoccluded_tamper_px": 385,
+          "evaluated_handle_frames": 6,
+          "missing_handle_frames": 0,
+          "mean_handle_centroid_error_px": 2.0,
+          "max_handle_centroid_error_px": 2.0
+        },
+        "deleted_handle": {
+          "frames": 6,
+          "occluded_gt_px": 450,
+          "occluded_pred_px": 450,
+          "occluded_missed_px": 0,
+          "occluded_false_fill_px": 0,
+          "occluded_iou": 1.0,
+          "occluded_texture_mae": 2.2519,
+          "unoccluded_gt_px": 1302,
+          "unoccluded_tamper_px": 8,
+          "evaluated_handle_frames": 6,
+          "missing_handle_frames": 6,
+          "mean_handle_centroid_error_px": null,
+          "max_handle_centroid_error_px": null
+        },
+        "wrong_color_occluded_fill": {
+          "frames": 6,
+          "occluded_gt_px": 450,
+          "occluded_pred_px": 450,
+          "occluded_missed_px": 0,
+          "occluded_false_fill_px": 0,
+          "occluded_iou": 1.0,
+          "occluded_texture_mae": 88.163,
+          "unoccluded_gt_px": 1302,
+          "unoccluded_tamper_px": 0,
+          "evaluated_handle_frames": 6,
+          "missing_handle_frames": 4,
+          "mean_handle_centroid_error_px": 0.0,
+          "max_handle_centroid_error_px": 0.0
+        }
+      }
+    },
+    "wooden_treasure_chest_stage2": {
+      "asset_provenance": "phase2-static-prototypes/chest",
+      "entry": "normal_events_api_offline_no_sam",
+      "motion": "in_place",
+      "verdict": "FALLBACK_MERGED",
+      "merged_source": "purified_merged_fallback",
+      "prop_end_rgba_diff_px": 0,
+      "merged_end_rgba_diff_px": 0,
+      "p_s1_rgba_diff_px": 0,
+      "playable_full_frame_opaque_slots": 0,
+      "gif_transparency_index": 255,
+      "gif_corner_alpha": 0,
+      "verified_files": 56,
+      "kinematic_occlusion_recovery": "untested",
+      "note": "木宝箱（Wooden Treasure Chest）属于 3/4 透视 in_place 静态原型，已通过正常 Events Stage-2 入口校验（prop-end 与交付包 P_S1 逐像素 0 差异、透明合体播放与 GIF 均正常），但尚未进行视频与真实遮挡序列测试，故运动学遮挡恢复明确标记为 untested；该原型不使用 64×40 合成铰链门基准。"
+    }
+  },
+  "known_trajectory_ghosting": {
+    "delta_motion": 0.045,
+    "delta_hyst": 0.022,
+    "tau_max": 0.12,
+    "low_contrast_pair_oklab": 0.04321,
+    "regimes": {
+      "slow_creep": {
+        "instantaneous": {
+          "frames": 10,
+          "moving_denom_px": 72,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
+          "static_denom_px": 2112,
+          "static_flicker_px": 324,
+          "static_flicker_rate": 0.153409,
+          "static_color_error_px": 180,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        },
+        "motion_gated": {
+          "frames": 10,
+          "moving_denom_px": 72,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
+          "static_denom_px": 2112,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        },
+        "deflicker_internal": {
+          "gate_rule_violation_px": 0,
+          "hysteresis_holds_px": 180,
+          "hysteresis_holds_in_silhouette_motion_px": 0,
+          "silhouette_motion_denom_px": 14
+        }
+      },
+      "fast_arm_swing": {
+        "instantaneous": {
+          "frames": 8,
+          "moving_denom_px": 120,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 60,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
+          "static_denom_px": 1125,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        },
+        "motion_gated": {
+          "frames": 8,
+          "moving_denom_px": 120,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 60,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
+          "static_denom_px": 1125,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        },
+        "deflicker_internal": {
+          "gate_rule_violation_px": 0,
+          "hysteresis_holds_px": 0,
+          "hysteresis_holds_in_silhouette_motion_px": 0,
+          "silhouette_motion_denom_px": 39
+        }
+      },
+      "disocclusion_reappear": {
+        "instantaneous": {
+          "frames": 9,
+          "moving_denom_px": 60,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
+          "static_denom_px": 1860,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        },
+        "motion_gated": {
+          "frames": 9,
+          "moving_denom_px": 60,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
+          "static_denom_px": 1860,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        },
+        "deflicker_internal": {
+          "gate_rule_violation_px": 0,
+          "hysteresis_holds_px": 0,
+          "hysteresis_holds_in_silhouette_motion_px": 0,
+          "silhouette_motion_denom_px": 0
+        }
+      },
+      "low_contrast_boundary": {
+        "instantaneous": {
+          "frames": 8,
+          "moving_denom_px": 140,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
+          "static_denom_px": 1550,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        },
+        "motion_gated": {
+          "frames": 8,
+          "moving_denom_px": 140,
+          "moving_color_error_px": 0,
+          "stale_color_lag_px": 0,
+          "stale_color_lag_rate": 0.0,
+          "vacated_transparent_denom_px": 0,
+          "transparent_ghost_px": 0,
+          "stale_transparent_ghost_px": 0,
+          "transparent_ghost_rate": 0.0,
+          "static_denom_px": 1550,
+          "static_flicker_px": 0,
+          "static_flicker_rate": 0.0,
+          "static_color_error_px": 0,
+          "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+        },
+        "deflicker_internal": {
+          "gate_rule_violation_px": 0,
+          "hysteresis_holds_px": 0,
+          "hysteresis_holds_in_silhouette_motion_px": 0,
+          "silhouette_motion_denom_px": 12
+        }
+      }
+    },
+    "stale_hold_negative_control": {
+      "frames": 10,
+      "moving_denom_px": 72,
+      "moving_color_error_px": 72,
+      "stale_color_lag_px": 60,
+      "stale_color_lag_rate": 0.833333,
+      "vacated_transparent_denom_px": 0,
+      "transparent_ghost_px": 0,
+      "stale_transparent_ghost_px": 0,
+      "transparent_ghost_rate": 0.0,
+      "static_denom_px": 2112,
+      "static_flicker_px": 64,
+      "static_flicker_rate": 0.030303,
+      "static_color_error_px": 0,
+      "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+    },
+    "vacated_pixel_ghost_negative_control": {
+      "frames": 2,
+      "moving_denom_px": 1,
+      "moving_color_error_px": 0,
+      "stale_color_lag_px": 0,
+      "stale_color_lag_rate": 0.0,
+      "vacated_transparent_denom_px": 1,
+      "transparent_ghost_px": 1,
+      "stale_transparent_ghost_px": 1,
+      "transparent_ghost_rate": 1.0,
+      "static_denom_px": 240,
+      "static_flicker_px": 0,
+      "static_flicker_rate": 0.0,
+      "static_color_error_px": 0,
+      "metric_scope_note": "stale_color_lag_px scores visible-zone color lag (gt_m == True); transparent_ghost_px / stale_transparent_ghost_px separately score opaque residual pixels left behind on vacated transparent coordinates (prev_gt_m & ~gt_m)."
+    }
+  }
+}

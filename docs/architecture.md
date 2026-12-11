@@ -109,7 +109,7 @@ flowchart TD
 
 1. [舞台计算](../Tools/SpritePipeline/sprite_pipeline/coip/event_stage.py)把两张原图放到同一网格，根据平移、平面旋转、铰接展开或原位切换计算终态。复用结构时校验原图哈希、解析版本、修订和掩码。界面按最新输入接收预览。首帧最近距离不能证明中段已经发生接触。
 2. [事件状态](../Tools/SpritePipeline/sprite_pipeline/coip/events.py)与[视频请求](../Tools/SpritePipeline/sprite_pipeline/coip/event_video.py)共同处理冻结、一次性授权与回执恢复。在线默认提交一次合体首尾帧视频。离线模拟使用 FFmpeg，已登记的归档样例允许只读复用签收的原片和分轨。
-3. [交付服务](../Tools/SpritePipeline/sprite_pipeline/coip/event_delivery.py)核验轨道、时间、位移与终态。逐帧归属、整体校准和局修副本分别记为 `Pre_Calibration`、`Post_L1` 和 `after_local_repair`。局修不覆盖测量层，无法判读的值保持未知。工作台判定与[研究门禁](coip-evidence.md#研究门禁与安全写入)的检查范围不同。
+3. [交付服务](../Tools/SpritePipeline/sprite_pipeline/coip/event_delivery.py)核验轨道、时间、位移与终态。逐帧归属、整体校准和局修副本分别记为 `Pre_Calibration`、`Post_L1` 和 `after_local_repair`。当本机 SAM 2.1 可用时，交付阶段另在独立副本上运行[运动学重建](../Tools/SpritePipeline/sprite_pipeline/coip/kinematic_recovery.py)（信号净化、参数化非模态物件重建与运动门控角色去闪），将审计指标与 `delivered_source` 记入顶层 `kinematic_reconstruction`（若重建门禁相对既有局修退步，则自动回退 `after_local_repair_fallback`）。局修与运动学重建均不覆盖测量层（`applied_to_measured_tracks=false`），无法判读的值保持未知。工作台判定与[研究门禁](coip-evidence.md#研究门禁与安全写入)的检查范围不同。
 4. 有有效合体结果但分层不可靠时，按 `FALLBACK_MERGED` 交付。打包本身失败时保留 `attention_required`，等待恢复本地处理。两种成功交付都按[素材包契约](asset-packages.md#交互事件包)保留独立终态，游戏接入遵循[双轨与降级协议](godot-delivery.md#交互事件播放包)。
 
 ### 单主体动作和交互物工程

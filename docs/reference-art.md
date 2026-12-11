@@ -35,7 +35,7 @@ npm run workbench -- status <task-id> --json
 
 - `generate`：必填 `prompt`，可选 `name`、`facing`、`seed`、`size`、`checkOrientation`（结果写入 `orientationReview`）。
 - `transfer`：传 `sourceTaskId`，可选 `identityDescription`（≤ 300 字）；需要人工核对的记录另附 `confirmation.note`（≥ 4 字）。用 `workbench_get_result` 读 `characterId`，用 `workbench_read_artifact` 看图。
-- `import`：传 `sourceImagePath` 或 `sourceImage`（`data:image/png;base64,...`，原始字节 ≤ 2 MB），可选展示描述 `prompt`（标为 `description-added-on-import`、`providerCalled=false`）。物品导入（`subject=prop`）与转换（`convert-prop`）参数见[物品原图](prop-art.md#导入与转换为动画原图)。
+- `import`：传 `sourceImagePath` 或 `sourceImage`（`data:image/png;base64,...`，原始字节 ≤ 2 MB），以及必填外观描述 `prompt`（标为 `description-added-on-import`、`providerCalled=false`；`facing` 仅适用于 `subject=character`）。物品导入（`subject=prop`）与转换（`convert-prop`）参数见[物品原图](prop-art.md#导入与转换为动画原图)。
 
 ## 模块与验证
 

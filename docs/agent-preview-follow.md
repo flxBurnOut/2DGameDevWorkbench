@@ -1,10 +1,10 @@
 # Agent 预览与页面跟随
 
-Codex、Antigravity 和 WorkBuddy 共用展示目标与到达回执。配置与信任见[客户端接入](agent-clients.md)，验收用例见[客户端验收](agent-client-validation.md)。
+Codex、Antigravity、OpenCode 和 WorkBuddy 共用展示目标与到达回执。配置与信任见[客户端接入](agent-clients.md)，验收用例见[客户端验收](agent-client-validation.md)。
 
-## Codex 与 Antigravity 按需预览
+## Codex、Antigravity 与 OpenCode 按需预览
 
-这两个客户端可以直接无页面工作，不强制使用 WorkBuddy 的 `present_files`。要查看已保存事件时，用 `workbench_present({"eventId":"<事件 id>"})` 定位到 `/tools/interaction-event?event=<事件 id>`。同一页面已连接时复用它。当前没有页面时，先确认 `frontend.ready`，按需用 `workbench_start_frontend` 启动。通过宿主实际可用的浏览器打开返回的 `viewUrl`，或把链接交给用户。
+这些客户端可以直接无页面工作，不强制使用 WorkBuddy 的 `present_files`。要查看已保存事件时，用 `workbench_present({"eventId":"<事件 id>"})` 定位到 `/tools/interaction-event?event=<事件 id>`。同一页面已连接时复用它。当前没有页面时，先确认 `frontend.ready`，按需用 `workbench_start_frontend` 启动。通过宿主实际可用的浏览器打开返回的 `viewUrl`，或把链接交给用户。
 
 用 `workbench_get_frontend_context({requestId})` 确认到达，分别说明有链接、已到达或已看过图。只看首末图可直接用 `workbench_interaction_event` 的 `media="images"`。[事件查询与播放](agent-client-tools.md#交互事件)本身不会触发导航。
 
@@ -13,7 +13,7 @@ Codex、Antigravity 和 WorkBuddy 共用展示目标与到达回执。配置与�
 1. **首条消息检查环境**：调用 `workbench_get_environment` 读取 `preview` 状态。前端离线时调 `workbench_start_frontend` 并等待 `frontend.ready`（最多 60 秒；超时则汇报日志位置，端口冲突时先排错，不自动换端口）。仅 MCP 握手不触发开页。
 2. **宿主打开预览**：按 `preview.hostAction.arguments` 调用宿主原生 `present_files` 打开带 `previewSession` 的完整 URL（绑定本对话，旧页面不能替代）。展示已知作品时先调 `workbench_present` 获取精确地址。
 3. **确认本会话页面就绪**：调 `workbench_get_frontend_context` 确认本 `sessionId` 的可见页面已连接；不以系统浏览器替代 WorkBuddy 内置预览。
-4. **未就绪拦截**：本会话预览未就绪时，`workbench_run_task`、`workbench_interaction_event` 的 `submit` 与高层 `ai-edit` 返回 `preview_required`（`createsTask=false`、`providerCalled=false`）。页面就绪后以原参数继续；暂停操作不受此限制。
+4. **未就绪拦截**：本会话预览未就绪时，`workbench_run_task`、`workbench_interaction_event` 的 `submit`、`workbench_edit_image_region` 的 `ai-edit`、`workbench_request_part_suggestion` 与 `workbench_request_candidate_check` 返回 `preview_required`（`createsTask=false`、`providerCalled=false`）。页面就绪后以原参数继续；暂停操作不受此限制。
 
 ### 预览例外策略（`previewPolicy`）
 

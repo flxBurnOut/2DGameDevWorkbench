@@ -1,6 +1,6 @@
 # 连接器与任务契约
 
-本文说明 MCP、CLI、HTTP Bridge 与能力适配器共享的任务模型、接口路由与协议约束。机器权威 schema 见 `workbench/manifest.json`、`lib/workbench/document-contract.mjs` 与 `lib/workbench/image-edit-contract.mjs`。
+本文说明 MCP、CLI、HTTP Bridge 与能力适配器共享的任务模型、接口路由与协议约束。机器权威 schema 见 `workbench/manifest.json`、`lib/workbench/interaction-event-contract.mjs`、`lib/workbench/document-contract.mjs` 与 `lib/workbench/image-edit-contract.mjs`。
 
 ## 1. 注册能力与适配器
 
@@ -45,6 +45,7 @@ prepare ───────────────→ prepared
 run ─→ running ────────→ completed
            ├───────────→ attention_required
            ├───────────→ failed
+           ├───────────→ not_submitted
            └───────────→ awaiting_configuration
 get/status: running ───→ 刷新同一上游任务后保持或进入终态
 ```
@@ -52,6 +53,7 @@ get/status: running ───→ 刷新同一上游任务后保持或进入终�
 - `prepared`：输入通过校验并保存，未调用适配器。
 - `running`：执行中（可含上游 `jobId`）；刷新遇短暂网络异常时保持 `running` 并附 `refreshError`，绝不重发计费请求。
 - `awaiting_configuration`：缺少所需环境或凭据。
+- `not_submitted`：提交前即被明确拒绝（如可核实余额不足或参数被上游拒单，无受理 ID 与计费），未产生上游作业。
 - `attention_required`：需人工或 Agent 检查、审核或恢复（例如后台进程退出或租约失效后的 Image 2.6 任务，原结果迟到仍可落入原记录）。
 - `completed`：本次操作成功且声明产物均通过核验。
 - `failed`：执行失败并保留错误信息。
@@ -92,18 +94,18 @@ get/status: running ───→ 刷新同一上游任务后保持或进入终�
 
 **传输层。** [网页入口](../app/api/workbench/interaction-event/route.ts)为 `POST /api/workbench/interaction-event`，经 Bridge 转发。冻结和重新打开待确认版本时，浏览器通过 `GET /api/workbench/paid-tasks` 取得付费工作区身份。只有 `submit` 必须带相应 `x-forge-workspace`。缺失或配对不符时先处理冲突，再读原版本。该标识不能替代授权。
 
-[Forge 适配器](../lib/workbench/adapters/interaction-event.mjs)也供 CLI 和 MCP 共用。Python [事件服务](../Tools/SpritePipeline/sprite_pipeline/coip/events.py)接收 `POST /v1/interaction-events`，成功响应为 `{ok:true,data:…}`。适配器解出 `data`，MCP 另可选择[图片或纯数据返回](agent-client-tools.md#交互事件)。不要把客户端展示选项或资产库 ID 直接发给 Python。
+[事件契约](../lib/workbench/interaction-event-contract.mjs)与[Forge 适配器](../lib/workbench/adapters/interaction-event.mjs)供 Web、CLI 和 MCP 共用。Python [事件服务](../Tools/SpritePipeline/sprite_pipeline/coip/events.py)接收 `POST /v1/interaction-events`，成功响应为 `{ok:true,data:…}`。适配器解出 `data`，MCP 另可选择[图片或纯数据返回](agent-client-tools.md#交互事件)。不要把客户端展示选项或资产库 ID 直接发给 Python。
 
 | 操作 | 关键输入和结果 |
 | --- | --- |
 | `list` / `get` | `list` 返回事件、`offline` 和可用样例。用 32 位小写十六进制 `id` 读取原事件，检查当前 `revision`、`state`、`receipt`、`viewPath` |
-| `reference` | 指定 `role=actor/prop/terminal`。适配器可按 `assetId + assetRevision` 读取原图，或使用无前缀 PNG Base64 的 `png`、已登记的 `sha256`，来源三选一。绑定仅保留 `sha256`、`version`、`box`、`part`。手改框后置 `part=null` |
+| `reference` | 指定 `role=actor/prop/terminal/surface_reference`。适配器可按 `assetId + assetRevision` 读取原图，或使用无前缀 PNG Base64 的 `png`、已登记的 `sha256`，来源三选一。绑定仅保留 `sha256`、`version`、`box`、`part`。手改框后置 `part=null` |
 | `sample` | 仅当离线模式与服务端样例同时启用时，按已登记样例名读取并校验。客户端不能指定本机任意文件路径 |
-| `preview` | 传 `spec`，本机计算首末图、站位和接触证据。`valid=false` 时先处理几何错误。网页可用占位文字显示预览，正式冻结必须有非空意图 |
+| `preview` | 传 `spec`（含 `actor`/`prop`/`intent`、`motion`、`gap`/`amount` 及可选 `amount_y`、`axis`、`tip_inset`、`base_on_top`、`moving`、`attachments`、`pivot`、`surface_reference`、`terminal` 等），本机计算首末图、站位和接触证据。`valid=false` 时先处理几何错误。网页可用占位文字显示预览，正式冻结必须有非空意图 |
 | `freeze` / `invalidate` | 首次冻结传 `revision=0`。修改冻结输入时用原 `id + revision` 作废确认，重新预览并冻结。保留服务返回的完整规范化 `spec`、新修订号与对应请求，冲突时先 `get` |
 | `submit` | 取得用户针对该版本的明确授权后，传回 `id`、`revision`、原样 `spec`、顶层 `approval` 与 `authorized=true`。服务复核来源、锚图、模式和原生请求。内部 `request.approval_token` 不可替代顶层确认 |
 | `poll` / `recover` | 带原 `id + revision`。已受理时查询原作业。`unknown` 需要 `recover` 根据原始提交证明对账，证据不足继续保留未知。`attention_required` 可恢复本机交付，均不补发生成 |
-| `playback` | 按已完成事件的 `id` 校验包并取帧、独立终态和测量。`PASS_DUAL_TRACK` 可读角色、物件与合体轨。`FALLBACK_MERGED` 只读合体轨和终态，原因在 `result.reasons` |
+| `playback` | 按已完成事件的 `id` 校验包并取帧、独立终态和测量（`measurements.json` 分列 `Pre_Calibration`、`Post_L1`、`after_local_repair` 及交付审计 `kinematic_reconstruction`，均保持 `applied_to_measured_tracks=false`）。`PASS_DUAL_TRACK` 可读角色、物件与合体轨。`FALLBACK_MERGED` 只读合体轨和终态，原因在 `result.reasons` |
 
 **恢复边界。** 首次接受生成前先持久化未知状态，再由原生执行器登记单笔请求。连接中断不等于未提交。原版本的 `ledger.db`、视频会话与回执要一起保留。冻结时可编辑的事件进入 `submitted` 后不再允许原地换输入。`completed` 表示交付已形成，实际可用轨道仍以判定为准。目录 ID `event:<id>`、页面参数 `?event=<id>`、MCP 展示参数 `eventId` 与原事件 `id` 的使用位置不同。恢复顺序见[用户操作](operations-manual.md#恢复原作业)。
 
@@ -147,7 +149,7 @@ get/status: running ───→ 刷新同一上游任务后保持或进入终�
 
 ## 8. 交互物适配器与共享文档
 
-- **离线导出适配器（`interactable-editor`）**：支持 `save-project`（保存完整 `InteractableProject`）与 `export-godot`（支持 `selectedDefinitionIds` 与 `targetProfile: "generic"`，纯本地打包 GDScript runtime、`.tres`、`.tscn`、素材与源码为 `interactables.zip`）。素材路径须在工作区内（MCP/CLI 也支持 data URL）。
+- **离线导出适配器（`interactable-editor`）**：支持 `save-project`（保存完整 `InteractableProject`）与 `export-godot`（支持 `selectedDefinitionIds` 与 `targetProfile: "generic" | "copyworms"`，纯本地打包 GDScript runtime、`.tres`、`.tscn`、素材与源码为 `interactables.zip` 或 `interactables-copyworms.zip`）。素材路径须在工作区内（MCP/CLI 也支持 data URL）。
 - **共享文档事务（Bridge）**：文档 `kind` 为 `interactable`（`id` 即 `projectId`）。单次 `apply` 最多 100 条类型化命令，写入必填 `expectedRevision` 与 `commandId`（冲突返回 `409 / REVISION_CONFLICT`，同命令重试返回原提交版本并附 `currentRevision`）。历史快照不可变，`restore` 产生新版本。
 - **动作资产写回**：`import-motion-asset` 将状态图、已接受过渡或派生素材写入切换状态/序列条目（过渡支持 `durations` 与 `playback: ping_pong`），`document-motion-bindings` 据此只读汇总绑定。
 - **校验与模拟**：`validate` 检查模型与媒体；`simulate` 确定性回放最多 200 个类型化事件并核对 `expectEvents`/`expectStates`（只读）。详见[交互物编辑器](interactable-editor.md)。
@@ -157,7 +159,7 @@ get/status: running ───→ 刷新同一上游任务后保持或进入终�
 - **统一入口**：全部 `image-*` 操作（含刷新候选读取）由 MCP/CLI 经 `POST /v1/agent/<operation>` 转发至唯一写入 Bridge；支持 `interactable`（文档+物件+静态槽）、`image-task` 与 `motion-frame`（`workId`/`workRevision`/`candidateIndex`/可选 `stageIndex`/`frameIndex`）三类目标。
 - **版本与哈希边界**：源文件字节用 `sha256`，规范解码后的 straight-alpha sRGB/RGBA8 用 `rgbaSha256`（两者不可互换）。写入要求 `expectedRevision`、`expectedSha256`、`commandId`（续会话另需 `expectedEditRevision` 与 `baseCandidateVersion`）。内部选区 `1` 可改、`0` 保护；PNG 蒙版 `Alpha=0` 可改、其余保护。
 - **本地与 AI 编辑**：
-  - 本地工具含 Alpha 清理、精确替色、填充、擦除、矩形移动、`pixel-patch`、`restore-region` 与 `apply candidateVersion="source"`（按当前锁与绑定恢复单图为新版本）；`motion-frame` 采用返回 `saved_variant`，在动画页播放后再正式采用，详见[确定性帧编辑](motion-adjustments.md#确定性帧编辑)。
+  - 本地工具含 Alpha 清理、`color-map`（`rgb`/`luminance`）、`palette-map`（最多 64 对）、精确替色（`replace-color`）、填充、擦除、矩形移动、`pixel-patch`、`restore-region`、`recompose-ai` 与 `apply candidateVersion="source"`（按当前锁与绑定恢复单图为新版本）；`motion-frame` 采用返回 `saved_variant`，在动画页播放后再正式采用，详见[确定性帧编辑](motion-adjustments.md#确定性帧编辑)。
   - 显式 `ai-edit` 冻结基准、描述、最多 8 张参考图与 `mask-runs` 硬边蒙版（最多 65,536 段）后走 `image-assets/edit-image`，支持 `constraints.preserveAlpha`（未传默认 `false`），输出经本地合成与编码后像素校验。
   - 部件定位、属性计划与独立复核接口见[部件属性计划与复核](../workbench/guides/image-attribute-editing.md#5-接口与恢复)，完整功能见[图片局部调整](image-editing.md)。
 

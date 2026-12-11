@@ -1,0 +1,16 @@
+{
+  "ownership": "prop",
+  "activation": "only when the rune is visibly lit",
+  "stage_roi_half_open": [
+    73,
+    96,
+    97,
+    104
+  ],
+  "approved": [
+    "#b66620",
+    "#da8a2a",
+    "#f2b844"
+  ],
+  "rune_pixels": 34
+}

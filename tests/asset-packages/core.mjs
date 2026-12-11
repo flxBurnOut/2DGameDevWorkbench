@@ -227,5 +227,129 @@ try {
     assert.deepEqual(events, []);
   } finally { releaseHolder(); await Promise.all([holder, waiter]); }
   assert.deepEqual(events, ['waiter acquired']);
-  console.log('Package core passed: mixed/legacy archives, missing parameters/media, grouped objects, exact playback, source/Godot wrappers, hash/path/duplicate/link defenses, atomic/idempotent commit and interrupted lock recovery.');
+
+  // Event package contract with optional raw_observed_comparator
+  const gifBytes = Buffer.from('GIF89a');
+  const innerZip = new JSZip();
+  const roleEntries = {};
+  for (const role of ['actor', 'prop', 'merged', 'raw_observed']) {
+    innerZip.file(`${role}/frames/0001.png`, png);
+    innerZip.file(`${role}/spritesheet.png`, png);
+    innerZip.file(`${role}/preview.gif`, gifBytes);
+    const roleManifest = Buffer.from(JSON.stringify({
+      format: 'coip-role-playback-v1',
+      role,
+      width: 16,
+      height: 16,
+      fps: 8,
+      frames: [{ path: 'frames/0001.png', sha256: sha(png) }],
+      spritesheet: { path: 'spritesheet.png', sha256: sha(png) },
+      preview: { path: 'preview.gif', sha256: sha(gifBytes) },
+    }));
+    innerZip.file(`${role}/manifest.json`, roleManifest);
+    roleEntries[role] = { path: `${role}/manifest.json`, sha256: sha(roleManifest) };
+  }
+  innerZip.file('uncertainty/0001.png', png);
+  innerZip.file('prop-terminal.png', png);
+  innerZip.file('sweep.png', png);
+  const stageJson = Buffer.from(JSON.stringify({
+    size: [16, 16],
+    fps: 8,
+    source_indices: [0],
+    pts_seconds: [0],
+    actor_origin_start: [0, 0],
+    actor_origin_end: [0, 0],
+    actor_delta: [0, 0],
+    sweep: { path: 'sweep.png', sha256: sha(png) },
+  }));
+  innerZip.file('stage.json', stageJson);
+  innerZip.file('manifest.json', Buffer.from(JSON.stringify({
+    format: 'coip-dual-track-v1',
+    verdict: 'PASS_DUAL_TRACK',
+    applied_to_measured_tracks: false,
+    merged_source: 'recomposited_dual_tracks',
+    F_A: roleEntries.actor,
+    F_P: roleEntries.prop,
+    merged_comparator: roleEntries.merged,
+    raw_observed_comparator: roleEntries.raw_observed,
+    uncertainty: [{ path: 'uncertainty/0001.png', sha256: sha(png) }],
+    P_S1: { path: 'prop-terminal.png', sha256: sha(png) },
+    S: { path: 'stage.json', sha256: sha(stageJson) },
+  })));
+  const dualTrackZip = await zipBytes(innerZip);
+  const measurementsJson = Buffer.from(JSON.stringify({
+    applied_to_measured_tracks: false,
+    accounts: { Pre_Calibration: [], Post_L1: [], after_local_repair: [] },
+    reasons: [],
+  }));
+  const outerEventZip = new JSZip();
+  const evPrefix = 'event/raw-comparator-event-12345678/';
+  const evOuterFiles = [
+    ['dual-track.zip', dualTrackZip, 'package', 'application/zip'],
+    ['preview.gif', gifBytes, 'preview', 'image/gif'],
+    ['measurements.json', measurementsJson, 'measurements', 'application/json'],
+    ['actor-start.png', png, 'anchor', 'image/png'],
+    ['actor-end.png', png, 'anchor', 'image/png'],
+    ['prop-start.png', png, 'anchor', 'image/png'],
+    ['prop-end.png', png, 'anchor', 'image/png'],
+  ];
+  for (const [name, data] of evOuterFiles) outerEventZip.file(evPrefix + name, data);
+  outerEventZip.file('forge-assets.json', Buffer.from(JSON.stringify({
+    format: 'forge-asset-archive',
+    version: 1,
+    packageId: 'pkg-event-raw-comparator',
+    exportedAt: '2026-12-10T00:00:00Z',
+    entries: [{
+      key: 'event/raw-comparator-event-12345678',
+      kind: 'event',
+      title: 'raw-comparator-event',
+      files: evOuterFiles.map(([name, data, role, mime]) => ({
+        path: evPrefix + name,
+        role,
+        bytes: data.length,
+        mime,
+        sha256: sha(data),
+      })),
+    }],
+  })));
+  const inspectedEvent = await inspect(await zipBytes(outerEventZip), 'raw-comparator-event.zip');
+  assert.equal(inspectedEvent.candidates.length, 1);
+  assert.equal(inspectedEvent.candidates[0].kind, 'event');
+  assert.equal(inspectedEvent.candidates[0].status, 'material');
+  assert.equal(inspectedEvent.candidates[0].metadata.verdict, 'PASS_DUAL_TRACK');
+
+  // Negative check: kinematic_reconstruction.applied_to_measured_tracks=true must fail event validation
+  const badMeasZip = new JSZip();
+  const badMeasurements = Buffer.from(JSON.stringify({
+    applied_to_measured_tracks: false,
+    accounts: { Pre_Calibration: [], Post_L1: [], after_local_repair: [] },
+    reasons: [],
+    kinematic_reconstruction: { applied_to_measured_tracks: true },
+  }));
+  const badOuterFiles = evOuterFiles.map(([name, data, role, mime]) =>
+    name === 'measurements.json' ? [name, badMeasurements, role, mime] : [name, data, role, mime],
+  );
+  for (const [name, data] of badOuterFiles) badMeasZip.file(evPrefix + name, data);
+  badMeasZip.file('forge-assets.json', Buffer.from(JSON.stringify({
+    format: 'forge-asset-archive',
+    version: 1,
+    packageId: 'pkg-event-bad-kr',
+    exportedAt: '2026-12-10T00:00:00Z',
+    entries: [{
+      key: 'event/raw-comparator-event-12345678',
+      kind: 'event',
+      title: 'bad-kr-event',
+      files: badOuterFiles.map(([name, data, role, mime]) => ({
+        path: evPrefix + name,
+        role,
+        bytes: data.length,
+        mime,
+        sha256: sha(data),
+      })),
+    }],
+  })));
+  const inspectedBadKr = await inspect(await zipBytes(badMeasZip), 'bad-kr-event.zip');
+  assert.notEqual(inspectedBadKr.candidates[0]?.status, 'material');
+
+  console.log('Package core passed: mixed/legacy archives, missing parameters/media, grouped objects, exact playback, source/Godot wrappers, hash/path/duplicate/link defenses, atomic/idempotent commit, interrupted lock recovery, and event raw_observed_comparator.');
 } finally { await rm(root, { recursive: true, force: true }); }

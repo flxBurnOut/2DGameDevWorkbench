@@ -1,0 +1,642 @@
+{
+  "accounts": {
+    "Post_L1": [
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": [
+          0.0,
+          0.0
+        ],
+        "index": 0,
+        "prop_pixels": 0,
+        "pts": 0.0,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 1,
+        "prop_pixels": 0,
+        "pts": 0.125,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 2,
+        "prop_pixels": 0,
+        "pts": 0.25,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 3,
+        "prop_pixels": 0,
+        "pts": 0.375,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 4,
+        "prop_pixels": 0,
+        "pts": 0.5,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 5,
+        "prop_pixels": 0,
+        "pts": 0.625,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 6,
+        "prop_pixels": 0,
+        "pts": 0.75,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": [
+          0.0,
+          0.0
+        ],
+        "index": 7,
+        "prop_pixels": 0,
+        "pts": 0.875,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      }
+    ],
+    "Pre_Calibration": [
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": [
+          0.0,
+          0.0
+        ],
+        "index": 0,
+        "prop_pixels": 0,
+        "pts": 0.0,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 1,
+        "prop_pixels": 0,
+        "pts": 0.125,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 2,
+        "prop_pixels": 0,
+        "pts": 0.25,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 3,
+        "prop_pixels": 0,
+        "pts": 0.375,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 4,
+        "prop_pixels": 0,
+        "pts": 0.5,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 5,
+        "prop_pixels": 0,
+        "pts": 0.625,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 6,
+        "prop_pixels": 0,
+        "pts": 0.75,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": [
+          0.0,
+          0.0
+        ],
+        "index": 7,
+        "prop_pixels": 0,
+        "pts": 0.875,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      }
+    ],
+    "after_local_repair": [
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": [
+          0.0,
+          0.0
+        ],
+        "index": 0,
+        "prop_pixels": 0,
+        "pts": 0.0,
+        "static_writes": 0,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 1,
+        "prop_pixels": 0,
+        "pts": 0.125,
+        "static_writes": 0,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 2,
+        "prop_pixels": 0,
+        "pts": 0.25,
+        "static_writes": 0,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 3,
+        "prop_pixels": 0,
+        "pts": 0.375,
+        "static_writes": 0,
+        "unresolved": 2773,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 4,
+        "prop_pixels": 0,
+        "pts": 0.5,
+        "static_writes": 0,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 5,
+        "prop_pixels": 0,
+        "pts": 0.625,
+        "static_writes": 0,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": null,
+        "index": 6,
+        "prop_pixels": 0,
+        "pts": 0.75,
+        "static_writes": 0,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      },
+      {
+        "actor_pixels": 0,
+        "contact": "unknown",
+        "endpoint_iou": [
+          0.0,
+          0.0
+        ],
+        "index": 7,
+        "prop_pixels": 0,
+        "pts": 0.875,
+        "static_writes": 0,
+        "unresolved": 2655,
+        "unresolved_ratio": 1.0
+      }
+    ]
+  },
+  "applied_to_measured_tracks": false,
+  "kinematic_reconstruction": {
+    "applied_to_measured_tracks": false,
+    "delivered_source": "merged-only",
+    "fallback_audit": {
+      "fallback_reason": "missing_sam_runtime",
+      "mode": "sam_fallback",
+      "motion": "translate"
+    },
+    "merged_source": "purified_merged_fallback",
+    "package_verdict": "FALLBACK_MERGED",
+    "signal_purification": {
+      "adaptive_separated_frames": 8,
+      "drift_frames": 0,
+      "frames": 8,
+      "holes_punched_hd_total": 0,
+      "l1_shift_xy_px": [
+        0,
+        0
+      ],
+      "medoid_enabled": true,
+      "per_frame": [
+        {
+          "adaptive_status": "separated",
+          "background_used": [
+            255,
+            0,
+            254
+          ],
+          "background_used_source": "observed_border_adaptive",
+          "band_px": 2,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 0,
+          "medoid_cells": {
+            "actor": 0,
+            "foreground": 2773,
+            "prop": 0
+          },
+          "medoid_enabled": true,
+          "observed_border_rgb": [
+            255,
+            0,
+            254
+          ],
+          "observed_border_support": 1.0,
+          "observed_safe_tolerance": 40,
+          "rim_px": 3584,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "tolerance_used": 40,
+          "unmix_despilled_hd": 0,
+          "unmix_punched_hd": 0,
+          "unmix_skipped_hd": 3584,
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false
+        },
+        {
+          "adaptive_status": "separated",
+          "background_used": [
+            255,
+            0,
+            254
+          ],
+          "background_used_source": "observed_border_adaptive",
+          "band_px": 2,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 0,
+          "medoid_cells": {
+            "actor": 0,
+            "foreground": 2773,
+            "prop": 0
+          },
+          "medoid_enabled": true,
+          "observed_border_rgb": [
+            255,
+            0,
+            254
+          ],
+          "observed_border_support": 1.0,
+          "observed_safe_tolerance": 40,
+          "rim_px": 3584,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "tolerance_used": 40,
+          "unmix_despilled_hd": 0,
+          "unmix_punched_hd": 0,
+          "unmix_skipped_hd": 3584,
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false
+        },
+        {
+          "adaptive_status": "separated",
+          "background_used": [
+            255,
+            0,
+            254
+          ],
+          "background_used_source": "observed_border_adaptive",
+          "band_px": 2,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 0,
+          "medoid_cells": {
+            "actor": 0,
+            "foreground": 2773,
+            "prop": 0
+          },
+          "medoid_enabled": true,
+          "observed_border_rgb": [
+            255,
+            0,
+            254
+          ],
+          "observed_border_support": 1.0,
+          "observed_safe_tolerance": 40,
+          "rim_px": 3584,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "tolerance_used": 40,
+          "unmix_despilled_hd": 0,
+          "unmix_punched_hd": 0,
+          "unmix_skipped_hd": 3584,
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false
+        },
+        {
+          "adaptive_status": "separated",
+          "background_used": [
+            255,
+            0,
+            254
+          ],
+          "background_used_source": "observed_border_adaptive",
+          "band_px": 2,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 0,
+          "medoid_cells": {
+            "actor": 0,
+            "foreground": 2773,
+            "prop": 0
+          },
+          "medoid_enabled": true,
+          "observed_border_rgb": [
+            255,
+            0,
+            254
+          ],
+          "observed_border_support": 1.0,
+          "observed_safe_tolerance": 40,
+          "rim_px": 3584,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "tolerance_used": 40,
+          "unmix_despilled_hd": 0,
+          "unmix_punched_hd": 0,
+          "unmix_skipped_hd": 3584,
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false
+        },
+        {
+          "adaptive_status": "separated",
+          "background_used": [
+            255,
+            0,
+            254
+          ],
+          "background_used_source": "observed_border_adaptive",
+          "band_px": 2,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 0,
+          "medoid_cells": {
+            "actor": 0,
+            "foreground": 2655,
+            "prop": 0
+          },
+          "medoid_enabled": true,
+          "observed_border_rgb": [
+            255,
+            0,
+            254
+          ],
+          "observed_border_support": 1.0,
+          "observed_safe_tolerance": 40,
+          "rim_px": 3504,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "tolerance_used": 40,
+          "unmix_despilled_hd": 0,
+          "unmix_punched_hd": 0,
+          "unmix_skipped_hd": 3504,
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false
+        },
+        {
+          "adaptive_status": "separated",
+          "background_used": [
+            255,
+            0,
+            254
+          ],
+          "background_used_source": "observed_border_adaptive",
+          "band_px": 2,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 0,
+          "medoid_cells": {
+            "actor": 0,
+            "foreground": 2655,
+            "prop": 0
+          },
+          "medoid_enabled": true,
+          "observed_border_rgb": [
+            255,
+            0,
+            254
+          ],
+          "observed_border_support": 1.0,
+          "observed_safe_tolerance": 40,
+          "rim_px": 3504,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "tolerance_used": 40,
+          "unmix_despilled_hd": 0,
+          "unmix_punched_hd": 0,
+          "unmix_skipped_hd": 3504,
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false
+        },
+        {
+          "adaptive_status": "separated",
+          "background_used": [
+            255,
+            0,
+            254
+          ],
+          "background_used_source": "observed_border_adaptive",
+          "band_px": 2,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 0,
+          "medoid_cells": {
+            "actor": 0,
+            "foreground": 2655,
+            "prop": 0
+          },
+          "medoid_enabled": true,
+          "observed_border_rgb": [
+            255,
+            0,
+            254
+          ],
+          "observed_border_support": 1.0,
+          "observed_safe_tolerance": 40,
+          "rim_px": 3504,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "tolerance_used": 40,
+          "unmix_despilled_hd": 0,
+          "unmix_punched_hd": 0,
+          "unmix_skipped_hd": 3504,
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false
+        },
+        {
+          "adaptive_status": "separated",
+          "background_used": [
+            255,
+            0,
+            254
+          ],
+          "background_used_source": "observed_border_adaptive",
+          "band_px": 2,
+          "drift_rgb_max": 1,
+          "holes_punched_hd": 0,
+          "medoid_cells": {
+            "actor": 0,
+            "foreground": 2655,
+            "prop": 0
+          },
+          "medoid_enabled": true,
+          "observed_border_rgb": [
+            255,
+            0,
+            254
+          ],
+          "observed_border_support": 1.0,
+          "observed_safe_tolerance": 40,
+          "rim_px": 3504,
+          "sam_actor_holes_punched_hd": 0,
+          "sam_prop_holes_punched_hd": 0,
+          "tolerance_used": 40,
+          "unmix_despilled_hd": 0,
+          "unmix_punched_hd": 0,
+          "unmix_skipped_hd": 3504,
+          "upload_background": [
+            255,
+            0,
+            255
+          ],
+          "upload_tolerance": 40,
+          "used_adaptive_key": true,
+          "witness_fallback_sam_union": false
+        }
+      ],
+      "sam_actor_holes_punched_hd_total": 0,
+      "sam_prop_holes_punched_hd_total": 0,
+      "unmix_despilled_hd_total": 0,
+      "unmix_punched_hd_total": 0,
+      "upload_background": [
+        255,
+        0,
+        255
+      ],
+      "upload_tolerance": 40
+    }
+  },
+  "reasons": [
+    "本机缺少 SAM 2.1 运行时或权重，使用合体轨道。",
+    "至少一帧缺少可见主体。",
+    "单帧未定区域超过 12%。",
+    "起止主体轮廓与独立原图的重合度低于 88%。"
+  ],
+  "registration": [
+    0,
+    0
+  ],
+  "source": "merged-only"
+}

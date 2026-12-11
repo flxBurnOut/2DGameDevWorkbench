@@ -253,7 +253,8 @@
       "mode": "existing-image-edit",
       "targetKinds": [
         "interactable",
-        "image-task"
+        "image-task",
+        "motion-frame"
       ],
       "intentPreview": true,
       "paletteMapMaxPairs": 64,
@@ -408,17 +409,116 @@
         "additionalProperties": false,
         "properties": {
           "operation": { "type": "string", "enum": ["list", "sample", "reference", "preview", "freeze", "invalidate", "submit", "get", "poll", "recover", "playback"] },
-          "id": { "type": "string" },
-          "revision": { "type": "integer" },
-          "sample": { "type": "string" },
-          "role": { "type": "string" },
+          "id": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+          "revision": { "type": "integer", "minimum": 0 },
+          "sample": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$" },
+          "role": { "type": "string", "enum": ["actor", "prop", "terminal", "surface_reference"] },
           "png": { "type": "string" },
-          "assetId": { "type": "string" },
-          "assetRevision": { "type": "string" },
-          "sha256": { "type": "string" },
-          "spec": { "type": "object", "description": "actor and prop each bind sha256, version, part and box=[left,top,right,bottom]. Supply intent, motion, gap, amount and optional terminal." },
+          "assetId": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "assetRevision": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "spec": {
+            "type": "object",
+            "description": "actor and prop each bind sha256, version, part and box=[left,top,right,bottom]. Supply intent, motion, gap, amount, optional side (left|right|top|stage), amount_y, axis, tip_inset, base_on_top, attachments, surface_reference, terminal and approved_new_colors.",
+            "required": ["actor", "prop", "intent"],
+            "additionalProperties": false,
+            "properties": {
+              "actor": {
+                "type": "object",
+                "required": ["sha256", "version", "box"],
+                "additionalProperties": false,
+                "properties": {
+                  "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                  "version": { "type": "string", "minLength": 1, "maxLength": 160 },
+                  "box": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "integer" } },
+                  "part": { "type": ["string", "null"], "maxLength": 64 }
+                }
+              },
+              "prop": {
+                "type": "object",
+                "required": ["sha256", "version", "box"],
+                "additionalProperties": false,
+                "properties": {
+                  "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                  "version": { "type": "string", "minLength": 1, "maxLength": 160 },
+                  "box": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "integer" } },
+                  "part": { "type": ["string", "null"], "maxLength": 64 }
+                }
+              },
+              "terminal": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": ["sha256", "version", "box"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                      "version": { "type": "string", "minLength": 1, "maxLength": 160 },
+                      "box": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "integer" } },
+                      "part": { "type": ["string", "null"], "maxLength": 64 }
+                    }
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "surface_reference": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": ["sha256", "version", "box"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                      "version": { "type": "string", "minLength": 1, "maxLength": 160 },
+                      "box": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "integer" } },
+                      "part": { "type": ["string", "null"], "maxLength": 64 }
+                    }
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "intent": { "type": "string", "minLength": 1, "maxLength": 700 },
+              "motion": { "type": "string", "enum": ["translate", "rotate_2d", "hinge_swing", "in_place"] },
+              "gap": { "type": "integer", "minimum": -128, "maximum": 512 },
+              "amount": { "type": "integer", "minimum": -512, "maximum": 512 },
+              "amount_y": { "type": "integer", "minimum": -512, "maximum": 512 },
+              "actor_dx": { "type": "integer", "minimum": -512, "maximum": 512 },
+              "actor_dy": { "type": "integer", "minimum": -512, "maximum": 512 },
+              "axis": { "type": "string", "enum": ["vertical", "horizontal"] },
+              "tip_inset": { "type": "integer", "minimum": 0, "maximum": 128 },
+              "base_on_top": { "type": "boolean" },
+              "side": { "type": "string", "enum": ["left", "right", "top", "stage"] },
+              "size": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer" } },
+              "ground": { "type": ["integer", "null"] },
+              "moving": { "type": ["array", "null"], "minItems": 4, "maxItems": 4, "items": { "type": "integer" } },
+              "attachments": {
+                "type": ["object", "null"],
+                "propertyNames": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "\\S" },
+                "additionalProperties": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "integer" } }
+              },
+              "approved_new_colors": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+                    }
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "pivot": { "type": ["array", "null"], "minItems": 2, "maxItems": 2, "items": { "type": "integer" } },
+              "sample": { "type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$" }
+            }
+          },
           "authorized": { "type": "boolean" },
-          "approval": { "type": "string" }
+          "approval": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
         }
       },
       "outputs": ["coip-dual-track-v1", "measurements.json", "prop-end.png"]

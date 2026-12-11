@@ -20,7 +20,7 @@ Server 同时暴露只读资源 `workbench://manifest`，实际工具版本与�
 | `track` | 只用于 `playback`。默认 `merged`，独立双轨可分别选 `actor` 和 `prop`。独立物件终态 `terminal` 单列，不计入动画帧数 |
 | `previewPolicy` | 只在 WorkBuddy 提交且符合[预览例外策略](agent-preview-follow.md)时使用，不替代本次请求授权 |
 
-Codex、Antigravity 和 WorkBuddy 默认在 `reference`、`preview`、`freeze`、`playback` 返回图片，其余操作只返回数据。未识别的通用客户端省略上述选项时沿用原始 JSON。图片块是否可见取决于客户端。要看指定事件，在 `workbench_present` 中传 `eventId`，使用事件返回的 `id`，不要填任务 ID 或带 `event:` 前缀的资产 ID。
+Codex、Antigravity、OpenCode 和 WorkBuddy 默认在 `reference`、`preview`、`freeze`、`playback` 返回图片，其余操作只返回数据。未识别的通用客户端省略上述选项时沿用原始 JSON。图片块是否可见取决于客户端。要看指定事件，在 `workbench_present` 中传 `eventId`，使用事件返回的 `id`，不要填任务 ID 或带 `event:` 前缀的资产 ID。
 
 ### 发现、指导与环境
 
@@ -108,6 +108,7 @@ Codex、Antigravity 和 WorkBuddy 默认在 `reference`、`preview`、`freeze`�
 - `prepared`：仅完成校验与保存，未执行；
 - `running`：本地适配器或上游作业执行中；
 - `awaiting_configuration`：缺少所需服务或凭据，尚未执行；
+- `not_submitted`：提交前已被明确拒绝（如可核实余额不足或参数被上游拒单，无受理 ID 与计费），未产生上游作业；
 - `attention_required`：需要检查、审核或恢复原作业（切勿直接重生成）；
 - `completed`：操作完成且输出文件校验通过；
 - `failed`：执行失败，查看错误信息决定后续动作。

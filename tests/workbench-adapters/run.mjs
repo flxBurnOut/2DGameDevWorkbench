@@ -228,11 +228,72 @@ try {
   }
   const event = findCapability(manifest, 'interaction-event');
   const actor = { sha256: 'c'.repeat(64), version: 'alpha-v1', box: [0,0,8,8] };
+  const propBinding = { ...actor, sha256: 'd'.repeat(64) };
   const submit = {
     operation:'submit', authorized:true, approval:'a'.repeat(64), id:'e'.repeat(32), revision:2,
-    spec:{ intent:'Turn the wheel', actor, prop:{...actor,sha256:'d'.repeat(64)} },
+    spec:{ intent:'Turn the wheel', actor, prop:propBinding },
   };
   assert.deepEqual(validateInput(event, submit), []);
+  assert.deepEqual(
+    validateInput(event, {
+      operation: 'preview',
+      spec: {
+        intent: 'Open the lid horizontally with handle attachment',
+        actor,
+        prop: propBinding,
+        motion: 'hinge_swing',
+        amount: -6,
+        amount_y: 3,
+        axis: 'horizontal',
+        tip_inset: 2,
+        base_on_top: false,
+        side: 'top',
+        attachments: { handle: [1, 2, 3, 4] },
+        approved_new_colors: [
+          [182, 102, 32],
+          [218, 138, 42],
+        ],
+        surface_reference: propBinding,
+      },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    validateInput(event, {
+      operation: 'preview',
+      spec: {
+        intent: 'Pre-registered stage plate press',
+        actor,
+        prop: propBinding,
+        side: 'stage',
+      },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    validateInput(event, {
+      operation: 'reference',
+      role: 'surface_reference',
+      sha256: 'd'.repeat(64),
+    }),
+    [],
+  );
+  for (const invalidSpec of [
+    { ...submit.spec, amount_y: 600 },
+    { ...submit.spec, axis: 'diagonal' },
+    { ...submit.spec, tip_inset: -1 },
+    { ...submit.spec, base_on_top: 'yes' },
+    { ...submit.spec, side: 'bottom' },
+    { ...submit.spec, approved_new_colors: [] },
+    { ...submit.spec, approved_new_colors: [[1, 2, 3], [1, 2, 3]] },
+    { ...submit.spec, approved_new_colors: [[300, 0, 0]] },
+    { ...submit.spec, approved_new_colors: [[1, 2]] },
+    { ...submit.spec, attachments: { '  ': [0, 0, 1, 1] } },
+    { ...submit.spec, surface_reference: { sha256: 'bad', version: 'v1', box: [0, 0, 1, 1] } },
+    { ...submit.spec, unknownKey: 1 },
+  ]) {
+    assert.ok(validateInput(event, { operation: 'preview', spec: invalidSpec }).length, JSON.stringify(invalidSpec));
+  }
   assert.ok(validateInput(event, {...submit,authorized:false}).length);
   assert.ok(validateInput(event, {...submit,model:'other'}).length);
   const active = await runConnector(manifest,event,submit);

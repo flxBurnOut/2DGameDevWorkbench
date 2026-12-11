@@ -30,7 +30,8 @@
 | 已有图片的局部调整与恢复 | `image-editing` · [图片局部调整](../docs/image-editing.md) |
 | 交互物行为与共享工程编辑 | `interactables` · [交互物编辑器](../docs/interactable-editor.md) |
 | 查找、下载、交接已有资产 | `assets` · [资产目录](../docs/asset-catalog.md) |
-| Godot 代码编写与资产接入 | `engineering` / `delivery` · [工程 Skill](../.agents/skills/forge-game-engineering/SKILL.md) / [Godot 交付](../docs/godot-delivery.md) |
+| Godot 代码编写、帧合并与资产接入 | `engineering` / `engineering-frames` / `delivery` · [工程 Skill](../.agents/skills/forge-game-engineering/SKILL.md) / [帧与动作](../.agents/skills/forge-game-engineering/references/frames.md) / [Godot 交付](../docs/godot-delivery.md) |
+| 客户端配置、工具索引与验收 | `agent-clients` / `agent-tools` / `agent-validation` · [客户端接入](../docs/agent-clients.md) / [工具语义](../docs/agent-client-tools.md) / [客户端验收](../docs/agent-client-validation.md) |
 | 展示作品、连接预览与页面跟随 | `presentation` · [预览与跟随](../docs/agent-preview-follow.md) |
 | 画面视觉评判；复核准确率实验 | `visual-review` · [视觉判断标准](experts/2d-production-expert.md)；`review-evaluation` · [视觉复核与评测](../docs/sprite-review-evaluation.md) |
 
@@ -38,5 +39,5 @@
 
 - **查询与校验**：找已有作品先查资产目录，查故障先查任务记录，内部 ID 从查询结果获取。遇到不熟悉的能力先看 schema，会话内可复用已确认 schema；纯讨论和只读查询不建任务。
 - **异步与付费恢复**　交互事件按原 `id` 和 `revision` 继续，普通任务按原 `taskId` 或 `jobId` 查询。付费提交结果不明时只核对回执和恢复原作业，禁止另开请求补发。
-- **宿主预览**　WorkBuddy 首条消息执行[会话预览协议](../docs/agent-preview-follow.md)。Codex 和 Antigravity 可无页面运行，用户要看结果时用 `workbench_present` 精确定位，用 `workbench_get_frontend_context` 核对到达。没有可用页面就提供链接。不要假定宿主有 `present_files`。
+- **宿主预览**　WorkBuddy 首条消息执行[会话预览协议](../docs/agent-preview-follow.md)。Codex、Antigravity 和 OpenCode 可无页面运行，用户要看结果时用 `workbench_present` 精确定位，用 `workbench_get_frontend_context` 核对到达。没有可用页面就提供链接。不要假定宿主有 `present_files`。
 - **简洁汇报**：完成时说明实际达成的阶段（候选生成、采用、导出或引擎验证）、可用预览或文件，以及尚未验证的关键项；技术 ID、原始日志和完整 JSON 仅在排错或用户需要时展开。

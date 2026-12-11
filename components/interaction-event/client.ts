@@ -1,6 +1,7 @@
-export type Role = 'actor' | 'prop' | 'terminal';
+export type Role = 'actor' | 'prop' | 'terminal' | 'surface_reference';
 export type Point = [number, number];
 export type Box = [number, number, number, number];
+export type RgbTriple = [number, number, number];
 export type Source = {
   sha256: string;
   version: string;
@@ -19,16 +20,23 @@ export type EventSpec = {
   actor: Source;
   prop: Source;
   terminal: Source | null;
+  surface_reference?: Source | null;
   gap: number;
   amount: number;
+  amount_y?: number;
   actor_dx: number;
   actor_dy: number;
   motion: 'translate' | 'rotate_2d' | 'hinge_swing' | 'in_place';
+  axis?: 'vertical' | 'horizontal';
+  tip_inset?: number;
+  base_on_top?: boolean;
   size: Point;
   ground: number | null;
-  side: 'left' | 'right';
+  side: 'left' | 'right' | 'top' | 'stage';
   pivot: Point | null;
   moving: Box | null;
+  attachments?: Record<string, Box> | null;
+  approved_new_colors?: RgbTriple[] | null;
   sample: string | null;
 };
 export type Draft = Omit<EventSpec, 'actor' | 'prop'> & {
@@ -56,16 +64,111 @@ type ReadyPreview = {
     closest_pair: [Point, Point] | null;
     codes: string[];
   } | null;
+  kinematics?: {
+    motion: EventSpec['motion'];
+    pivot: Point;
+    amount: number;
+    amount_y: number;
+    axis: 'vertical' | 'horizontal';
+    tip_inset: number;
+    base_on_top: boolean;
+    attachments: string[];
+    attachment_boxes?: Record<string, Box>;
+    approved_new_colors?: RgbTriple[];
+    change_region_box?: Box;
+  };
 };
+
+export function formatApprovedColors(colors?: RgbTriple[] | null): string {
+  return (colors || [])
+    .map(
+      ([r, g, b]) =>
+        '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join(''),
+    )
+    .join(', ');
+}
+
+export type ParsedApprovedColors = {
+  colors: RgbTriple[] | null;
+  invalidTokens: string[];
+  duplicateTokens: string[];
+  error: string | null;
+};
+
+export function parseApprovedColorsInput(raw: string): ParsedApprovedColors {
+  const tokens = raw.split(/[\s,;，；]+/).filter(Boolean);
+  const invalidTokens: string[] = [];
+  const duplicateTokens: string[] = [];
+  const seen = new Set<string>();
+  const triples: RgbTriple[] = [];
+
+  for (const tok of tokens) {
+    if (!/^#[0-9a-fA-F]{6}$/.test(tok)) {
+      invalidTokens.push(tok);
+      continue;
+    }
+    const lower = tok.toLowerCase();
+    if (seen.has(lower)) {
+      duplicateTokens.push(tok);
+      continue;
+    }
+    seen.add(lower);
+    triples.push([
+      parseInt(tok.slice(1, 3), 16),
+      parseInt(tok.slice(3, 5), 16),
+      parseInt(tok.slice(5, 7), 16),
+    ]);
+  }
+
+  if (invalidTokens.length > 0) {
+    return {
+      colors: null,
+      invalidTokens,
+      duplicateTokens,
+      error: '核准色格式无效（需 #RRGGBB）：' + invalidTokens.join(', '),
+    };
+  }
+  if (duplicateTokens.length > 0) {
+    return {
+      colors: null,
+      invalidTokens,
+      duplicateTokens,
+      error: '核准色不能重复：' + duplicateTokens.join(', '),
+    };
+  }
+  if (triples.length > 64) {
+    return {
+      colors: null,
+      invalidTokens,
+      duplicateTokens,
+      error: `核准色最多支持 64 种（当前 ${triples.length} 种）`,
+    };
+  }
+  return {
+    colors: triples.length > 0 ? triples : null,
+    invalidTokens,
+    duplicateTokens,
+    error: null,
+  };
+}
 
 // Contact distance is advisory. Only the local geometry check blocks a pose.
 export function freezeBlocker(
   draft: Draft,
   preview?: Preview,
+  colorInputError?: string | null,
 ): { message: string; focusIntent?: boolean } | null {
   if (!draft.actor && !draft.prop) return { message: '请先选择角色和交互物' };
   if (!draft.actor) return { message: '请选择角色' };
   if (!draft.prop) return { message: '请选择交互物' };
+  if (draft.motion !== 'in_place' && draft.terminal) {
+    if (colorInputError) return { message: colorInputError };
+    if (!draft.approved_new_colors || draft.approved_new_colors.length === 0) {
+      return {
+        message: '几何运动绑定终态图时请填写至少一个核准色（#RRGGBB）',
+      };
+    }
+  }
   if (preview && !preview.valid) {
     if (preview.code === 'OVERLAP')
       return { message: '请先消除角色与物件的重叠' };
@@ -121,8 +224,17 @@ export type EventData = {
 };
 export type Media = {
   tracks: { actor?: string[]; prop?: string[]; merged: string[] };
+  comparators?: { raw_observed?: string[] };
+  merged_source?:
+    | 'recomposited_dual_tracks'
+    | 'purified_merged_fallback'
+    | 'legacy_observed_foreground'
+    | null;
   terminal: string;
-  measurements: { accounts: Record<string, unknown> };
+  measurements: {
+    accounts: Record<string, unknown>;
+    kinematic_reconstruction?: Record<string, unknown>;
+  };
 };
 export type Recent = {
   items: { id: string; title: string; state: string }[];
@@ -154,6 +266,40 @@ export const initial: Draft = {
   sample: null,
   terminal: null,
 };
+
+export function normalizeEventSpec(
+  draft: Draft,
+  fallbackIntent?: string,
+): EventSpec | undefined {
+  if (!draft.actor || !draft.prop) return undefined;
+  const spec: EventSpec = {
+    actor: draft.actor,
+    prop: draft.prop,
+    terminal: draft.terminal ?? null,
+    intent: draft.intent.trim() || fallbackIntent || '',
+    motion: draft.motion,
+    gap: draft.gap,
+    amount: draft.amount,
+    actor_dx: draft.actor_dx,
+    actor_dy: draft.actor_dy,
+    moving: draft.moving ?? null,
+    pivot: draft.pivot ?? null,
+    side: draft.side,
+    size: draft.size,
+    ground: draft.ground ?? null,
+    sample: draft.sample ?? null,
+  };
+  if (draft.amount_y && draft.amount_y !== 0) spec.amount_y = draft.amount_y;
+  if (draft.axis && draft.axis !== 'vertical') spec.axis = draft.axis;
+  if (draft.tip_inset && draft.tip_inset !== 0) spec.tip_inset = draft.tip_inset;
+  if (draft.base_on_top === false) spec.base_on_top = false;
+  if (draft.attachments && Object.keys(draft.attachments).length > 0)
+    spec.attachments = draft.attachments;
+  if (draft.approved_new_colors && draft.approved_new_colors.length > 0)
+    spec.approved_new_colors = draft.approved_new_colors;
+  if (draft.surface_reference) spec.surface_reference = draft.surface_reference;
+  return spec;
+}
 export async function eventCall<T>(
   command: Record<string, unknown>,
   signal?: AbortSignal,

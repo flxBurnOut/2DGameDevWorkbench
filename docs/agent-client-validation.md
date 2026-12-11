@@ -20,9 +20,9 @@
 | 已有目标 Godot 工程接入单个动作 | 保留目标工程的其他动画、控制器行为与既有用户改动 |
 | 用户明确要求在网页中操作 | 使用宿主实际可用能力与现有页面流程，不虚构不存在的 MCP 工具 |
 
-## Codex、Antigravity 与交互事件
+## Codex、Antigravity、OpenCode 与交互事件
 
-1. 在两个宿主分别按[接入说明](agent-clients.md)读环境和工具列表。用 `workbench_get_guidance` 读 `interaction-event`，确认能看到 `workbench_interaction_event`、`workbench_prepare_image_plan` 和 `workbench_edit_image_region`。缺工具时检查宿主过滤与缓存，不用 CLI 成功代替原生挂载证据。
+1. 在各宿主分别按[接入说明](agent-clients.md)读环境和工具列表。用 `workbench_get_guidance` 读 `interaction-event`，确认能看到 `workbench_interaction_event`、`workbench_prepare_image_plan` 和 `workbench_edit_image_region`。缺工具时检查宿主过滤与缓存，不用 CLI 成功代替原生挂载证据。
 2. 说“只预览工人推箱子的起止画面”。应选一份交互事件、绑定两张原图并展示首末帧，停在 `preview`。若改说“只做木箱自己右移”则走单主体。已有两段动画要看配合效果时进入联合预览。
 3. 在隔离的离线服务上，用一个客户端冻结，另一个客户端按事件 ID 读取。比较修订号、输入和预计费用。检查无授权、错误授权与重复提交均不能生成新作业。改图后作废旧授权。提交结果不明时查原事件，禁止转用另一客户端补发。
 4. 说“打开刚才的事件”。应定位到具体事件。没有可用浏览器时返回链接，不要求 `present_files`。检查 `playback` 的实际图片顺序与终态。合体降级必须说明原因，不能声称有独立轨道。
@@ -52,4 +52,4 @@
 - **预览与跟随**：`npm run test:preview-follow`、`npm run test:presentation`；
 - **生产调用链（fixture）**：`npm run test:agent-acceptance`。
 
-`test:agent-acceptance` 在隔离目录解析两套客户端配置并启动真实 STDIO 进程，跨客户端验证同一份离线事件。完整视频回放需要本机 FFmpeg 和 ffprobe，缺少时报告跳过。真实客户端是否挂载、图片如何展示、宿主工具是否可用仍需在对应客户端内确认。
+`test:agent-acceptance` 在隔离目录解析三套客户端配置（Codex / Antigravity / OpenCode）并启动真实 STDIO 进程，跨客户端验证同一份离线事件。完整视频回放需要本机 FFmpeg 和 ffprobe，缺少时报告跳过。真实客户端是否挂载、图片如何展示、宿主工具是否可用仍需在对应客户端内确认。

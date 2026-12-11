@@ -1124,7 +1124,8 @@ def _evaluate_hinge_grasp_coupling(
         actor_on_neg_side=actor_on_neg_side,
         axis_idx=axis_idx,
     )
-    started_in_contact = obs_gap_0 is not None and obs_gap_0 <= 2
+    contact_gap_px = 2
+    started_in_contact = obs_gap_0 is not None and obs_gap_0 <= contact_gap_px
 
     for t in range(n_frames):
         am = actor_masks[t]
@@ -1151,8 +1152,9 @@ def _evaluate_hinge_grasp_coupling(
             and ((obs_near >= pivot_coord - 1) if (actor_on_neg_side and amount > 0) else (obs_near <= pivot_coord + 1) if ((not actor_on_neg_side) and amount < 0) else False)
         )
 
+        in_contact = obs_gap is not None and obs_gap <= contact_gap_px
         if not first_contact_seen:
-            if (extended or started_in_contact) and obs_gap is not None and obs_gap <= 2:
+            if (extended or started_in_contact) and in_contact:
                 first_contact_seen = True
             else:
                 prev_lead = lead_t
@@ -1181,7 +1183,8 @@ def _evaluate_hinge_grasp_coupling(
                 prev_lead = lead_t
                 continue
 
-            if (not advancing) and (obs_gap > 6 or crossed_to_open):
+            # The panel can cross the pivot while the hand is still touching it.
+            if not advancing and (obs_gap > 6 or (crossed_to_open and not in_contact)):
                 released = True
                 release_frame = int(t)
                 prev_lead = lead_t

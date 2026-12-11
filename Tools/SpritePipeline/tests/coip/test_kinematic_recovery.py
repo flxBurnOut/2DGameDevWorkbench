@@ -1397,6 +1397,53 @@ def test_module_c_four_regime_known_trajectory_ghosting_benchmark_and_negative_c
     assert e2e["improved"] is True
 
 
+@pytest.mark.parametrize(
+    "gap,advance,release_at",
+    [
+        pytest.param(0, 1, 4, id="advancing-contact"),
+        pytest.param(0, 0, 4, id="paused-contact"),
+        pytest.param(2, 0, 4, id="within-contact-tolerance"),
+        pytest.param(3, 0, 3, id="visible-separation"),
+    ],
+)
+def test_hinge_release_requires_visible_separation(gap, advance, release_at):
+    size = (64, 40)
+    hand_color = (45, 95, 195, 255)
+    idle = _rect_rgba(size, (4, 12, 14, 31), hand_color)
+    jamb = _rect_rgba(size, (40, 8, 41, 31), (70, 50, 35, 255))
+
+    def panel(x):
+        image = _rect_rgba(size, (x, 10, x + 15, 29), (165, 115, 60, 255))
+        ImageDraw.Draw(image).rectangle((x, 10, x + 15, 29), outline=(95, 65, 30, 255))
+        return Image.alpha_composite(image, jamb)
+
+    closed, crossing, opened = (panel(x) for x in (24, 39, 42))
+    tip = 38 - gap
+    frames = []
+    for hand_x, prop in [(None, closed), (23, closed), (tip - advance, closed), (tip, crossing)]:
+        actor = idle.copy()
+        if hand_x is not None:
+            ImageDraw.Draw(actor).rectangle((14, 17, hand_x, 21), fill=hand_color)
+        frames.append(_make_obs(actor, prop))
+    frames.extend([_make_obs(idle, opened)] * 21)
+
+    result = reconstruct_kinematic_prop(
+        frames, a0=idle, p0=closed, p1=opened, stationary=jamb,
+        motion="hinge_swing", pivot=(40, 29), amount=17,
+    )
+    audit = result.recomposited_coupling_delta
+    assert audit["release_frame"] == release_at
+    if release_at == 4:
+        assert 3 in audit["grasp_frames"]
+        # A reconstructed panel must stay within tolerance of the observed gap.
+        visible_panel = np.asarray(result.props[3])[18, :, 3] > 0
+        moving = visible_panel & (np.asarray(jamb)[18, :, 3] == 0)
+        pixels_after_tip = np.flatnonzero(moving[tip + 1:])
+        assert pixels_after_tip.size and pixels_after_tip[0] <= gap + 2
+    else:
+        assert 3 not in audit["grasp_frames"]
+
+
 def test_module_b_hinge_grasp_coupling_regression_and_post_release_preservation():
     stage_size = (64, 40)
     actor_col = (45, 95, 195, 255)
@@ -1919,11 +1966,3 @@ def test_hinge_grasp_hold_on_open_side_short_reach_and_translate_missing_frame()
         reg_t, a0=ta0, p0=tp0, p1=tp1, stationary=None, motion="translate", pivot=None, amount=8
     )
     assert res_t.mode == "parametric", (res_t.mode, res_t.fallback_reason, res_t.recomposited_coupling_delta)
-
-
-
-
-
-
-
-

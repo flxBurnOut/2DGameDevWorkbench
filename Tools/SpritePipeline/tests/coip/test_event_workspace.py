@@ -53,6 +53,37 @@ def draft(ws):
                 intent="The actor moves a block to the right.", amount=8, actor_dx=8, gap=2)
 
 
+def test_timing_roundtrip_and_wire(workspace):
+    data = draft(workspace)
+    original = EventSpec.model_validate(data).model_dump(mode="json")
+    assert "interaction" not in original
+    policy = dict(version=1, contact=[.2, .8], response=[.3, .6], max_delay_ms=300)
+    for invalid in [dict(contact=[.4, .4]), dict(response=[.1, .3]), dict(contact=[-1, 1]),
+                    dict(max_delay_ms=-1), dict(version=2), dict(send_timing=1), dict(contact_first=1)]:
+        with pytest.raises(ValueError):
+            EventSpec.model_validate(dict(data, interaction={**policy, **invalid}))
+    base = workspace.handle(Command(operation="preview", spec=data))
+    legacy = EventSpec.model_validate(dict(data, interaction=policy)).model_dump(mode="json")
+    assert "contact_first" not in legacy["interaction"]
+    for index, send in enumerate((False, True), 1):
+        spec = dict(data, interaction=dict(policy, send_timing=send, contact_first=True))
+        preview = workspace.handle(Command(operation="preview", spec=spec))
+        assert preview["start"] == base["start"] and preview["end"] == base["end"]
+        assert preview["kinematics"]["target_box"]
+        assert preview["constraints"]["native_trajectory_control"] is False
+        order = preview["constraints"]["contact_order"]
+        assert order["sent_to_model"] is send and order["requires_source_review"]
+        assert order["initial_gap_px"] == 3 and not order["registered_parts"]
+        assert ("until visible contact" in preview["constraints"]["timing_cue"]) == send
+        if not shutil.which("ffmpeg"):
+            continue
+        frozen = workspace.handle(Command(operation="freeze", id=str(index)*32, revision=0, spec=spec))
+        assert frozen["spec"]["interaction"]["send_timing"] is send
+        assert ("20%–80%" in str(frozen["request"]["conditions"])) == send
+        assert ("until visible contact" in str(frozen["request"]["conditions"])) == send
+        assert frozen["request"]["max_paid_calls"] == 0
+
+
 def test_preview_geometry_and_bad_sources(workspace):
     data = draft(workspace)
     q = workspace.handle(Command(operation="preview",spec=data))
@@ -197,6 +228,125 @@ def test_force_guard_and_reopen_after_structure_change(workspace, monkeypatch):
     assert not ExperimentLedger(workspace.path(row)/"ledger.db").history(row["request"]["request_id"])
 
 
+@pytest.mark.parametrize("lang,valid", [
+    ("Pull the handle", True), ("拉动把手", True), ("推动把手", False), ("Push the handle", False),
+    ("不要推，拉动把手，然后松手", True),
+])
+def test_hinge_receiving_point_and_wording_before_freeze(workspace, lang, valid):
+    def register(role, art):
+        buf = io.BytesIO()
+        art.save(buf, "PNG")
+        rec = workspace.handle(Command(operation="reference", role=role,
+                                       png=base64.b64encode(buf.getvalue()).decode()))
+        return {k: rec[k] for k in ("sha256", "version", "box", "part")}
+
+    a, p = Image.new("RGBA", (64,40)), Image.new("RGBA", (64,40))
+    a.paste("blue", (2,11,9,26))
+    p.paste("brown", (20,8,45,31))
+    p.putpixel((26,17), (255,255,10,255))
+    handle = [26,17,27,18]
+    data = dict(actor=register("actor", a), prop={**register("prop", p), "box": handle},
+                motion="hinge_swing", pivot=(20,30), amount=12, side="stage", gap=0,
+                intent=lang, size=a.size, attachments={"handle":handle})
+    preview = workspace.handle(Command(operation="preview", spec=data))
+    assert preview["valid"] is valid and preview["target_end"] == (23,17)
+    assert preview["orientation"]["expected_force"] == "pull"
+    if not valid:
+        assert preview["code"] == "ORIENTATION"
+        with pytest.raises(ValueError, match="Pull"):
+            workspace.handle(Command(operation="freeze", spec=data, revision=0))
+        assert not workspace.root.exists() or not list(workspace.root.glob("*/event.json"))
+    elif shutil.which("ffmpeg"):
+        frozen = workspace.handle(Command(operation="freeze", spec=data, revision=0))
+        assert frozen["request"]["orientation"][0]["expected_force"] == "pull"
+
+
+def test_static_witness_shrinking_hinge_and_local_alpha(workspace):
+    def bind(role, raw):
+        art = workspace.handle(Command(operation="reference", role=role, png=base64.b64encode(raw).decode()))
+        return {key: art[key] for key in ("sha256","version","box","part")}
+    a = bind("actor", sprite("green", (0,13,4,23)))
+    p = bind("prop", sprite("brown", (0,8,20,26)))
+    spec = dict(actor=a, prop=p, size=[32,40], intent="Swing", amount=8, motion="hinge_swing", gap=2)
+    images, meta = stage_images(workspace.refs, EventSpec(**spec))
+    assert images["prop-start"].getbbox()[2] - images["prop-start"].getbbox()[0] == 21
+    assert images["prop-end"].getbbox()[2] - images["prop-end"].getbbox()[0] == 9
+    staged = {}
+    for key in ("actor", "prop"):
+        buf = io.BytesIO()
+        images[key + "-start"].save(buf, "PNG")
+        staged[key] = bind(key, buf.getvalue())
+    manual, _ = stage_images(workspace.refs, EventSpec(**{
+        **spec, **staged, "side": "stage", "gap": 0, "ground": meta["ground"]}))
+    for key in ("prop-start", "prop-end", "merged-start", "merged-end"):
+        assert manual[key].tobytes() == images[key].tobytes()
+    blocked = workspace.handle(Command(operation="preview", spec=dict(spec, amount=36)))
+    assert not blocked["valid"] and blocked["code"] == "BOUNDS"
+    data = dict(spec, motion="translate", moving=[10,8,14,16], amount=3, intent="pull")
+    row = workspace.handle(Command(operation="preview", spec=data))
+    assert row["valid"] and row["target_fixed"] and row["target_end"] is None
+    assert row["orientation"]["status"] == "geometry_missing"
+    terminal = Image.open(io.BytesIO(sprite("brown", (0,8,20,26)))).convert("RGBA")
+    terminal.putpixel((4,7), (200,100,50,255))
+    buf = io.BytesIO()
+    terminal.save(buf, "PNG")
+    term = {**bind("terminal", buf.getvalue()), "box":[4,7,5,8]}
+    row = workspace.handle(Command(operation="preview", spec=dict(
+        spec, motion="translate", amount=0, terminal=term, approved_new_colors=[[200,100,50]])))
+    assert not row["valid"] and "透明位置" in row["message"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg required for local fixture")
+def test_geometry_fingerprint_and_legacy_recheck(workspace):
+    original = workspace.handle(Command(operation="freeze", revision=0, spec=draft(workspace)))
+    row = workspace.record(original["id"])
+    assert row["geometry_version"] == 2
+    row["preview"]["kinematics"]["amount"] += 1
+    assert fingerprint(row) != row["approval"]
+    workspace.save(row)
+    with pytest.raises(ConflictError):
+        workspace.record(original["id"])
+    row.pop("geometry_version")
+    row["approval"] = fingerprint(row)
+    workspace.save(row)
+    assert workspace.handle(Command(operation="get", id=row["id"]))["state"] == "stale"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg required for local fixture")
+def test_legacy_recovery_checks_derived_geometry_without_resubmitting(workspace, monkeypatch):
+    frozen = workspace.handle(Command(operation="freeze", revision=0, spec=draft(workspace)))
+    row = workspace.record(frozen["id"])
+    row.pop("geometry_version")
+    row["approval"] = fingerprint(row)
+    row["state"] = "submitted"
+    expected = row["preview"]["kinematics"].copy()
+    row["preview"]["kinematics"]["amount"] += 1
+    workspace.save(row)
+    calls, published = [], []
+
+    def completed(root, action, identity, args):
+        calls.append(action)
+        return {"steps": [{"request_id": row["request"]["request_id"], "state": "completed"}]}
+
+    def deliver(root, record, replay):
+        published.append(record["preview"]["kinematics"])
+        return {"local": True}
+
+    monkeypatch.setattr(event_video, "execute", completed)
+    monkeypatch.setattr("sprite_pipeline.coip.events.publish", deliver)
+    cmd = Command(operation="recover", id=row["id"], revision=row["revision"])
+    assert workspace.handle(cmd)["state"] == "attention_required"
+    assert not published and calls == ["poll"]
+    retry = workspace.record(row["id"])
+    assert retry["receipt"]["state"] == "completed"
+    retry["preview"].pop("kinematics")  # pre-kinematics v1 record
+    workspace.save(retry)
+    assert workspace.handle(cmd)["state"] == "completed"
+    assert calls == ["poll", "poll"]
+    assert published == [expected]
+    assert "kinematics" not in workspace.record(row["id"])["preview"]
+
+
 def test_read_only_ledger_extended_namespace(tmp_path):
     import sqlite3
     from contextlib import closing
@@ -336,7 +486,9 @@ def test_hinge_swing_with_attachments_and_surface_reference(workspace):
     assert "--hinge-axis" in horiz_ori and horiz_ori[horiz_ori.index("--hinge-axis") + 1] == "horizontal"
     hx, _ = horiz_stage["contact"]["closest_pair"][1]
     _, hpy = horiz_stage["pivot"]
-    assert horiz_ori[horiz_ori.index("--to") + 1:horiz_ori.index("--to") + 3] == [str(hx), str(hpy - 6)]
+    # The free rim is tapered by one pixel, moving this corner inwards.
+    assert horiz_ori[horiz_ori.index("--to") + 1:horiz_ori.index("--to") + 3] == [str(hx + 1), str(hpy - 6)]
+    assert horiz_images["prop-end"].getpixel((hx + 1, hpy - 6))[3] == 255
 
     if shutil.which("ffmpeg"):
         row = workspace.handle(Command(operation="freeze", revision=0, spec=data))

@@ -1036,6 +1036,9 @@ def test_event_delivery_publish_without_sam_emits_honest_fallback_stub(tmp_path,
     kr = measurements["kinematic_reconstruction"]
     assert kr["applied_to_measured_tracks"] is False
     assert kr["delivered_source"] == "merged-only"
+    assert kr["visible_region_fidelity"]["mean_vt_iou"] is None
+    assert kr["delivered_prop_mode"] == "merged_only"
+    assert kr["delivery_metrics"] is kr["candidate_metrics"] is None
     assert kr["fallback_audit"]["mode"] == "sam_fallback"
     assert kr["fallback_audit"]["fallback_reason"] == "missing_sam_runtime"
 
@@ -1596,6 +1599,11 @@ def test_event_delivery_three_branch_regression_dual_fallback_and_legacy_fallbac
     meas_a = read_json(root_a / "measurements.json")
     assert meas_a["kinematic_reconstruction"]["delivered_source"] == "kinematic_recovery"
     assert meas_a["kinematic_reconstruction"]["merged_source"] == "recomposited_dual_tracks"
+    audit = meas_a["kinematic_reconstruction"]
+    assert audit["candidate_metrics"] == audit["delivery_metrics"]
+    coverage = audit["occlusion_coverage"]
+    assert coverage["package_added_coverage_px"] == sum(
+        coverage["added_occluded_coverage_per_frame"][i] for i in audit["package_source_indices"])
 
     # Path (b): FALLBACK_MERGED via purified_merged_fallback — verify ZIP 0007/0008 match purified merged, NOT dual candidate!
     root_b, rec_b, BridgeB, TrackB, sam_a_b, sam_p_b = setup_mock("path_fallback")
@@ -1612,6 +1620,10 @@ def test_event_delivery_three_branch_regression_dual_fallback_and_legacy_fallbac
     assert pub_b["verdict"] == event_delivery.FALLBACK
     meas_b = read_json(root_b / "measurements.json")
     assert meas_b["kinematic_reconstruction"]["merged_source"] == "purified_merged_fallback"
+    audit = meas_b["kinematic_reconstruction"]
+    assert audit["candidate_metrics"] and audit["delivery_metrics"] is None
+    assert audit["delivered_prop_mode"] == "merged_only"
+    assert audit["occlusion_coverage"]["package_added_coverage_px"] is None
     with zipfile.ZipFile(root_b / "delivery.zip") as zf:
         merged_08 = Image.open(io.BytesIO(zf.read("merged/frames/0008.png"))).convert("RGBA")
         actor_08 = Image.open(io.BytesIO(zf.read("actor/frames/0008.png"))).convert("RGBA")
@@ -1647,6 +1659,11 @@ def test_event_delivery_three_branch_regression_dual_fallback_and_legacy_fallbac
     assert meas_c["kinematic_reconstruction"]["merged_source"] == "recomposited_dual_tracks"
     assert meas_c["kinematic_reconstruction"]["delivery_gate_reasons"]
     assert meas_c["kinematic_reconstruction"]["legacy_gate_reasons"] == []
+    audit = meas_c["kinematic_reconstruction"]
+    assert audit["delivery_metrics"] == meas_c["accounts"][event_delivery.ACCOUNTS[-1]]
+    assert audit["delivery_metrics"] != audit["candidate_metrics"]
+    assert audit["delivered_prop_mode"] == "legacy_repair"
+    assert audit["occlusion_coverage"]["package_native_coverage_px"] is None
     with zipfile.ZipFile(root_c / "delivery.zip") as zf:
         # Terminal actor frame delivered in ZIP must be non-empty (from after_local_repair, NOT blank v2!)
         actor_08_c = Image.open(io.BytesIO(zf.read("actor/frames/0008.png"))).convert("RGBA")

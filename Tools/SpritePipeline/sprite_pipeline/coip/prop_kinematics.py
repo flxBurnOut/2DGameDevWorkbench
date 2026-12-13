@@ -223,6 +223,12 @@ def _registered_surface(parts: PropParts, reference: ImageSource) -> Image.Image
     return Image.alpha_composite(body, recovered)
 
 
+def hinge_coordinate(value: float, pivot: int, source_tip: int, extent: int) -> float:
+    """Same projection for a receiving point and a rigid attachment's centre."""
+    fraction = (value - pivot) / (source_tip - pivot) if source_tip != pivot else 0
+    return pivot + extent * max(0, min(1, fraction))
+
+
 def hinge_swing(parts: PropParts, *, pivot: int, extent: int,
                 axis: Literal["vertical", "horizontal"] = "vertical", tip_inset: int = 0,
                 attachment_positions: Mapping[str, int] | None = None,
@@ -301,8 +307,7 @@ def hinge_swing(parts: PropParts, *, pivot: int, extent: int,
             left = positions[name]
         else:
             center = (x0 + x1 - 1) / 2
-            fraction = (center - pivot) / (source_tip - pivot) if source_tip != pivot else 0
-            projected = pivot + extent * max(0, min(1, fraction))
+            projected = hinge_coordinate(center, pivot, source_tip, extent)
             left = round(projected - (x1-x0-1)/2)
             if x1-x0 <= width:
                 left = max(lo, min(hi+1-(x1-x0), left))

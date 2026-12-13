@@ -318,6 +318,60 @@ try {
   assert.equal(inspectedEvent.candidates[0].status, 'material');
   assert.equal(inspectedEvent.candidates[0].metadata.verdict, 'PASS_DUAL_TRACK');
 
+  const legacy = JSON.parse(await innerZip.file('manifest.json').async('string'));
+  const explicit = {
+    ...legacy, dual_tracks_playable: true, actor_track_status: 'playable', prop_track_status: 'playable',
+    uncertainty_semantics: 'ownership_audit_only', terminal_requires_actor_restore: true,
+  };
+  // Rehash outer members for each variant to exercise semantic checks, not checksum rejection.
+  const fixture = await zipBytes(outerEventZip);
+  async function inspectCapabilities(flags, measurementPatch = {}, coverage) {
+    const outer = await JSZip.loadAsync(fixture);
+    const outerManifest = JSON.parse(await outer.file('forge-assets.json').async('string'));
+    const inner = await JSZip.loadAsync(dualTrackZip);
+    if (coverage) {
+      const stage = JSON.parse(stageJson);
+      stage.sweep_regions = { observed: 'sweep' };
+      for (const [id, value] of Object.entries(coverage)) {
+        const file = 'sweep-' + id + '.png';
+        const bytes = await sharp(Buffer.alloc(16 * 16, value), {
+          raw: { width: 16, height: 16, channels: 1 },
+        }).toColourspace('b-w').png().toBuffer();
+        inner.file(file, bytes);
+        stage.sweep_regions[id] = { path: file, sha256: sha(bytes) };
+      }
+      const encoded = Buffer.from(JSON.stringify(stage));
+      inner.file("stage.json", encoded);
+      flags = { ...flags, S: { ...flags.S, sha256: sha(encoded) } };
+    }
+    inner.file('manifest.json', JSON.stringify(flags));
+    const score = { ...JSON.parse(measurementsJson), ...measurementPatch };
+    for (const [name, data] of [['dual-track.zip', await zipBytes(inner)],
+      ['measurements.json', Buffer.from(JSON.stringify(score))]]) {
+      outer.file(evPrefix + name, data);
+      const ref = outerManifest.entries[0].files.find(f => f.path === evPrefix + name);
+      ref.bytes = data.length;
+      ref.sha256 = sha(data);
+    }
+    outer.file('forge-assets.json', JSON.stringify(outerManifest));
+    return (await inspect(await zipBytes(outer), 'track-capability-check.zip')).candidates[0];
+  }
+  assert.equal((await inspectCapabilities(explicit)).metadata.dual_tracks_playable, true);
+  assert.equal((await inspectCapabilities(explicit, {}, {clean_native: 0, playback: 255})).status, 'material');
+  for (const masks of [{clean_native: 255, playback: 0}, {clean_native: 1, playback: 255}, {playback: 255}]) {
+    assert.notEqual((await inspectCapabilities(explicit, {}, masks))?.status, 'material');
+  }
+  for (const bad of [{ dual_tracks_playable: false }, { actor_track_status: 'diagnostic_only' },
+      { prop_track_status: 'empty_placeholder' }, { uncertainty_semantics: 'subtract' },
+      { terminal_requires_actor_restore: false }]) {
+    assert.notEqual((await inspectCapabilities({ ...explicit, ...bad }))?.status, 'material');
+  }
+  for (const patch of [{ interaction_quality: { applied_to_measured_tracks: true } },
+      { interaction_quality: { applied_to_measured_tracks: false, source_indices: [99] } },
+      { kinematic_reconstruction: { applied_to_measured_tracks: false, package_verdict: 'FALLBACK_MERGED' } }]) {
+    assert.notEqual((await inspectCapabilities(explicit, patch))?.status, 'material');
+  }
+
   // Negative check: kinematic_reconstruction.applied_to_measured_tracks=true must fail event validation
   const badMeasZip = new JSZip();
   const badMeasurements = Buffer.from(JSON.stringify({

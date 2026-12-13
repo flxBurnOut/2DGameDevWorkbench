@@ -23,6 +23,7 @@ type Props = {
   role: Role;
   art?: Art;
   binding?: Source;
+  otherBox?: Box | null;
   locked: boolean;
   allowBox?: boolean;
   onSelect: (art: Art) => void;
@@ -220,6 +221,7 @@ export function Reference({
   role,
   art,
   binding,
+  otherBox,
   locked,
   allowBox,
   onBox,
@@ -324,6 +326,20 @@ export function Reference({
             }}
           >
             <img alt={names[role]} draggable={false} src={imageUrl(art.png)} />
+            {otherBox && (
+              <i
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  border: '1px dashed var(--theme-accent)',
+                  pointerEvents: 'none',
+                  left: (otherBox[0] / art.width) * 100 + '%',
+                  top: (otherBox[1] / art.height) * 100 + '%',
+                  width: ((otherBox[2] - otherBox[0]) / art.width) * 100 + '%',
+                  height: ((otherBox[3] - otherBox[1]) / art.height) * 100 + '%',
+                }}
+              />
+            )}
             {!fixedGrid && (
               <i
                 data-box=""

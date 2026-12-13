@@ -18,6 +18,9 @@ from ..errors import ConflictError
 from ..jsonio import inside, read_json, sha256_file
 from . import prop_kinematics as motion
 from .gates import check_contact, palette
+from .interaction_policy import InteractionPolicy
+from .orientation import ForceGeometry, check_wording
+from .prompt_compiler import Primitive
 from .stage_ops import compose_stage, merge_layers, place_on_canvas, visible_mask
 
 
@@ -38,6 +41,7 @@ class Binding(Input):
 
 
 class EventSpec(Input):
+    interaction: InteractionPolicy | None = None
     actor: Binding
     prop: Binding
     terminal: Binding | None = None
@@ -72,6 +76,8 @@ class EventSpec(Input):
     def _serialize(self, handler):
         data = handler(self)
         # Preserve original JSON bytes and approval fingerprints when new fields keep defaults.
+        if self.interaction is None:
+            data.pop("interaction", None)
         if self.amount_y == 0:
             data.pop("amount_y", None)
         if self.axis == "vertical":
@@ -200,6 +206,108 @@ class References:
         return image, mask
 
 
+def _partition(prop, masks, spec):
+    attachments = {name: masks[f"attachment:{name}"] for name in (spec.attachments or ())}
+    body = masks.get("body")
+    if body is not None:
+        for mask in attachments.values():
+            body = ImageChops.subtract(body, mask)
+    parts = motion.split_prop(prop, body=body, attachments=attachments, base_on_top=spec.base_on_top)
+    if not parts.body.getbbox():
+        raise ValueError("可动区域没有覆盖可见像素")
+    return parts
+
+
+def _pivot(spec, parts, offset):
+    if spec.pivot:
+        return (spec.pivot[0] + offset[0], spec.pivot[1] + offset[1])
+    l, t, r, b = parts.body.getbbox()
+    if spec.motion == "hinge_swing" and spec.axis == "horizontal":
+        return (l, t if spec.amount >= 0 else b - 1)
+    return (l if spec.amount >= 0 else r - 1, b - 1)
+
+
+def _clearance(spec, prop, parts):
+    """Only the footprint beyond the original alpha bounds needs extra space."""
+    bounds = prop.getbbox()
+    if spec.motion == "translate":
+        moving = visible_mask(parts.body)
+        for part in parts.attachments.values():
+            moving = ImageChops.lighter(moving, visible_mask(part))
+        mb = moving.getbbox()
+        return tuple(min(0, mb[i] + d - bounds[i]) if d < 0 else
+                     max(0, mb[i+2] + d - bounds[i+2]) for i, d in enumerate((spec.amount, spec.amount_y)))
+    if spec.motion == "hinge_swing":
+        i = int(spec.axis == "horizontal")
+        axis = _pivot(spec, parts, (0, 0))[i]
+        edge = axis + spec.amount
+        extra = min(0, edge - bounds[i]) if spec.amount < 0 else max(0, edge + 1 - bounds[i+2])
+        return (0, extra) if i else (extra, 0)
+    return (0, 0)
+
+
+def _receiving_point(spec, parts, end_parts, pivot, target):
+    """Trace this exact visible pixel, without searching for a new nearest part."""
+    if parts.base.getpixel(target)[3] or spec.motion == "in_place":
+        return None
+    if spec.motion == "translate":
+        dest = (target[0] + spec.amount, target[1] + spec.amount_y)
+    elif spec.motion == "hinge_swing":
+        i = int(spec.axis == "horizontal")
+        coord = pivot[i]
+        dest = list(target)
+        for name, part in parts.attachments.items():
+            if part.getpixel(target)[3]:
+                dest[i] += end_parts.attachments[name].getbbox()[i] - part.getbbox()[i]
+                break
+        else:
+            bb = parts.body.getbbox()
+            lo, hi = bb[i], bb[i+2] - 1
+            tip = lo if abs(coord-lo) > abs(hi-coord) else hi
+            dest[i] = round(motion.hinge_coordinate(target[i], coord, tip, spec.amount))
+            # Project along the tapered column as well as across the hinge.
+            depth = abs(spec.amount)
+            inset = (2 * spec.tip_inset * abs(dest[i] - coord) + depth - 1) // (2 * depth)
+            j = 1 - i
+            span = bb[j+2] - bb[j]
+            dest[j] = bb[j] + inset + round(
+                (target[j] - bb[j]) * (span - 2 * inset - 1) / max(1, span - 1))
+            if not end_parts.body.getpixel(tuple(dest))[3] or any(
+                    a.getpixel(tuple(dest))[3] for a in end_parts.attachments.values()):
+                return None
+        dest = tuple(dest)
+    else:
+        return None
+    if parts.base_on_top and parts.base.getpixel(dest)[3]:
+        return None
+    return dest if dest != target else None
+
+
+def force_geometry(spec, actor, preview):
+    pair = preview["contact"]["closest_pair"]
+    if not pair or spec.motion == "in_place":
+        return None
+    target = tuple(pair[1])
+    l, t, r, b = actor.getbbox()
+    center = ((l + r - 1) / 2, (t + b - 1) / 2)
+    end = preview.get("target_end")
+    pivot = preview["pivot"]
+    if spec.motion == "rotate_2d":
+        if not spec.amount or preview["target_fixed"]:
+            return None
+        primitive = Primitive(kind="rotate_2d", pivot=pivot, degrees=spec.amount)
+    elif not end:
+        return None
+    elif spec.motion == "translate":
+        primitive = Primitive(kind="translate", start=target, end=end)
+    else:
+        edge = list(target)
+        i = int(spec.axis == "horizontal")
+        edge[i] = pivot[i] + spec.amount
+        primitive = Primitive(kind="hinge_swing", axis=spec.axis, pivot=pivot, end=tuple(edge))
+    return ForceGeometry(actor=center, target=target, target_end=end, motion=primitive)
+
+
 def stage_images(refs: References, spec: EventSpec):
     w, h = spec.size
     if not 16 <= min(w, h) <= max(w, h) <= 512:
@@ -232,12 +340,7 @@ def stage_images(refs: References, spec: EventSpec):
         if not 0 <= ground <= h:
             raise ValueError("地平线超出舞台范围")
     else:
-        if spec.motion == "translate":
-            stage_motion = (spec.amount, spec.amount_y)
-        elif spec.motion == "hinge_swing":
-            stage_motion = (spec.amount, 0) if spec.axis == "vertical" else (0, spec.amount)
-        else:
-            stage_motion = (0, 0)
+        stage_motion = _clearance(spec, prop, _partition(prop, prop_masks, spec))
         stage = compose_stage(actor, prop, size=spec.size, gap=spec.gap, ground_y=spec.ground,
                               motion=stage_motion, actor_side=spec.side, actor_masks={"effector": effector},
                               prop_masks=prop_masks)
@@ -246,24 +349,12 @@ def stage_images(refs: References, spec: EventSpec):
         offsets = [stage.actor.offset, stage.prop.offset]
         start, ground = stage.merged_start, stage.ground_y
     attachment_masks = {name: prop_masks[f"attachment:{name}"] for name in (spec.attachments or ())}
-    body_mask = prop_masks.get("body")
-    if body_mask is not None and attachment_masks:
-        for mask in attachment_masks.values():
-            body_mask = ImageChops.subtract(body_mask, mask)
-    parts = motion.split_prop(prop, body=body_mask, attachments=attachment_masks or None,
-                              base_on_top=spec.base_on_top)
-    if not parts.body.getbbox():
-        raise ValueError("可动区域没有覆盖可见像素")
-    l, t, r, b = parts.body.getbbox()
-    if spec.pivot:
-        pivot = (spec.pivot[0]+offsets[1][0], spec.pivot[1]+offsets[1][1])
-    elif spec.motion == "hinge_swing" and spec.axis == "horizontal":
-        pivot = (l, t if spec.amount >= 0 else b-1)
-    else:
-        pivot = (l if spec.amount >= 0 else r-1, b-1)
+    parts = _partition(prop, prop_masks, spec)
+    pivot = _pivot(spec, parts, offsets[1])
     if not (0 <= pivot[0] < w and 0 <= pivot[1] < h):
         raise ValueError("转轴超出舞台")
     surface_ref = None
+    end_parts = None
     if spec.motion == "translate":
         end = motion.translate(parts, (spec.amount, spec.amount_y)).render()
     elif spec.motion == "rotate_2d":
@@ -277,8 +368,9 @@ def stage_images(refs: References, spec: EventSpec):
             if source.size != prop_source_size:
                 raise ValueError("底面参考图须与物件初态使用同一网格")
             surface_ref = place_on_canvas(source, spec.size, offsets[1])
-        end = motion.hinge_swing(parts, pivot=hinge_pivot, extent=spec.amount, axis=spec.axis,
-                                 tip_inset=spec.tip_inset, surface_reference=surface_ref).render()
+        end_parts = motion.hinge_swing(parts, pivot=hinge_pivot, extent=spec.amount, axis=spec.axis,
+                                      tip_inset=spec.tip_inset, surface_reference=surface_ref)
+        end = end_parts.render()
     else:
         end = motion.in_place(parts).render()
         if spec.terminal:
@@ -317,6 +409,8 @@ def stage_images(refs: References, spec: EventSpec):
         if np.any(diff_mask & (~reg_b)):
             raise ValueError("终态图在登记变化区域外存在越界改色或几何不一致")
         changed_in_reg = diff_mask & reg_b
+        if np.any(term_vis & ~geom_vis):
+            raise ValueError("局部改色不能在几何终态的透明位置增加可见像素")
         if not np.any(changed_in_reg):
             raise ValueError("登记的变化区域内未检测到核准新增色（漏亮）")
         changed_rgba = term_arr[changed_in_reg]
@@ -363,6 +457,11 @@ def stage_images(refs: References, spec: EventSpec):
         base_on_top=spec.base_on_top,
         attachments=sorted(spec.attachments) if spec.attachments else [],
     )
+    if spec.interaction:
+        spec.interaction.slots(8)
+        kinematics.update(interaction=spec.interaction.model_dump(mode="json"),
+                          effector_box=list(effector.getbbox()), target_box=list(prop_masks["target"].getbbox()),
+                          effector_part=spec.actor.part, target_part=spec.prop.part)
     if attachment_masks:
         kinematics["attachment_boxes"] = {
             name: list(mask.getbbox()) for name, mask in attachment_masks.items() if mask.getbbox()
@@ -382,8 +481,12 @@ def stage_images(refs: References, spec: EventSpec):
     }
     if surface_ref is not None:
         images["surface-reference"] = surface_ref
+    pair = check.measurements["closest_pair"]
+    target = pair[1] if pair else None
+    target_end = _receiving_point(spec, parts, end_parts, pivot, target) if target else None
     return (images,
             dict(offsets=offsets, ground=ground, pivot=pivot, terminal_contact=terminal_contact,
+                  target_end=target_end, target_fixed=bool(target and parts.base.getpixel(target)[3]),
                  kinematics=kinematics,
                  contact=dict(**check.measurements, codes=list(check.codes),
                               scope="initial", evidence="region" if spec.actor.part or spec.prop.part else "box")))
@@ -392,6 +495,29 @@ def stage_images(refs: References, spec: EventSpec):
 def stage_preview(refs, spec):
     try:
         images, data = stage_images(refs, spec)
+        geometry = force_geometry(spec, images["actor-start"], data)
+        report = check_wording(spec.intent, geometry) if geometry else {
+            "status": "geometry_missing", "corrections": []}
+        data["orientation"] = report
+        data["constraints"] = dict(
+            anchors=["merged-start", "merged-end"], prompt="literal_intent",
+            local=["placement", "motion", "orientation"], planning="manual_or_bound_structure",
+            contact_timing="unspecified", delivery="frozen_kinematics")
+        if spec.interaction:
+            data["constraints"].update(
+                contact_timing=spec.interaction.model_dump(mode="json"),
+                prompt="intent_with_timing" if spec.interaction.send_timing else "literal_intent",
+                timing_cue=spec.interaction.cue(), native_trajectory_control=False)
+            if spec.interaction.contact_first:
+                data["constraints"]["contact_order"] = dict(
+                    sequence=["approach", "contact", "response"],
+                    initial_gap_px=data["contact"]["distance_px"],
+                    registered_parts=bool(spec.actor.part and spec.prop.part),
+                    sent_to_model=spec.interaction.send_timing,
+                    requires_source_review=True)
+        if report["corrections"]:
+            return images, dict(valid=False, code="ORIENTATION", **data,
+                                message="动作方向与受力部件不一致。" + " ".join(report["corrections"]))
     except ValueError as exc:
         msg = str(exc)
         code = "OVERLAP" if "overlap" in msg else "BOUNDS" if any(word in msg for word in (

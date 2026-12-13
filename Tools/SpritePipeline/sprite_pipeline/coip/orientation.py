@@ -24,8 +24,11 @@ class FacingConflict(ValueError):
         super().__init__(" ".join(f"{r['phase']}: {hint}" for r in report for hint in r["corrections"]))
 
 
-_WORD = re.compile(r"\b(push(?:es|ed|ing)?|pull(?:s|ed|ing)?|(?:counter|anti)[ -]?clockwise|clockwise|ccw|cw)\b", re.I)
-_NEGATED = re.compile(r"\b(?:not|never|without|avoid|don't)(?:\s+(?:turning|rotating|turn|rotate))?\s+$", re.I)
+_WORD = re.compile(
+    r"\b(push(?:es|ed|ing)?|pull(?:s|ed|ing)?|(?:counter|anti)[ -]?clockwise|clockwise|ccw|cw)\b"
+    r"|逆时针|顺时针|推(?!测|断|理|荐|进度)|拉(?!杆|链|绳|手(?!柄)|丁)", re.I)
+_NEGATED = re.compile(r"(?:\b(?:not|never|without|avoid|don't)(?:\s+(?:turning|rotating|turn|rotate))?\s+"
+                      r"|(?:不|不要|禁止|避免|无需|不能|不可|别|勿|不应|不许|不是|不得)\s*)$", re.I)
 _RELATIVE = re.compile(r"\b(away from|towards?)\s+(?:the\s+)?(?:actor|character|operator)\b", re.I)
 
 
@@ -56,11 +59,17 @@ def check_wording(text: str, geometry: ForceGeometry) -> dict:
     corrections = []
     force_hint = "Push the contact point away from the actor." if verb == "push" else "Pull the contact point toward the actor."
     # A subsequent release/retraction is not the registered force applied to the object.
-    force_text = re.split(r"\b(?:then\s+|and\s+then\s+)(?:release\b|let\s+go\b)", text, maxsplit=1, flags=re.I)[0]
-    for m in _WORD.finditer(force_text):
-        if _NEGATED.search(text[:m.start()]):
-            continue
-        word = m[0].lower()
+    force_text = re.split(r"\b(?:then\s+|and\s+then\s+)(?:release\b|let\s+go\b)|(?:然后|随后|再|后)(?:松手|松开|放手|释放)",
+                          text, maxsplit=1, flags=re.I)[0]
+    aliases = {"推": "push", "拉": "pull", "顺时针": "clockwise", "逆时针": "counterclockwise"}
+    words = [aliases.get(m[0], m[0].lower()) for m in _WORD.finditer(force_text)
+             if not _NEGATED.search(force_text[:m.start()])]
+    verbs = {w[:4] for w in words if w.startswith(("push", "pull"))}
+    turns = {w in ("clockwise", "cw") for w in words if not w.startswith(("push", "pull"))}
+    if len(verbs) > 1 or len(turns) > 1 or "推拉" in force_text:
+        return {"status": "indeterminate", "wording": "ambiguous", "expected_force": verb,
+                "expected_rotation": rotation, "force_relation": "unknown", "corrections": []}
+    for word in words:
         if word.startswith(("push", "pull")):
             if verb and not word.startswith(verb):
                 corrections.append(force_hint)
@@ -69,14 +78,16 @@ def check_wording(text: str, geometry: ForceGeometry) -> dict:
             if rotation and written != rotation:
                 corrections.append(f"Rotate {rotation} around the pivot in screen coordinates.")
     for clause in re.split(r"[.;!?]|\bwhile\b", force_text, flags=re.I):
-        if verb and any(m[0].lower().startswith(("push","pull")) for m in _WORD.finditer(clause)):
+        if verb and verbs and any(m[0].lower().startswith(("push","pull")) for m in _WORD.finditer(clause)):
             for match in _RELATIVE.finditer(clause):
                 if not _NEGATED.search(clause[:match.start()]) and (match[1].lower()=="away from") != (verb=="push"):
                     corrections.append(force_hint)
     relation = ("away" if verb=="push" else "toward") if verb else ("orthogonal" if cosine is not None else "unobservable")
     return {"cosine": cosine, "cosine_deadzone": geometry.cosine_deadzone, "force_relation":relation, "expected_force": verb,
             "expected_rotation": rotation, "corrections": list(dict.fromkeys(corrections)),
-            "status": "conflict" if corrections else ("checked" if verb or rotation else "indeterminate")}
+            "wording": "recognized" if words else "unrecognized",
+            "status": "conflict" if corrections else (
+                "checked" if (verbs and verb) or (turns and rotation) else "indeterminate")}
 
 
 def check_phases(plan: InteractionEventPlan, *, overrides: dict[str, ForceGeometry],

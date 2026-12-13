@@ -88,6 +88,21 @@ def test_force_is_actor_relative(verb,target,primitive,expected,conflict):
         assert report["force_relation"] in ("orthogonal","unobservable")
 
 
+@pytest.mark.parametrize("words,status", [
+    ("无法判断", "indeterminate"), ("切换拉杆", "indeterminate"), ("推拉把手", "indeterminate"),
+    ("不要推开", "indeterminate"), ("推或拉", "indeterminate"), ("拉手柄", "checked"),
+    ("禁止推，拉动把手后松开，再推回", "checked"), ("推动把手", "conflict"),
+    ("Do not push", "indeterminate"), ("push or pull", "indeterminate"),
+    ("Pull then release and push away", "checked"),
+])
+def test_wording_reports_recognition_separately_from_geometry(words, status):
+    g = ForceGeometry(actor=(0, 0), target=(8, 0),
+                      motion=Primitive(kind="translate", start=(8, 0), end=(3, 0)))
+    report = check_wording(words, g)
+    assert report["expected_force"] == "pull" and report["status"] == status
+    assert bool(report["corrections"]) == (status == "conflict")
+
+
 def test_orthogonal_deadzone_and_turn_witnesses():
     p = dict(kind="rotate_2d",pivot=(0,0),start=(10,0),end=(0,-10))
     g = ForceGeometry(actor=(20,0),target=(10,0),motion=Primitive(**p))
@@ -216,6 +231,29 @@ def frozen_plan(src, verb):
           actor_effector=dict(name="hand",xy=(18,11),source="visible"),prop_target=dict(name="cap",xy=(13,6),source="visible"),
           prop_pivot=dict(name="axis",xy=(10,16),source="visible"),phases=steps,contact_frame=2,release_frame=6,
           keyframe_specs=[dict(frame=0,merged_image=first),dict(frame=7,merged_image=last)])))
+
+
+def test_interaction_timing_on_frozen_plan_and_session_identity(tmp_path, capsys, clip):
+    src = tmp_path/"inputs"
+    inputs(src)
+    plan = frozen_plan(src, "Push")
+    frozen = src/"plan.json"
+    frozen.write_text(plan.canonical_json(), encoding="utf8")
+    opts = ["preview", "--id", "timed", "--plan", frozen, "--plan-root", src,
+            "--mock-video", clip, "--turn", "-66"]
+    policy = dict(version=1, contact=[.25,.75], response=[.35,.6], send_timing=True, contact_first=True)
+    root = tmp_path/"job"
+    show = call(root, capsys, *opts, "--interaction", json.dumps(policy))
+    assert show["source_plan_sha256"] == plan.fingerprint()
+    assert show["plan_sha256"] != plan.fingerprint()
+    assert "25%–75%" in str(show["steps"][0]["conditions"])
+    assert "until visible contact" in str(show["steps"][0]["conditions"])
+    assert show["generation"]["native_trajectory_control"] is False
+    assert frozen.read_text(encoding="utf8") == plan.canonical_json()
+    assert call(root, capsys, *opts, "--interaction", json.dumps(policy)) == show
+    result = call(root, capsys, *opts, "--interaction", json.dumps(dict(policy, sampling="events")), code=1)
+    assert "approval_token" not in str(result)
+    call(tmp_path/"bad", capsys, *opts, "--interaction", json.dumps(dict(policy, contact=[0., 1.])), code=1)
 
 
 def test_frozen_lever_preflight_does_not_modify_plan_or_issue_token_on_conflict(tmp_path,capsys):

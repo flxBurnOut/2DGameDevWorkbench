@@ -10,13 +10,14 @@ from datetime import datetime, timezone
 from typing import Literal
 from zipfile import BadZipFile
 
+from PIL import Image
 from pydantic import Field, StrictBool, StrictInt, ValidationError
 
 from ..errors import ConflictError, NotFoundError, ValidationHarnessError
 from ..jsonio import atomic_write_json, inside, read_json, sha256_file, windows_io_path
 from . import event_video as video
 from .event_delivery import inspect_delivery, publish
-from .event_stage import EventSpec, Input, References, stage_preview
+from .event_stage import EventSpec, Input, References, stage_images, stage_preview
 from .ledger import LedgerConflict
 
 
@@ -44,7 +45,12 @@ def now():
 
 
 def fingerprint(record):
-    return digest({k:record[k] for k in ("id","revision","spec","request","anchors","fixture")})
+    fields = {k:record[k] for k in ("id","revision","spec","request","anchors","fixture")}
+    if "geometry_version" in record:
+        if record["geometry_version"] != 2:
+            raise ConflictError("无法识别事件的几何快照版本")
+        fields.update(geometry_version=2, preview=record["preview"])
+    return digest(fields)
 
 
 def directory(root, identity):
@@ -106,7 +112,7 @@ class Events:
         if not cmd.spec or (previous and previous["state"] not in ("draft", "frozen")):
             raise ConflictError("只能冻结未提交的事件")
         images, preview = stage_preview(self.refs, cmd.spec)
-        if not images:
+        if not preview["valid"] or not images:
             raise ValueError(preview["message"])
         fixture, fixture_hash = self._fixture(cmd.spec)
         revision = (previous["revision"] if previous else 0) + 1
@@ -120,15 +126,54 @@ class Events:
             image.save(root / (key + ".png"))
         snapshot = cmd.spec.model_dump(mode="json")
         request = video.prepare(root, identity, cmd.spec, images, preview, fixture)
-        row = dict(id=identity, revision=revision, state="frozen", spec=snapshot, preview=preview, request=request,
+        row = dict(id=identity, revision=revision, state="frozen", geometry_version=2,
+                   spec=snapshot, preview=preview, request=request,
                    anchors={k:sha256_file(root / (k+".png")) for k in images}, fixture=fixture_hash,
                    createdAt=previous["createdAt"] if previous else now(), receipt=None, result=None)
         row["approval"] = fingerprint(row)
         self.save(row)
         return self.public(row)
 
+    def _legacy_geometry(self, row, *, before_submit):
+        """A v1 approval binds the spec and anchor PNGs but not the derived preview."""
+        spec = EventSpec.model_validate(row["spec"])
+        try:
+            if before_submit:
+                images, current = stage_preview(self.refs, spec)
+                if not current["valid"]:
+                    raise ValueError("旧版预检与当前输入不兼容")
+                for report in row["request"].get("orientation", []):
+                    if any(report.get(k) != current["orientation"].get(k)
+                           for k in ("status", "expected_force", "expected_rotation")):
+                        raise ValueError("旧版受力见证已变化")
+            else:
+                # A wording change must not invalidate an accepted job.
+                images, current = stage_images(self.refs, spec)
+        except (ConflictError, NotFoundError, ValidationHarnessError) as exc:
+            raise ValueError("旧版几何缺少可核对的参考图") from exc
+        for key in ("ground", "pivot", "offsets", "kinematics"):
+            # The earliest events have no kinematics. Recompute from the bound
+            # inputs below, and never overwrite the old receipt or approval.
+            if key == "kinematics" and key not in row["preview"]:
+                continue
+            if digest(current.get(key)) != digest(row["preview"].get(key)):
+                raise ValueError("旧版几何快照已变化")
+        # _bound and publish also check the frozen PNG hashes. Compare rendered
+        # pixels here so encoder version differences cannot block recovery.
+        for name in row["anchors"]:
+            with Image.open(self.path(row) / (name + ".png")) as frozen:
+                actual = images[name].convert("RGBA")
+                if actual.size != frozen.size or actual.tobytes() != frozen.convert("RGBA").tobytes():
+                    raise ValueError("旧版锚图与重算几何不一致")
+        return current
+
     def _bound(self, row):
         spec = EventSpec.model_validate(row["spec"])
+        if "geometry_version" not in row:
+            try:
+                self._legacy_geometry(row, before_submit=True)
+            except (ValueError, KeyError) as exc:
+                raise ConflictError("旧版几何预览已变化，请重新冻结") from exc
         for binding in (spec.actor, spec.prop, spec.terminal, spec.surface_reference):
             if binding:
                 self.refs.resolve(binding)
@@ -140,6 +185,8 @@ class Events:
                 raise ConflictError("冻结图已变化，请重新确认")
 
     def advance(self, cmd, row):
+        if row["approval"] != fingerprint(row):
+            raise ConflictError("交互事件记录校验失败")
         root, request = self.path(row), row["request"]
         state = row["state"]
         if cmd.operation == "submit":
@@ -200,7 +247,10 @@ class Events:
                     for name, key in read_json(replay/"sample.json")["hashes"].items():
                         if sha256_file(inside(replay, replay/name)) != key:
                             raise ConflictError("回放文件已变化")
-                row["result"] = publish(root, row, replay)
+                verified = row
+                if "geometry_version" not in row:
+                    verified = {**row, "preview": self._legacy_geometry(row, before_submit=False)}
+                row["result"] = publish(root, verified, replay)
                 row["state"], row["message"] = "completed", None
             except (OSError, ValueError, KeyError, BadZipFile, RuntimeError) as exc:
                 row["state"] = "attention_required"

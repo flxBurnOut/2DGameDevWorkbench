@@ -26,8 +26,9 @@ from .ledger import LedgerConflict
 
 
 T = TypeVar("T", bound=BaseModel)
-_DEFAULT_MODEL = "minimax-m4"
-_KNOWN_IMAGE_MODELS = {_DEFAULT_MODEL, "kimi-k3.1-pro", "kimi-k2.8-preview", "glm-5.3-flash", "glm-5.3-flashx",
+_DEFAULT_MODEL = "kimi-k3.1-pro"
+_LEGACY_MODEL = "minimax-m4"
+_KNOWN_IMAGE_MODELS = {_DEFAULT_MODEL, _LEGACY_MODEL, "kimi-k2.8-preview", "glm-5.3-flash", "glm-5.3-flashx",
                       "hy-vision-2.0-instruct"}
 _ENDPOINT = PROVIDERS["hunyuan"]["endpoint"]
 _MAX_RESPONSE = 4 * 1024 * 1024
@@ -99,7 +100,7 @@ def _invalid_constant(token: str) -> None:
 
 
 def _validate_answer(output: str, model: str, response_type: type[T], context: dict | None) -> T:
-    if model == "minimax-m4":
+    if model == _LEGACY_MODEL:
         # M4 has no response_format. Only remove one pair of complete outer fence lines.
         first, _, rest = output.strip(" \t\r\n").partition("\n")
         if first.rstrip(" \t\r").lower() in ("```json", "```"):
@@ -159,7 +160,7 @@ class TokenHubVLM:
             raise ValueError("expected an image-capable TokenHub model")
         if selected.model not in _KNOWN_IMAGE_MODELS and raw.get("supports_images") is not True:
             raise ValueError("a custom profile must explicitly declare supports_images=true")
-        if selected.model == "minimax-m4":
+        if selected.model == _LEGACY_MODEL:
             if selected.token_parameter == "max_completion_tokens":
                 raise ValueError("minimax-m4 uses max_tokens")
             if selected.reasoning_effort != "auto":
@@ -190,7 +191,7 @@ class TokenHubVLM:
             token_parameter = "max_completion_tokens" if profile.model.startswith("kimi-k3") else "max_tokens"
         body = {"model": profile.model, "stream": False, token_parameter: profile.max_output_tokens,
                 "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": content}]}
-        if profile.model == "minimax-m4":
+        if profile.model == _LEGACY_MODEL:
             # M4 always thinks. TokenHub advises against combining this with JSON mode.
             # Keep its reasoning separate and validate only the final answer against the schema.
             body["reasoning_split"] = True
@@ -261,6 +262,9 @@ class TokenHubVLM:
         with closing(_database(root)) as db:
             row = _saved(db, request_id)
             if row is None:
+                # Keep historical inputs replayable without permitting new M4 spending.
+                if self._transport is None and self._profile.model.casefold() == _LEGACY_MODEL:
+                    raise ValueError("minimax-m4 is replay-only for COIP. Select an active vision model.")
                 if authorized is not True:
                     raise PermissionError("a new VLM request requires its own authorization")
                 body = self._body(root, instructions, text, images, schema)

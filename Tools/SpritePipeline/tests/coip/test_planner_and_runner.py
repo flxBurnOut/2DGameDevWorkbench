@@ -190,9 +190,9 @@ def test_plan_reads_both_actual_images_and_changes_with_target_height(tmp_path, 
     def handler(r):
         assert r.url == "https://tokenhub.tencentmaas.com/v1/chat/completions"
         body = json.loads(r.content)
-        assert body["model"] == "minimax-m4" and body["max_tokens"] == 8000
-        assert body["reasoning_split"] is True and not body["stream"]
-        assert {"max_completion_tokens", "response_format", "reasoning_effort"}.isdisjoint(body)
+        assert body["model"] == "kimi-k3.1-pro" and body["max_completion_tokens"] == 8000
+        assert body["response_format"] == {"type": "json_object"} and not body["stream"]
+        assert {"max_tokens", "reasoning_split", "reasoning_effort"}.isdisjoint(body)
         contents = body["messages"][1]["content"]
         assert [contents[i]["text"] for i in (1, 3)] == ["Actor reference", "Object reference"]
         images = [base64.b64decode(contents[i]["image_url"]["url"].split(",", 1)[1]) for i in (2, 4)]
@@ -226,13 +226,13 @@ def test_plan_reads_both_actual_images_and_changes_with_target_height(tmp_path, 
             assert im.getbbox() == (33, handle, 34, handle+1)
         controls.append([ref.sha256 for ref in ledger.result(control.request_id).raw_frames])
         receipt = vlm.receipt(tmp_path, key)
-        assert receipt.model == "minimax-m4"
+        assert receipt.model == "kimi-k3.1-pro"
         assert (receipt.state, receipt.source, receipt.cost_usd, receipt.completion_tokens) == ("completed", "mock", 0.02, 281)
         assert receipt.provider_id == "offline-answer-1" and receipt.output_sha256
     assert observed == [5, 20] and controls[0] == controls[1]
 
 
-def test_explicit_kimi_replays_original_plan_without_spending_on_new_default(tmp_path):
+def test_explicit_kimi_replays_original_plan_with_new_default(tmp_path):
     spec = spec_for(tmp_path)
     ledger = ExperimentLedger(tmp_path / "motion.db")
     calls = []
@@ -245,10 +245,22 @@ def test_explicit_kimi_replays_original_plan_without_spending_on_new_default(tmp
     transport = httpx.MockTransport(provider)
     original = TokenHubVLM({"model": "kimi-k3.1-pro"}, transport=transport)
     saved = plan_event(tmp_path, spec, original, ledger, request_id="m1", authorized=True)
+    assert plan_event(tmp_path, spec, TokenHubVLM(transport=transport), ledger, request_id="m1") == saved
     with pytest.raises(LedgerConflict):
-        plan_event(tmp_path, spec, TokenHubVLM(transport=transport), ledger, request_id="m1", authorized=True)
+        plan_event(tmp_path, spec, TokenHubVLM({"model": "glm-5.3-flash"}, transport=transport),
+                   ledger, request_id="m1", authorized=True)
     assert plan_event(tmp_path, spec, original, ledger, request_id="m1") == saved
     assert calls == ["kimi-k3.1-pro"]
+
+
+def test_retired_m4_cannot_reserve_or_send_a_new_live_request(tmp_path, monkeypatch):
+    spec = spec_for(tmp_path)
+    client = TokenHubVLM({"model": "minimax-m4"}, api_key="offline-test")
+    monkeypatch.setattr(client, "_post", lambda *_: pytest.fail("unexpected request"))
+    with pytest.raises(ValueError, match="replay-only"):
+        plan_event(tmp_path, spec, client, ExperimentLedger(tmp_path / "motion.db"),
+                   request_id="retired", authorized=True)
+    assert client.receipt(tmp_path, "retired") is None
 
 
 @pytest.mark.parametrize("tag,newline", [("json", "\n"), ("JSON", "\r\n"), ("", "\n")])
@@ -265,7 +277,7 @@ def test_minimax_single_json_fence_replays_exact_original_answer(tmp_path, tag, 
         reply["choices"][0]["message"].update(content=content, reasoning_content="private reasoning")
         return httpx.Response(200, json=reply)
     def client():
-        return TokenHubVLM(transport=httpx.MockTransport(handler))
+        return TokenHubVLM({"model": "minimax-m4"}, transport=httpx.MockTransport(handler))
     plan = plan_event(tmp_path, spec, client(), ledger, request_id="fenced", authorized=True)
     assert plan.choreography.phases[0].label == payload["phases"][0]["label"]
     assert plan_event(tmp_path, spec, client(), ledger, request_id="fenced") == plan
@@ -301,7 +313,7 @@ def test_json_fence_never_repairs_invalid_answers_or_retries(tmp_path, case):
         reply = chat_reply(None)
         reply["choices"][0]["message"]["content"] = content
         return httpx.Response(200, json=reply)
-    profile = {"model": "kimi-k3.1-pro"} if case == "kimi-json-mode" else None
+    profile = {"model": "kimi-k3.1-pro" if case == "kimi-json-mode" else "minimax-m4"}
     vlm = TokenHubVLM(profile, transport=httpx.MockTransport(handler))
     ledger = ExperimentLedger(tmp_path / "motion.db")
     for _ in range(2):

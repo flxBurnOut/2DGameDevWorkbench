@@ -2,6 +2,32 @@
 
 用户要生成“角色推箱子”“守灯人点亮灯柱”这样的一次配合动作时，用 `workbench_interaction_event`。角色和物件共用起止画面和时钟。只制作物件自身的过渡用 `motion`，只检查已有片段用[联合预览](../../docs/sprite-generator.md#联合预览)，只实现游戏触发用 `interactables` 或 `engineering`。
 
+## 交互时序与重建选项
+
+默认沿用原意图、首末图和均匀选帧。只在用户明确动作时序时填写 `spec.interaction`，使用版本 1 和归一化接触时窗。下面的示例要求角色在整段动画的 25% 到 75% 保持接触，物件在 30% 到 60% 开始响应。
+
+```json
+{
+  "version": 1,
+  "contact": [0.25, 0.75],
+  "response": [0.3, 0.6],
+  "max_delay_ms": 300,
+  "reversible": false,
+  "contact_first": true,
+  "send_timing": false,
+  "sampling": "events",
+  "solver": "joint"
+}
+```
+
+- 接触与响应可以重叠。接触窗须覆盖至少一个播放槽。未登记的响应时窗和延迟留空。部件用角色操作区、物件受力区与附件独立登记。
+- 播放槽预检只检查计划时刻。生成后查看 `contact_coverage`，依次区分原片没有可观测时刻、缺少双方可见部件证据、选帧遗漏、部分保留和全部保留。前三种情况提示待核。重复播放同一帧只算一次有效观测，轮廓相邻也不能证明已经握持。
+- `send_timing` 默认为假。开启后，模型提示词追加阶段文字。冻结时核对实际请求、锚图和预算，任何变化均需新修订授权。模型没有收到逐帧的轨迹控制。命令行 `vidu preview --interaction` 接收相同 JSON 字符串，研究计划需已有一致的接触阶段。
+- `sampling` 默认为 `uniform`，可试 `events`。`solver` 默认为 `baseline`，可试 `joint`。可选的 `enhancements` 数组支持 `temporal`、`palette`、`raster`、`matte`，依次为时序归属、局部调色、细杆重绘、背景滞回。各项仍在实验，未获新证据时保留默认。已知背景滞回可能降低边缘拟合。
+- `grip` 默认 `actor_front`。登记 `wrapped` 时，现行播放格式按合体降级交付，保留独立物件终态。需要独立插层时须说明限制。
+- 直接操作可指定 `contact_first: true`，要求先接触再响应。与 `send_timing` 同时启用才写入模型提示。远程触发或自主运动可显式指定 `false`。事件采样默认对铰链动作检查接触前的可见分离。缺少可靠过渡时可能短暂停留，记录重复的播放槽和风险原帧。均匀采样只记录风险。
+- `interaction_quality.source_review` 独立保留原片的提前响应、异常门宽、跳变和分离后激活等提示。复核时区分原片与实际选入的帧。仅有轮廓接近不能确认是哪只手握住物件。未知和警告不触发自动重发。
+
 ## 先看上下文，再决定从哪一步继续
 
 | 用户的要求 | 入口与停止点 |
@@ -32,5 +58,6 @@
 - 在 MCP 上用 `media="images"` 读取 PNG 内容块，按 `images` 中的角色与顺序解释。只查状态可用 `media="metadata"`。需要原始 JSON 时用 `media="raw"`。这些显示参数只在 MCP 层生效，不写入 `spec`。
 - 要展示已保存事件，用 `workbench_present({eventId})`，值取返回的 `id`。检查 `workbench_get_frontend_context({requestId})`，仅 `displayed` 代表页面已到达。Codex、Antigravity 与 OpenCode 可按需使用宿主浏览器或提供精确链接。尊重暂停、关闭和未保存编辑。
 - 完成后先看 `result.verdict`。用 `playback` 加 `id`、`media="images"`、`track="merged"` 按顺序看合体帧，末尾单列的 `terminal` 是物件终态。仅 `PASS_DUAL_TRACK` 再分别看 `actor` 和 `prop`。遇到 `FALLBACK_MERGED` 说明 `result.reasons`，交互期间只播放合体轨，结束后交接独立终态。仅拿到文字时明确说尚未目视。
+- 联合预览提示“独立物件待复核”时，点“单看物件”检查被角色挡住的位置，再点“恢复双轨”对照同一帧。提示来自实际交付的可见层回退。风险原帧均未入包时只暂停在当前帧。提示本身不能确认缺损，未提示也不保证隐藏部分完整。
 - 按 `visual-review` 复核动作、交接与遮挡。分开报告 `Pre_Calibration`、`Post_L1`、`after_local_repair` 及交付审计 `kinematic_reconstruction`（若存在，核对 `delivered_source`、`visible_region_fidelity`、`occlusion_coverage` 与 `fallback_audit`；交付门禁退步时自动回退至 `after_local_repair_fallback`）。真实视频无被遮挡真值时 `recovery_accuracy` 保持 `unknown`。局修与运动学重建均须保持 `applied_to_measured_tracks=false`。未知值不补零。
 - 用 `result.assetId` 定位[实际播放包](../../docs/asset-packages.md#交互事件包)。资产清单仅供核对，用户可在事件页或资产库下载。普通 Godot 安装器不接收此包。接入目标游戏见[双节点交接](../../docs/godot-delivery.md#交互事件播放包)。

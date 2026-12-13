@@ -66,32 +66,27 @@ def execute(root, operation, identity, args=()):
 
 def _orientation_args(spec, anchors, preview):
     """Give the existing wording guard a measured contact ray, never a synthetic pose."""
-    pair = preview["contact"]["closest_pair"]
-    if not pair or spec.motion == "in_place":
+    from .event_stage import force_geometry
+    geometry = force_geometry(spec, anchors["actor-start"], preview)
+    if geometry is None:
         return []
+    x, y = preview["contact"]["closest_pair"][1]
+    args = ["--actor-at", *map(str, geometry.actor), "--target-at", str(x), str(y)]
     if spec.motion == "translate":
-        if not (spec.amount or spec.amount_y):
-            return []
-    elif not spec.amount:
-        return []
-    left, top, right, bottom = anchors["actor-start"].getbbox()
-    x, y = pair[1]
-    args = ["--actor-at", str((left+right-1)/2), str((top+bottom-1)/2), "--target-at", str(x), str(y)]
-    if spec.motion == "translate":
-        return args + ["--to", str(x+spec.amount), str(y+spec.amount_y)]
-    px, py = preview["pivot"]
-    args += ["--pivot", str(px), str(py)]
+        return args + ["--to", *map(str, preview["target_end"])]
+    args += ["--pivot", *map(str, preview["pivot"])]
     if spec.motion == "rotate_2d":
         return args + ["--turn", str(spec.amount)]
-    if spec.axis == "horizontal":
-        return args + ["--hinge-axis", "horizontal", "--to", str(x), str(py+spec.amount)]
-    return args + ["--hinge-axis", "vertical", "--to", str(px+spec.amount), str(y)]
+    return args + ["--hinge-axis", spec.axis, "--hinge-edge", *map(str, geometry.motion.end),
+                   "--to", *map(str, preview["target_end"])]
 
 
 def prepare(root, identity, spec, anchors, preview, replay=None):
     first, last = root/"merged-start.png", root/"merged-end.png"
     args = ["--first", str(first), "--last", str(last), "--prompt=" + spec.intent,
             "--seed", "2101", "--duration", "1", "--resolution", "540p", "--frames", "8", "--fps", "8"]
+    if spec.interaction:
+        args.extend(["--interaction", spec.interaction.canonical_json()])
     args.extend(_orientation_args(spec, anchors, preview))
     if offline():
         clip = replay/"clip.mp4" if replay else _local_clip(root, anchors)

@@ -9,7 +9,7 @@ from typing import Literal
 
 import httpx
 from PIL import Image
-from pydantic import Field
+from pydantic import Field, model_serializer
 
 from ..jsonio import inside
 from .backends import DEFAULT_MAX_IMAGE_BYTES, _blob, _publish, _upload_bytes
@@ -19,6 +19,7 @@ from .contracts import Contract, FileRef, Hash, Id, InteractionEventPlan, Size
 from .ledger import ExperimentLedger, LedgerConflict
 from .orientation import ForceGeometry, check_phases
 from .prompt_compiler import MotionProgram, Primitive
+from .interaction_policy import InteractionPolicy
 from .runner import ExperimentRunner, RunStep
 from .vidu_export import compare_exports, export_sprites
 
@@ -69,6 +70,15 @@ class VideoSession(Contract):
     orientations: dict[str, ForceGeometry]
     motion_program: FileRef | None = None
 
+    interaction: InteractionPolicy | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        fields = handler(self)
+        if self.interaction is None:
+            fields.pop("interaction", None)
+        return fields
+
     def orientation(self, root, plan):
         program = MotionProgram.model_validate_json(self.motion_program.read_bytes(root)) if self.motion_program else None
         return check_phases(plan, overrides=self.orientations, program=program, literal=self.literal)
@@ -83,7 +93,7 @@ class VideoSession(Contract):
             backend = TokenHubVideoBackend(root, download_hosts=hosts, **options)
         # The runner already binds plan, seed and backend to its token. Bind optional check-only
         # geometry too, without adding it to a v1 plan or to the provider's prompt.
-        trial_id = self.fingerprint() if self.orientations or self.motion_program else self.id
+        trial_id = self.fingerprint() if self.orientations or self.motion_program or self.interaction else self.id
         return ExperimentRunner(root, ledger, plan, backend, trial_id=trial_id, seed=self.seed,
                                 steps=(RunStep("video", "coupled_merged", "merged"),), max_billable_calls_per_arm=1)
 
@@ -165,6 +175,8 @@ def _frozen_plan(root, args):
 
 
 def _geometry(args, plan):
+    if args.hinge_edge and not args.hinge_axis:
+        raise ValueError("--hinge-edge requires --hinge-axis")
     if not any(v is not None for v in (args.actor_at,args.target_at,args.to,args.turn,args.pivot,args.hinge_axis,args.phase,args.cosine_deadzone)):
         return {}
     phases = [p for p in plan.choreography.phases if p.contact_active and (not args.phase or p.phase_id==args.phase)]
@@ -181,7 +193,7 @@ def _geometry(args, plan):
         if args.to is None or pivot is None:
             raise ValueError("--hinge-axis needs --to X Y and a pivot")
         axis = int(args.hinge_axis=="horizontal")
-        edge = args.to if args.to[axis]!=pivot[axis] else target
+        edge = args.hinge_edge or (args.to if args.to[axis]!=pivot[axis] else target)
         motion = Primitive(kind="hinge_swing",pivot=pivot,axis=args.hinge_axis,end=edge)
     elif args.turn is not None:
         motion = Primitive(kind="rotate_2d",pivot=pivot,degrees=args.turn)
@@ -215,13 +227,16 @@ def prepare(root, args, status):
         if args.plan_root or args.motion_program:
             raise ValueError("--plan-root and --motion-program require --plan")
         plan, source_sha = _direct_plan(root,args), None
+    policy = InteractionPolicy.model_validate_json(args.interaction) if getattr(args, "interaction", None) else None
+    if policy:
+        plan = policy.apply(plan, literal=args.prompt is not None)
     # MotionProgram serves as geometric evidence; its single-phase drawing prompt is not
     # substituted for the full-event text. A program bound to an unrelated plan is rejected.
     program = _blob(root,_file(root,args.motion_program).read_bytes(),"json") if args.motion_program else None
     fixture = _blob(root,_file(root,args.mock_video).read_bytes(),"video") if args.mock_video else None
     session = VideoSession(id=args.id,plan_sha256=plan.fingerprint(),source_plan_sha256=source_sha,
         literal=args.prompt is not None,orientations=_geometry(args,plan),duration=args.duration,resolution=args.resolution,
-        audio=args.audio,seed=args.seed,motion_program=program,mock_video=fixture,
+        audio=args.audio,seed=args.seed,motion_program=program,mock_video=fixture,interaction=policy,
         download_hosts=tuple(_host(v) for v in args.download_host))
     report = session.orientation(root,plan)
     if (root/_record(args.id)).exists() and _read_job(root,args.id)[0]!=session:
@@ -239,6 +254,9 @@ def prepare(root, args, status):
     generation = {"model":VIDU,"route":"start-end-to-video" if paired else "image-to-video",
                   "duration":session.duration,"resolution":session.resolution,"audio":session.audio,"seed":session.seed,
                   "frames":plan.spec.total_frames,"fps":plan.spec.fps,"download_hosts":list(session.download_hosts)}
+    if policy:
+        generation.update(interaction=policy.model_dump(mode="json"), timing_cue=policy.cue(),
+                          native_trajectory_control=False)
     return {**out,"id":session.id,"plan_sha256":session.plan_sha256,"source_plan_sha256":source_sha,"generation":generation,
             "offline_fixture":fixture is not None,"orientation":report,
             "next":"Use vidu submit --id ID --approve TOKEN, then vidu poll --id ID."}
@@ -294,6 +312,7 @@ def add_commands(sub):
     p = action.add_parser("preview",help="freeze a single job and inspect its wire conditions without a POST")
     p.add_argument("--id",required=True)
     inputs = p.add_mutually_exclusive_group(required=True)
+    p.add_argument("--interaction", help="versioned JSON contact/response policy, timing text only if opted in")
     inputs.add_argument("--prompt",help="verbatim instruction for the supplied composite PNG")
     inputs.add_argument("--plan",type=Path,help="frozen v1 event JSON; its merged anchors can be reused")
     p.add_argument("--plan-root",type=Path,help="source experiment for relative FileRefs in an external plan")
@@ -315,6 +334,8 @@ def add_commands(sub):
     movement.add_argument("--to",nargs=2,type=float,metavar=("X","Y"))
     movement.add_argument("--turn",type=float,help="signed in-plane degrees, positive clockwise in screen coordinates")
     p.add_argument("--hinge-axis",choices=("horizontal","vertical"),help="use projected hinge expansion with --pivot and --to")
+    p.add_argument("--hinge-edge",nargs=2,type=float,metavar=("X","Y"),
+                   help="separate free edge from the receiving part endpoint specified by --to")
     p.add_argument("--cosine-deadzone",type=float,help="ignore radial force near perpendicular (default 0.12)")
     for cmd,desc in (("submit","send one approved POST"),("poll","read the original job once"),
                      ("recover","reconcile an original acknowledgement without a POST")):

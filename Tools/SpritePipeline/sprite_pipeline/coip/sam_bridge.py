@@ -142,7 +142,9 @@ class SamBridge:
         job_path = folder / "job.json"
         atomic_write_json(job_path, dict(fields, weights=str(self.weights.resolve()),
                           weights_sha256=self.profile["weightsSha256"], output=str(output), device=self.device))
-        env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        # Configure only our isolated worker, before Python imports torch or initializes cuBLAS.
+        env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+               "FORGE_COIP_SAM_POLICY": "replay_v1", "CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONHASHSEED": "0"}
         proc = subprocess.run([str(self.python), "-B", str(_TOOLS / "worker.py"), operation, "--job", str(job_path)],
                               cwd=folder, env=env, capture_output=True, timeout=self.timeout, check=False,
                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -154,6 +156,8 @@ class SamBridge:
         if (receipt.get("operation") != operation or receipt.get("version") != 1 or receipt.get("paid_calls") != 0
                 or receipt.get("source_unchanged") is not True or receipt.get("weights_sha256") != self.profile["weightsSha256"]):
             raise ValueError("worker receipt does not match the frozen job")
+        if receipt.get("device") == "cuda" and receipt.get("compute_policy") != "replay_v1":
+            raise ValueError("COIP CUDA worker did not attest the requested inference policy")
         return output, receipt, ref
 
     def segment(self, source: FileRef, prompts: tuple[Prompt, ...], *, semantics_origin: str) -> Segmentation:

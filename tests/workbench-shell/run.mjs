@@ -55,8 +55,37 @@ try {
     initial,
     normalizeEventSpec,
     parseApprovedColorsInput,
+    propTrackReview,
     selectEventAsset,
   } = await server.ssrLoadModule('/components/interaction-event/client.ts');
+  test('prop review follows the delivered branch and maps native risks to actual slots', () => {
+    const result = { verdict: 'PASS_DUAL_TRACK', stage: { source_indices: [0, 3, 10, 10, 24] } };
+    const kin = {
+      delivered_prop_mode: 'sam_fallback',
+      fallback_audit: { bridged_low_obs_frames: [9, 10], oom_frames: [10], appearance_error_frames: [7] },
+    };
+    const tracks = { actor: Array(5).fill('actor'), prop: Array(5).fill('prop') };
+    const media = { tracks, measurements: { kinematic_reconstruction: kin } };
+    assert.deepEqual(propTrackReview(result, media), { frames: [7, 9, 10], slot: 2 });
+    for (const verdict of [{ verdict: 'FALLBACK_MERGED' }, { dual_tracks_playable: false }]) {
+      assert.equal(propTrackReview({ ...result, ...verdict }, media), null);
+    }
+    assert.equal(propTrackReview(result, { ...media, tracks: {} }), null);
+    assert.equal(propTrackReview(result, { ...media, tracks: { ...tracks, actor: [] } }), null);
+    assert.equal(propTrackReview(result, { ...media, tracks: { ...tracks, prop: ['partial'] } }), null);
+    assert.equal(propTrackReview(result, { ...media, measurements: {} }), null);
+    for (const mode of [undefined, 'merged_only', 'legacy_repair', 'parametric', 'sam_hidden_grip']) {
+      kin.delivered_prop_mode = mode;
+      assert.equal(propTrackReview(result, media), null);
+    }
+    kin.delivered_prop_mode = 'sam_fallback';
+    kin.fallback_audit = { fallback_reason: 'in_place_no_kinematics' };
+    assert.equal(propTrackReview(result, media), null);
+    kin.fallback_audit = { oom_frames: [8, 9] };
+    assert.deepEqual(propTrackReview(result, media), { frames: [8, 9], slot: null });
+    delete kin.fallback_audit;
+    assert.deepEqual(propTrackReview(result, media), { frames: [], slot: null });
+  });
   const { validateEvent } = await import('../../lib/workbench/interaction-event-contract.mjs');
   test('event freeze explains missing input and geometry errors without blocking on contact distance', () => {
     const actor = { sha256: 'a'.repeat(64) };
@@ -199,6 +228,19 @@ try {
       assert.equal(Object.hasOwn(normalized, 'axis'), false);
       assert.deepEqual(validateEvent({ operation: 'preview', spec: normalized }), []);
       assert.ok(validateEvent({ operation: 'preview', spec: { ...normalized, tip_inset: -2 } }).length);
+      const timing = {
+        version: 1, contact: [0.25, 0.75], response: [0.3, 0.6], max_delay_ms: 300,
+        sampling: 'events', solver: 'joint', send_timing: false, contact_first: true, enhancements: ['temporal'],
+      };
+      const timed = normalizeEventSpec({ ...normalized, interaction: timing });
+      assert.deepEqual(timed.interaction, timing);
+      assert.deepEqual(validateEvent({ operation: 'preview', spec: timed }), []);
+      for (const change of [{ contact: [0.4, 0.2] }, { response: [0, 0.1] },
+        { enhancements: ['temporal', 'temporal'] }, { solver: 'invalid' }, { version: 2 }, { contact_first: 1 }]) {
+        assert.ok(validateEvent({ operation: 'preview', spec: {
+          ...normalized, interaction: { ...timing, ...change },
+        } }).length);
+      }
     } finally { globalThis.fetch = previous; }
   });
   test('asset return links preserve list and detail state and reject other navigation targets', () => {

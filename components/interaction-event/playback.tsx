@@ -6,9 +6,46 @@ import {
   downloadEvent,
   eventCall,
   imageUrl,
+  propTrackReview,
   type EventData,
   type Media,
 } from './client';
+
+const sourceFindings: Record<string, string> = {
+  motion_before_possible_contact: '角色尚未接近，物件已开始变化',
+  hinge_envelope: '门扇超出预计范围或同时出现在轴的两侧',
+  abrupt_step: '相邻原帧的物件位置或形状突变',
+  separated_at_activation: '物件切换状态时角色已分离，请核对允许的延迟',
+  lost_required_contact: '要求持续接触的时段出现间隙',
+};
+
+function InteractionReview({ measurements }: { measurements: Media['measurements'] }) {
+  const warnings = measurements.interaction_quality?.source_review?.warnings ?? [];
+  const sampling = measurements.kinematic_reconstruction?.sampling;
+  const holds = sampling?.held_slots ?? [];
+  const risks = sampling?.selected_risks ?? [];
+  const windowWarning: Record<string, string> = {
+    unobservable: '要求接触的时间窗内没有原始帧，无法核对接触。',
+    no_part_evidence: '接触窗内缺少原片与交付画面共同支持的部件相邻证据，请单独核对。',
+    sampling_loss: '接触窗内有部件相邻证据，但相关原帧均未选入播放包。',
+  };
+  const missing = windowWarning[sampling?.contact_coverage?.status ?? ''];
+  if (!warnings.length && !holds.length && !risks.length && !missing) return null;
+  return (
+    <div className="ev-warning">
+      <strong>动作时序待复核</strong>
+      {missing && <p>{missing}</p>}
+      {warnings.map(({ code, frames, selected }) => (
+        <p key={code}>
+          {sourceFindings[code] ?? code} · 原帧 #{frames.join('、#')}
+          {selected.length ? ' · 已选中 #' + selected.join('、#') : ' · 这些原帧未入包'}
+        </p>
+      ))}
+      {holds.length > 0 && <p>缺少可用过渡，第 {holds.map((i) => i + 1).join('、')} 帧沿用前一帧。</p>}
+      {risks.length > 0 && <p>播放包仍含风险原帧 #{risks.join('、#')}。</p>}
+    </div>
+  );
+}
 
 export function Playback({
   event,
@@ -34,7 +71,7 @@ export function Playback({
     pts_seconds: pts,
   } = result.stage;
   const [width, height] = size;
-  const fallback = result.verdict === 'FALLBACK_MERGED';
+  const fallback = result.verdict !== 'PASS_DUAL_TRACK' || result.dual_tracks_playable === false;
   const count = order.length;
   useEffect(() => {
     const ctrl = new AbortController();
@@ -43,6 +80,8 @@ export function Playback({
         if (!ctrl.signal.aborted) {
           cursor.current = 0;
           setFrame(0);
+          setActor(true);
+          setProp(true);
           setCompare(false);
           setRawCompare(false);
           setMedia(data);
@@ -74,6 +113,13 @@ export function Playback({
   };
   if (!media) return <p>正在核对交付包与帧序…</p>;
   const tracks = media.tracks;
+  const review = propTrackReview(result, media);
+  const propOnly = !actor && prop && !compare && !rawCompare;
+  function seek(slot: number) {
+    setPlaying(false);
+    cursor.current = slot;
+    setFrame(slot);
+  }
   const rawObserved = media.comparators?.raw_observed;
   const hasRawObserved = Boolean(rawObserved && rawObserved.length > 0);
   const showingRaw = Boolean(rawCompare && hasRawObserved && rawObserved?.[frame]);
@@ -94,6 +140,32 @@ export function Playback({
           {result.reasons.map((reason) => messages[reason] || reason).join(' ')}{' '}
           {fallbackNote}
         </p>
+      )}
+      <InteractionReview measurements={media.measurements} />
+      {review && (
+        <div className="ev-warning">
+          <strong>独立物件待复核</strong>
+          <p>物件轨只保留可见部分。请检查角色遮挡处是否有缺口。</p>
+          {review.frames.length > 0 && (
+            <p>
+              重建候选的风险原帧 #{review.frames.join('、#')}
+              {review.slot === null && '（均未入包）'}
+            </p>
+          )}
+          <button
+            type="button"
+            className="wb-button"
+            onClick={() => {
+              seek(propOnly ? frame : review.slot ?? frame);
+              setActor(propOnly);
+              setProp(true);
+              setCompare(false);
+              setRawCompare(false);
+            }}
+          >
+            {propOnly ? '恢复双轨' : review.slot === null ? '暂停单看物件' : `单看第 ${review.slot + 1} 帧物件`}
+          </button>
+        </div>
       )}
       {showingRaw && (
         <output className="ev-warning">
@@ -145,11 +217,7 @@ export function Playback({
           min={1}
           max={count}
           value={frame + 1}
-          onChange={(e) => {
-            setPlaying(false);
-            cursor.current = Number(e.target.value) - 1;
-            setFrame(cursor.current);
-          }}
+          onChange={(e) => seek(Number(e.target.value) - 1)}
         />
         <span>
           {frame + 1} / {count} · 原帧 #{order[frame]} · {pts[frame].toFixed(3)}{' '}

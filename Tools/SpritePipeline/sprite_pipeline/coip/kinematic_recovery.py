@@ -15,12 +15,18 @@ from PIL import Image, ImageChops, ImageFilter
 from pixel_prop.quantize import oklab
 
 from .backends.tokenhub_video import _observe_key, boundary_foreground
-from .dual_track import EntityPalettes, Observation, measure_visible, project_visible, translate_observation
+from .dual_track import EntityPalettes, Observation, alpha_sweep, measure_visible, project_visible, translate_observation
 from .gates import color_mask, palette as extract_palette
 from .pixelize import _axis_overlaps
-from .prop_kinematics import PropParts, hinge_swing, split_prop, translate
+from .prop_kinematics import hinge_sweep_candidates, split_prop, translate
 from .sam_bridge import VisibleLayers, _binary
 from .stage_ops import visible_mask
+from .temporal_ownership import restore_visible
+from .render_quality import stabilize_local
+from .joint_motion import solve as solve_joint_motion, solve_registered
+from .hinge_contact import track as track_grip
+from .hidden_grip import recover_hidden
+from .hinge_rig import HingeRig, library as hinge_library
 
 RGB = tuple[int, int, int]
 Size = tuple[int, int]
@@ -61,7 +67,8 @@ def _min_palette_dist(rgb_arr: np.ndarray, pal_arr: np.ndarray) -> np.ndarray:
     if n == 0:
         return out
     pal_f = pal_arr.astype(np.float32)
-    chunk = 65536
+    # Bound the number of pixel/colour pairs even for dense reference palettes.
+    chunk = max(1, min(65536, 1_048_576 // len(pal_f)))
     for i in range(0, n, chunk):
         pts = rgb_arr[i:i + chunk].astype(np.float32)
         d2 = np.sum((pts[:, None, :] - pal_f[None, :, :]) ** 2, axis=2)
@@ -323,6 +330,7 @@ def purify_and_project_hd_frame(
     stage_size: Size,
     alpha_delete_thresh: float = 0.25,
     max_perp_err: float = 28.0,
+    previous_key: bool | None = None,
 ) -> tuple[Observation, dict[str, Any]]:
     """Module A: Adaptive background keying, conserved interior hole punching, narrow-band
     alpha unmixing (0.25 thin-wire guardrail), and dual-path hybrid stage projection.
@@ -352,6 +360,9 @@ def purify_and_project_hd_frame(
     # 1. Dynamic per-frame background observation (fallback cleanly if not separated)
     obs_key = _observe_key(hd, c_guard_set, base_tolerance, masked=False, adaptive=True)
     used_adaptive = obs_key.status == "separated" and obs_key.border_rgb is not None
+    # Re-enter only with a 4-level safety margin. Never keep an unsafe key on exit.
+    if previous_key is False and used_adaptive and obs_key.palette_gap <= max(8, base_tolerance) + 4:
+        used_adaptive = False
     witness_fallback_sam_union = False
     background_used_source = "upload_background"
 
@@ -436,6 +447,18 @@ def purify_and_project_hd_frame(
     )
 
     punched_mask = fg_union & (~unmixed_fg)
+    defended = np.zeros_like(fg_union)
+    if previous_key is not None and not used_adaptive:
+        # Require one SAM owner and a better match to known material than to the matte.
+        possible = (a_raw ^ p_raw) & (punched_mask | holes_bg)
+        colors = hd_rgb[possible]
+        distance = _min_palette_dist(colors, c_guard_arr)
+        bg_distance = np.linalg.norm(colors.astype(np.float32) - bg_use, axis=1)
+        defended[possible] = (distance <= 20) & (distance + 8 < bg_distance)
+        punched_mask &= ~defended
+        a_arr |= defended & a_raw
+        p_arr |= defended & p_raw
+        unmixed_rgb[defended] = hd_rgb[defended]
     a_arr = a_arr & (~punched_mask)
     p_arr = p_arr & (~punched_mask)
     w_arr = fg_clean & (~punched_mask)
@@ -478,6 +501,11 @@ def purify_and_project_hd_frame(
         "tolerance_used": int(tol_use),
         "background_used_source": background_used_source,
         "adaptive_status": str(obs_key.status),
+        "border_palette_gap": obs_key.palette_gap,
+        "key_hysteresis": previous_key is not None,
+        "thin_edge_preserved": int(defended.sum()),
+        "raw_overlap": int((a_raw & p_raw).sum()),
+        "foreground_without_sam": int((fg_clean & ~(a_raw | p_raw)).sum()),
         "used_adaptive_key": bool(used_adaptive),
         "witness_fallback_sam_union": bool(witness_fallback_sam_union),
         "drift_rgb_max": int(max(abs(a - b) for a, b in zip(bg_use, base_bg))),
@@ -572,11 +600,11 @@ class KinematicPropResult:
     fallback_reason: str | None
     props: tuple[Image.Image, ...]
     theta_path: tuple[int | float | tuple[int, int], ...]
-    vt_iou_per_frame: tuple[float, ...]
-    vt_mae_per_frame: tuple[float, ...]
-    mean_vt_iou: float
-    min_vt_iou: float
-    mean_vt_mae: float
+    vt_iou_per_frame: tuple[float | None, ...]
+    vt_mae_per_frame: tuple[float | None, ...]
+    mean_vt_iou: float | None
+    min_vt_iou: float | None
+    mean_vt_mae: float | None
     oom_frames: tuple[int, ...]
     max_consec_oom: int
     bridged_low_obs_frames: tuple[int, ...]
@@ -585,13 +613,20 @@ class KinematicPropResult:
     added_occluded_coverage_per_frame: tuple[int, ...]
     candidate_added_occluded_coverage_px_total: int
     recomposited_coupling_delta: dict[str, Any]
+    motion_evidence: tuple[dict[str, Any], ...] = ()
+    candidate_indices: tuple[int, ...] = ()
+    appearance_error_frames: tuple[int, ...] = ()
     attachments_applied_in_midframes: tuple[str, ...] = ()
     surface_reference_used_in_midframes: bool = False
+    joint_search: dict[str, Any] = field(default_factory=dict)
+    projection_audit: dict[str, Any] = field(default_factory=dict)
+    rejection_reasons: tuple[str, ...] = ()
     recovery_accuracy: Literal["unknown"] = field(default="unknown", init=False)
     applied_to_measured_tracks: Literal[False] = field(default=False, init=False)
 
 
-def _viterbi_1d(cost_matrix: np.ndarray, *, smooth_w: float = 0.02, mono_penalty: float = 0.05) -> list[int]:
+def _viterbi_1d(cost_matrix: np.ndarray, *, smooth_w: float = 0.02, mono_penalty: float = 0.05,
+                coordinates=None) -> list[int]:
     """1D Viterbi DP over T frames x K ordered candidates."""
     t_len, k_len = cost_matrix.shape
     if t_len == 0 or k_len == 0:
@@ -601,12 +636,14 @@ def _viterbi_1d(cost_matrix: np.ndarray, *, smooth_w: float = 0.02, mono_penalty
     dp = np.zeros((t_len, k_len), dtype=np.float64)
     back = np.zeros((t_len, k_len), dtype=np.int32)
     dp[0] = cost_matrix[0]
-    idx = np.arange(k_len)
+    idx = np.arange(k_len) if coordinates is None else np.asarray(coordinates, float)
+    if idx.shape != (k_len,) or not np.isfinite(idx).all():
+        raise ValueError("invalid trajectory coordinates")
     for t in range(1, t_len):
         prev = dp[t - 1]
         for k in range(k_len):
-            jump = np.abs(k - idx)
-            backward = np.maximum(0, idx - k)
+            jump = np.abs(idx[k] - idx)
+            backward = np.maximum(0, idx - idx[k])
             total = prev + smooth_w * jump + mono_penalty * backward
             best_p = int(np.argmin(total))
             dp[t, k] = cost_matrix[t, k] + total[best_p]
@@ -624,6 +661,7 @@ def _rotate_supersampled(
     degrees: float,
     *,
     supersample: int = 4,
+    connected: bool = False,
 ) -> Image.Image:
     """RotSprite-style 4x supersampled rotation + majority-vote downsample (palette-preserving)."""
     w, h = image.size
@@ -643,7 +681,27 @@ def _rotate_supersampled(
     vis_cnt = np.sum(blocks[:, :, :, 3] > 0, axis=2)
     thresh = (supersample * supersample) / 2.0
     out = np.zeros((h, w, 4), dtype=np.uint8)
-    ys, xs = np.nonzero(vis_cnt >= thresh)
+    keep = vis_cnt >= thresh
+    if connected:
+        # Only reconnect subpixel necks between distinct 8-connected components.
+        # A thin enclosed hole has the same component on both sides and stays open.
+        from .gates import components
+        groups = components(Image.fromarray(keep.astype(np.uint8)*255))
+        if len(groups) > 1:
+            labels = np.zeros_like(vis_cnt, dtype=int)
+            for label, points in enumerate(groups, 1):
+                for x, y in points:
+                    labels[y, x] = label
+            eligible = np.argwhere((vis_cnt >= .35 * supersample**2) & ~keep)
+            for y, x in sorted(eligible, key=lambda v: -int(vis_cnt[tuple(v)])):
+                nearby = labels[max(0, y-1):y+2, max(0, x-1):x+2]
+                ids = np.unique(nearby[nearby > 0])
+                if len(ids) >= 2:
+                    keep[y, x] = True
+                    labels[y, x] = ids[0]
+                    for part in ids[1:]:
+                        labels[labels == part] = ids[0]
+    ys, xs = np.nonzero(keep)
     for y, x in zip(ys, xs):
         blk = blocks[y, x]
         cols = blk[blk[:, 3] > 0][:, :3]
@@ -840,42 +898,24 @@ def _build_hinge_candidates(
                 donor_target_ext = target_ext
         else:
             donor_target_ext = target_ext
-        sign = 1 if donor_target_ext > 0 else -1
-        if donor_start_ext * donor_target_ext > 0 and abs(donor_start_ext) < abs(donor_target_ext):
-            inter_extents = list(range(donor_start_ext + sign, donor_target_ext, sign))
-        elif donor_start_ext * donor_target_ext > 0 and abs(donor_start_ext) > abs(donor_target_ext):
-            inter_extents = list(range(donor_start_ext - sign, donor_target_ext, -sign))
-        else:
-            # Closed state sits at or opposite the opening side: sweep strictly in the valid opening sign.
-            min_w = 3
-            if abs(donor_target_ext) > min_w:
-                inter_extents = list(range(sign * min_w, donor_target_ext, sign))
-            else:
-                inter_extents = []
+        if donor_start_ext != donor_target_ext:
+            sweep = hinge_sweep_candidates(
+                parts, pivot=donor_pivot, start_extent=donor_start_ext, end_extent=donor_target_ext,
+                axis=axis, tip_inset=tip_inset, surface_reference=donor_surf_ref,
+            )
+            for ext, image in sweep:
+                if ext in (donor_start_ext, donor_target_ext):
+                    continue
+                # The donor can adjoin the other side of a thick jamb. Keep the
+                # parameter in stage-pivot coordinates for both endpoints and interiors.
+                thetas.append(ext + donor_pivot - pivot_coord)
+                cands.append(image)
+                used_surface_ref |= donor_surf_ref is not None
 
-        for ext in inter_extents:
-            if ext == 0:
-                continue
-            try:
-                swung = hinge_swing(
-                    parts,
-                    pivot=donor_pivot,
-                    extent=ext,
-                    axis=axis,
-                    tip_inset=tip_inset,
-                    surface_reference=donor_surf_ref,
-                    clip_attachments_to_base=True,
-                )
-                if donor_surf_ref is not None:
-                    used_surface_ref = True
-                thetas.append(int(ext))
-                cands.append(swung.render())
-            except ValueError:
-                continue
-
-    if target_ext != start_ext or len(cands) == 1:
-        thetas.append(int(target_ext))
-        cands.append(p1.copy())
+    # Equal extents may have different taper, colour or attachment positions.
+    # Candidate identity is its ordered index, not the signed extent alone.
+    thetas.append(int(target_ext))
+    cands.append(p1.copy())
     return thetas, cands, applied_attachments, used_surface_ref
 
 
@@ -887,6 +927,7 @@ def _build_rotate_candidates(
     pivot: tuple[int, int] | None,
     amount: int,
     base_on_top: bool,
+    connected: bool = False,
 ) -> tuple[list[int], list[Image.Image], list[np.ndarray], np.ndarray, Image.Image, Image.Image]:
     p0_arr = np.array(p0, dtype=np.uint8)
     p1_arr = np.array(p1, dtype=np.uint8)
@@ -927,7 +968,8 @@ def _build_rotate_candidates(
             cands.append(p1.copy())
             mov_masks.append(mov1_m.copy())
         else:
-            rot = _rotate_supersampled(mov0, pivot_xy, float(ang), supersample=4)
+            rot = _rotate_supersampled(mov0, pivot_xy, float(ang), supersample=8 if connected else 4,
+                                       connected=connected)
             if base_on_top:
                 comp = rot.copy()
                 comp.paste(base_img, (0, 0), base_img)
@@ -1246,6 +1288,13 @@ def reconstruct_kinematic_prop(
     oom_iou_thresh: float = 0.82,
     max_oom_ratio: float = 0.10,
     max_consec_oom: int = 2,
+    max_motion_mae: float = 32.0,
+    joint: Mapping[str, Any] | None = None,
+    hinge_rig: HingeRig | None = None,
+    rig_level: int = 4,
+    grip_reference: Image.Image | None = None,
+    connected_raster: bool = False,
+    pts_seconds: Sequence[float] | None = None,
 ) -> KinematicPropResult:
     """Module B (COIP-01): Parametric non-modal prop reconstruction with whole-sequence honest fallback.
 
@@ -1254,6 +1303,15 @@ def reconstruct_kinematic_prop(
     """
     if not registered:
         raise ValueError("registered observation sequence cannot be empty")
+    if hinge_rig is not None and (
+            not isinstance(hinge_rig, HingeRig) or motion != "hinge_swing" or axis != "vertical"
+            or not pivot or pivot[0] != hinge_rig.pivot or pivot[0]+amount != hinge_rig.finish.right
+            or tip_inset or not base_on_top or attachment_boxes):
+        raise ValueError("incompatible hinge registration")
+    if grip_reference is not None and (hinge_rig is None or rig_level < 2):
+        raise ValueError("grip reference requires rigid, registered fittings")
+    if not 0 <= max_motion_mae <= 255:
+        raise ValueError("max_motion_mae must be in 0..255")
     if motion not in ("translate", "rotate_2d", "hinge_swing", "in_place"):
         raise ValueError(f"unsupported motion primitive: {motion!r}")
 
@@ -1277,12 +1335,12 @@ def reconstruct_kinematic_prop(
             mode="sam_fallback",
             fallback_reason="in_place_no_kinematics",
             props=old_props,
-            theta_path=tuple(0 for _ in range(n_frames)),
-            vt_iou_per_frame=tuple(1.0 for _ in range(n_frames)),
-            vt_mae_per_frame=tuple(0.0 for _ in range(n_frames)),
-            mean_vt_iou=1.0,
-            min_vt_iou=1.0,
-            mean_vt_mae=0.0,
+            theta_path=(),
+            vt_iou_per_frame=(None,) * n_frames,
+            vt_mae_per_frame=(None,) * n_frames,
+            mean_vt_iou=None,
+            min_vt_iou=None,
+            mean_vt_mae=None,
             oom_frames=(),
             max_consec_oom=0,
             bridged_low_obs_frames=(),
@@ -1332,6 +1390,8 @@ def reconstruct_kinematic_prop(
         obs_rgbs.append(fg_arr[:, :, :3].astype(np.float32))
 
     # Build candidate library and solve 1D Viterbi trajectory
+    projections = []
+    projection_audit = {}
     low_obs_frames: list[int] = []
     applied_attachments: tuple[str, ...] = ()
     used_surface_ref = False
@@ -1358,18 +1418,23 @@ def reconstruct_kinematic_prop(
         path = _viterbi_1d(costs, smooth_w=0.005, mono_penalty=0.002)
 
     elif motion == "hinge_swing":
-        thetas, cands, applied_attachments, used_surface_ref = _build_hinge_candidates(
-            p0_rgba,
-            p1_rgba,
-            stat_mask,
-            pivot=pivot,
-            amount=amount,
-            axis=axis,
-            tip_inset=tip_inset,
-            base_on_top=base_on_top,
-            attachment_boxes=attachment_boxes,
-            surface_reference=surface_reference,
-        )
+        if hinge_rig is None:
+            thetas, cands, applied_attachments, used_surface_ref = _build_hinge_candidates(
+                p0_rgba, p1_rgba, stat_mask, pivot=pivot, amount=amount, axis=axis,
+                tip_inset=tip_inset, base_on_top=base_on_top, attachment_boxes=attachment_boxes,
+                surface_reference=surface_reference)
+        else:
+            sweep = hinge_library(hinge_rig, registered, p0_rgba, p1_rgba, stat_mask, level=rig_level)
+            projections = [pose for pose, _ in sweep]
+            cands = [image for _, image in sweep]
+            # Total movement of both projected edges, independent of library density.
+            thetas = [pose.left + pose.right - hinge_rig.start.right - hinge_rig.pivot
+                      for pose in projections]
+            applied_attachments = tuple(sorted(hinge_rig.parts.attachments))
+            used_surface_ref = True
+            projection_audit = dict(level=rig_level, coordinate="sum_of_edge_displacements_px",
+                                    poses=[dict(left=p.left, right=p.right, dx=p.dx if rig_level >= 2 else None)
+                                           for p in projections])
         cand_masks = [np.array(c)[:, :, 3] > 0 for c in cands]
         cand_rgbs = [np.array(c)[:, :, :3].astype(np.float32) for c in cands]
         costs = np.zeros((n_frames, len(cands)), dtype=np.float64)
@@ -1385,11 +1450,13 @@ def reconstruct_kinematic_prop(
                 else:
                     rgb_err = 0.0 if (not np.any(fg_m) and not np.any(cm_vt)) else 1.0
                 costs[t, k] = (1.0 - iou) + 0.35 * rgb_err
-        path = _viterbi_1d(costs, smooth_w=0.015, mono_penalty=0.04)
+        path = _viterbi_1d(costs, smooth_w=0.015, mono_penalty=0.04,
+                           coordinates=thetas if projections else None)
 
     else:  # rotate_2d
         thetas, cands, mov_masks, base_m, mov0, base_img = _build_rotate_candidates(
-            p0_rgba, p1_rgba, stat_mask, pivot=pivot, amount=amount, base_on_top=base_on_top
+            p0_rgba, p1_rgba, stat_mask, pivot=pivot, amount=amount, base_on_top=base_on_top,
+            connected=connected_raster,
         )
         cand_masks = [np.array(c)[:, :, 3] > 0 for c in cands]
         cand_rgbs = [np.array(c)[:, :, :3].astype(np.float32) for c in cands]
@@ -1430,13 +1497,51 @@ def reconstruct_kinematic_prop(
 
         path = _viterbi_1d(costs, smooth_w=0.01, mono_penalty=0.02)
 
+    joint_search = dict(enabled=False)
+    grip = None
+    if grip_reference is not None:
+        grip = track_grip(registered, hinge_rig, grip_reference)
+        projection_audit["grip"] = grip
+    if joint is not None:
+        if pts_seconds is None:
+            raise ValueError("joint optimization needs native timestamps")
+        weights = {"translate": (.005, .002), "hinge_swing": (.015, .04), "rotate_2d": (.01, .02)}
+        smooth, backward = weights[motion]
+        q = np.asarray(thetas, dtype=float)
+        if q.ndim == 2:
+            q = q[:, int(abs(amount_y) > abs(amount))]
+        # Match the old per-step units, retaining signed, nonuniform hinge and angular steps.
+        if projections:
+            q = q-q[0]
+        elif q[-1] != q[0]:
+            q = (q-q[0])*(len(q)-1)/(q[-1]-q[0])
+        else:
+            q = np.arange(len(cands))
+        if grip is not None:
+            reversible = (joint.get("interaction") or {}).get("reversible")
+            path, joint_search = solve_registered(
+                costs, path, projections, grip, pts_seconds, smooth=smooth,
+                backward=0 if reversible else backward, coordinates=q, **joint.get("joint_terms", {}))
+        else:
+            path, joint_search = solve_joint_motion(
+                costs, path, cands, registered,
+                {"actor-start": a0_rgba, "prop-start": p0_rgba, "stationary": stationary},
+                joint, pts_seconds, smooth=smooth, backward=backward, coordinates=q,
+                occluded=[i for i, mask in enumerate(obs_fg_vt_masks)
+                          if not np.any(mask & (np.asarray(base_mask_p0) == 0))
+                          and np.any(actor_masks[i])],
+                **joint.get("joint_terms", {}))
+
     # Evaluate per-frame V_t fidelity, OOM frames, added occluded coverage, and coupling deltas
     chosen_props = tuple(cands[k] for k in path)
     chosen_thetas = tuple(thetas[k] for k in path)
     low_obs_set = set(low_obs_frames)
 
-    vt_ious: list[float] = []
-    vt_maes: list[float] = []
+    vt_ious: list[float | None] = []
+    vt_maes: list[float | None] = []
+    motion_evidence = []
+    appearance_errors = []
+    stationary_pixels = np.asarray(base_mask_p0) > 0
     oom_frames: list[int] = []
     cand_added_cov_per_frame: list[int] = []
     old_bg_intrusion = 0
@@ -1462,17 +1567,57 @@ def reconstruct_kinematic_prop(
         vt = vt_masks[t]
         fg_vt = obs_fg_vt_masks[t]
         cm_vt = cand_masks[path[t]] & vt
-        iou = _mask_iou(fg_vt, cm_vt)
+        iou = _mask_iou(fg_vt, cm_vt) if np.any(fg_vt | cm_vt) else None
         inter = fg_vt & cm_vt
         if np.any(inter):
             mae = float(np.mean(np.abs(obs_rgbs[t][inter] - cand_rgbs[path[t]][inter])))
         else:
-            mae = 0.0 if (not np.any(fg_vt) and not np.any(cm_vt)) else 255.0
+            mae = None
         vt_ious.append(iou)
         vt_maes.append(mae)
 
-        if t not in low_obs_set and iou < oom_iou_thresh:
-            oom_frames.append(t)
+        # A large matching pedestal must not vote on the moving part. Exclude
+        # unassigned pixels, but retain known empty space as negative evidence.
+        reliable = vt & ~stationary_pixels & (np.asarray(registered[t].measured.unresolved) == 0)
+        observed = fg_vt & reliable
+        predicted = cm_vt & reliable
+        shared = observed & predicted
+        union_px = int(np.count_nonzero(observed | predicted))
+        n_obs = int(np.count_nonzero(observed))
+        n_shared = int(np.count_nonzero(shared))
+        moving_iou = n_shared / union_px if union_px else None
+        moving_mae = (float(np.mean(np.abs(obs_rgbs[t][shared] - cand_rgbs[path[t]][shared])))
+                      if n_shared else None)
+        # Two different hidden poses can project to exactly the same visible
+        # pixels. Treat this as missing information, even for a large visible
+        # patch. Equal costs alone (or two identical rasterizations) do not prove it.
+        ambiguous = False
+        k = path[t]
+        if union_px and np.any(actor_masks[t]):
+            for alt in np.flatnonzero(np.isclose(costs[t], costs[t, k], rtol=0, atol=1e-10)):
+                if alt == k:
+                    continue
+                changed = (cand_masks[k] ^ cand_masks[alt]) | (
+                    cand_masks[k] & cand_masks[alt] & np.any(cand_rgbs[k] != cand_rgbs[alt], axis=2))
+                if np.any(changed & actor_masks[t]) and not np.any(changed & reliable):
+                    ambiguous = True
+                    break
+        if not union_px or ambiguous:
+            low_obs_set.add(t)
+        if t not in low_obs_set:
+            if ((iou is not None and iou < oom_iou_thresh)
+                    or (moving_iou is not None and moving_iou < oom_iou_thresh)):
+                oom_frames.append(t)
+            if moving_mae is not None and moving_mae > max_motion_mae:
+                appearance_errors.append(t)
+        ranked = np.partition(costs[t], 1) if len(cands) > 1 else None
+        motion_evidence.append(dict(
+            observed_px=n_obs, intersection_px=n_shared, union_px=union_px,
+            missed_px=n_obs - n_shared, background_intrusion_px=union_px - n_obs,
+            moving_iou=round(moving_iou, 6) if moving_iou is not None else None,
+            moving_mae=round(moving_mae, 4) if moving_mae is not None else None,
+            low_observability=t in low_obs_set, ambiguous_projection=ambiguous,
+            cost_margin=round(float(ranked[1] - ranked[0]), 6) if ranked is not None else None))
 
         am = actor_masks[t]
         old_pm = np.array(old_props[t])[:, :, 3] > 0
@@ -1508,9 +1653,9 @@ def reconstruct_kinematic_prop(
 
     cand_added_cov_total = int(sum(cand_added_cov_per_frame))
     max_consec_oom_actual = _max_consecutive(oom_frames)
+    low_obs_frames = sorted(low_obs_set)
     max_consec_low_actual = _max_consecutive(low_obs_frames)
     oom_ratio = len(oom_frames) / n_frames
-    low_obs_ratio = len(low_obs_frames) / n_frames
 
     old_detach_gt2 = sum(g > 2 for g in old_gaps)
     cand_detach_gt2 = sum(g > 2 for g in cand_gaps)
@@ -1552,14 +1697,28 @@ def reconstruct_kinematic_prop(
         else None
     )
 
+    rejections = []
     if (oom_ratio > max_oom_ratio) or (max_consec_oom_actual >= max_consec_oom):
-        fallback_reason = "out_of_manifold_motion"
-    elif motion == "rotate_2d" and (max_consec_low_actual > 3 or low_obs_ratio > 0.15):
-        fallback_reason = "low_observability_exceeded"
-    elif has_translate_coupling_reg:
-        fallback_reason = "coupling_regression"
-    elif has_hinge_coupling_reg:
-        fallback_reason = "grasp_coupling_regression"
+        rejections.append("out_of_manifold_motion")
+    if (max_consec_low_actual > 3 or len(low_obs_frames) == n_frames
+            or len(low_obs_frames) > max(0 if motion == "rotate_2d" else 1, 0.15 * n_frames)):
+        rejections.append("low_observability_exceeded")
+    if len(appearance_errors) / n_frames > max_oom_ratio or _max_consecutive(appearance_errors) >= max_consec_oom:
+        rejections.append("visible_appearance_regression")
+    if has_translate_coupling_reg:
+        rejections.append("coupling_regression")
+    if has_hinge_coupling_reg:
+        rejections.append("grasp_coupling_regression")
+    if grip is not None:
+        residuals = {i: round(projections[path[i]].dx-grip["frames"][i]["hand_dx"], 4)
+                     for i in grip["held"]}
+        failed = [i for i, err in residuals.items()
+                  if abs(err) > max(2., abs(grip["frames"][i]["residual"])+.5)]
+        projection_audit.update(grip_errors=[dict(index=i, residual=v) for i,v in residuals.items()],
+                                grip_regressions=failed)
+        if failed:
+            rejections.append("registered_grip_regression")
+    fallback_reason = rejections[0] if rejections else None
 
     if fallback_reason is not None:
         delivered_props = old_props
@@ -1633,16 +1792,24 @@ def reconstruct_kinematic_prop(
         coupling_delta["candidate_delta_detach_gt2"] = int(cand_detach_gt2 - old_detach_gt2)
         coupling_delta["candidate_delta_pen_gt2"] = int(cand_pen_gt2 - old_pen_gt2)
 
+    valid_iou = [v for v in vt_ious if v is not None]
+    valid_mae = [v for v in vt_maes if v is not None]
     return KinematicPropResult(
         mode=mode,
         fallback_reason=fallback_reason,
         props=delivered_props,
         theta_path=chosen_thetas,
-        vt_iou_per_frame=tuple(round(float(v), 6) for v in vt_ious),
-        vt_mae_per_frame=tuple(round(float(v), 4) for v in vt_maes),
-        mean_vt_iou=round(float(np.mean(vt_ious)), 6),
-        min_vt_iou=round(float(np.min(vt_ious)), 6),
-        mean_vt_mae=round(float(np.mean(vt_maes)), 4),
+        vt_iou_per_frame=tuple(round(v, 6) if v is not None else None for v in vt_ious),
+        vt_mae_per_frame=tuple(round(v, 4) if v is not None else None for v in vt_maes),
+        mean_vt_iou=round(float(np.mean(valid_iou)), 6) if valid_iou else None,
+        min_vt_iou=round(min(valid_iou), 6) if valid_iou else None,
+        mean_vt_mae=round(float(np.mean(valid_mae)), 4) if valid_mae else None,
+        motion_evidence=tuple(motion_evidence),
+        candidate_indices=tuple(path),
+        joint_search=joint_search,
+        projection_audit=projection_audit,
+        rejection_reasons=tuple(rejections),
+        appearance_error_frames=tuple(appearance_errors),
         oom_frames=tuple(int(i) for i in oom_frames),
         max_consec_oom=int(max_consec_oom_actual),
         bridged_low_obs_frames=tuple(int(i) for i in low_obs_frames),
@@ -1760,7 +1927,9 @@ def evaluate_heldout_occlusion_recovery(
         "occluded_pred_px": int(occ_pred_total),
         "occluded_missed_px": int(occ_missed_total),
         "occluded_false_fill_px": int(occ_false_fill_total),
-        "occluded_iou": round(occ_inter_total / max(1, occ_union_total), 6) if occ_union_total else 1.0,
+        "occluded_union_px": int(occ_union_total),
+        "occluded_intersection_px": int(occ_inter_total),
+        "occluded_iou": round(occ_inter_total / occ_union_total, 6) if occ_union_total else None,
         "occluded_texture_mae": round(occ_abs_err_sum / occ_abs_err_count, 4) if occ_abs_err_count else None,
         "unoccluded_gt_px": int(unocc_gt_total),
         "unoccluded_tamper_px": int(unocc_tamper_total),
@@ -2365,6 +2534,94 @@ def build_known_trajectory_ghosting_benchmark(
 # Unified High-Level Orchestrator: run_kinematic_recovery
 # ---------------------------------------------------------------------------
 
+def _protect_contact(
+    frames: Sequence[Image.Image],
+    observations: Sequence[Observation],
+    signals: Sequence[Mapping[str, Any]],
+    shift: tuple[int, int],
+    actor_reference: Image.Image,
+    prop_colors: set[RGB],
+) -> tuple[list[Observation], dict[str, Any]]:
+    """Recover only current-frame material supported by independent adjacent observations.
+
+    Work from the decoded frame: a SAM union can erase the very pixels we need to audit.
+    Temporal propagation carries a boolean witness, never a pose, colour or texture.
+    """
+    size = actor_reference.size
+    actor_pal = np.asarray(sorted(extract_palette(actor_reference)), dtype=np.uint8)
+    prop_pal = np.asarray(sorted(prop_colors), dtype=np.uint8)
+    if not actor_pal.size or not prop_pal.size:
+        raise ValueError("contact audit requires visible references")
+
+    def expand(mask, radius=1):
+        image = Image.fromarray(mask.astype(np.uint8))
+        return np.asarray(image.filter(ImageFilter.MaxFilter(2 * radius + 1))) != 0
+
+    decoded, owners, evidence, contested = [], [], [], []
+    for hd, obs, sig in zip(frames, observations, signals, strict=True):
+        rgb = _shift_arr(np.asarray(hd.convert("RGBA").resize(size, Image.Resampling.NEAREST)), *shift)
+        a = np.asarray(obs.measured.actor.getchannel("A")) > 0
+        p = np.asarray(obs.measured.prop.getchannel("A")) > 0
+        # Restrict assignment to narrow interaction neighbourhoods. The raw image,
+        # rather than membership in the foreground union, decides material support.
+        near = expand(a, 8) & expand(p, 8) & (rgb[:, :, 3] > 0)
+        colors = rgb[:, :, :3][near]
+        da = _min_palette_dist(colors, actor_pal)
+        dp = _min_palette_dist(colors, prop_pal)
+        background = sig.get("observed_border_rgb") or sig["background_used"]
+        db = np.linalg.norm(colors.astype(np.float32) - background, axis=1)
+        witness = np.zeros_like(a)
+        witness[near] = (da <= 32) & (da + 12 < dp) & (da + 16 < db)
+        decoded.append(rgb)
+        owners.append(a)
+        contested.append(p)
+        evidence.append(witness)
+
+    supported = [a & w for a, w in zip(owners, evidence)]
+    for indices in (range(1, len(frames)), range(len(frames) - 2, -1, -1)):
+        for i in indices:
+            j = i - indices.step
+            stable = np.max(np.abs(decoded[i][:, :, :3].astype(np.int16) - decoded[j][:, :, :3]), axis=2) <= 32
+            supported[i] |= supported[j] & evidence[i] & stable
+
+    output, rows, uncertain = [], [], []
+    for i, obs in enumerate(observations):
+        a, p = owners[i], contested[i]
+        missing = evidence[i] & ~a & ~p
+        reached = a.copy()
+        for _ in range(8):
+            more = expand(reached) & missing & ~reached
+            if not more.any():
+                break
+            reached |= more
+        local = missing & reached
+        restore = local & supported[i]
+        # Do not transfer a sizeable unsupported island to either owner. Preserve
+        # its visible source in the merged track and require a branch decision.
+        doubtful = local & ~restore
+        block = (doubtful[:-1, :-1] & doubtful[1:, :-1] &
+                 doubtful[:-1, 1:] & doubtful[1:, 1:])
+        if block.any():
+            uncertain.append(i)
+        lost = local & (np.asarray(obs.foreground.getchannel("A")) == 0)
+        rows.append(dict(index=i, source_only=int(lost.sum()), restored=int(restore.sum()),
+                         unconfirmed=int(doubtful.sum())))
+        if not local.any():
+            output.append(obs)
+            continue
+        fg, actor, unknown = (np.array(img) for img in
+                              (obs.foreground, obs.measured.actor, obs.measured.unresolved))
+        fg[lost] = decoded[i][lost]
+        actor[restore] = fg[restore]
+        unknown[doubtful] = 255
+        unknown[restore] = 0
+        output.append(Observation(Image.fromarray(fg), VisibleLayers(
+            Image.fromarray(actor), obs.measured.prop, Image.fromarray(unknown))))
+    return output, dict(restored_pixels=sum(r["restored"] for r in rows),
+                        uncertain_frames=uncertain, per_frame=rows,
+                        scope="local_actor_material", semantic_grasp="unknown")
+
+
 def run_kinematic_recovery(
     hd_frames: Sequence[Image.Image],
     sam_actor_masks: Sequence[Image.Image],
@@ -2373,6 +2630,7 @@ def run_kinematic_recovery(
     l1_shift_xy_px: tuple[int, int],
     *,
     a0: Image.Image,
+    a1: Image.Image | None = None,
     p0: Image.Image,
     p1: Image.Image,
     stationary: Image.Image | None = None,
@@ -2389,6 +2647,7 @@ def run_kinematic_recovery(
     delta_hyst: float = 0.022,
     tau_max: float = 0.12,
     palette_tolerance: float = 32.0,
+    pts_seconds: Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Run full COIP v2 recovery (Module A -> Module B -> Pre-Quant Audit -> Module C).
 
@@ -2414,6 +2673,9 @@ def run_kinematic_recovery(
         c_guard = c_guard | extract_palette(surface_reference.convert("RGBA"))
     shift = (int(l1_shift_xy_px[0]), int(l1_shift_xy_px[1]))
 
+    kin = dict(kinematics or {})
+    policy = kin.get("interaction") or {}
+    options = {**kin.get("experiments", {}), **dict.fromkeys(policy.get("enhancements", ()), True)}
     # 1. Module A: HD signal purification + dual-path projection, reusing exact L1 shift
     purified_registered: list[Observation] = []
     per_frame_signal: list[dict[str, Any]] = []
@@ -2422,6 +2684,8 @@ def run_kinematic_recovery(
             hd_frames[i],
             sam_actor_masks[i],
             sam_prop_masks[i],
+            previous_key=(bool(i and per_frame_signal[-1]["used_adaptive_key"])
+                          if options.get("matte") else None),
             base_background=base_background,
             base_tolerance=base_tolerance,
             c_guard=c_guard,
@@ -2449,7 +2713,6 @@ def run_kinematic_recovery(
     }
 
     # 2. Module B: Parametric amodal prop reconstruction with whole-sequence honest fallback
-    kin = dict(kinematics) if kinematics is not None else {}
     motion: MotionKind = kin.get("motion", "in_place")
     raw_pivot = kin.get("pivot")
     pivot: tuple[int, int] | None = (
@@ -2480,10 +2743,34 @@ def run_kinematic_recovery(
         oom_iou_thresh=oom_iou_thresh,
         max_oom_ratio=max_oom_ratio,
         max_consec_oom=max_consec_oom,
+        joint=kin if options.get("joint") or policy.get("solver") == "joint" else None,
+        hinge_rig=kin.get("hinge_rig"),
+        rig_level=kin.get("rig_level", 4),
+        grip_reference=kin.get("grip_reference"),
+        connected_raster=bool(options.get("raster")),
+        pts_seconds=pts_seconds,
     )
 
+    # Never use recovered material to infer a grasp, a motion parameter or measured
+    # occlusion coverage. Its evidence only applies to the playable copy.
+    prop_colors = extract_palette(p0_rgba) | extract_palette(p1_rgba)
+    if surface_reference is not None:
+        prop_colors |= extract_palette(surface_reference.convert("RGBA"))
+    clean_native_sweep = alpha_sweep([obs.foreground for obs in purified_registered])
+    delivery_obs, contact_audit = _protect_contact(
+        hd_frames, purified_registered, per_frame_signal, shift, a0_rgba, prop_colors)
+
+    writes = []
+    hidden_grip = bool(options.get("hidden_grip"))
+    if hidden_grip and not prop_result.projection_audit.get("grip"):
+        raise ValueError("hidden grip recovery requires registered fitting and hand evidence")
+    if options.get("temporal"):
+        delivery_obs, writes = restore_visible(
+            purified_registered, delivery_obs, a0_rgba, p0_rgba, p1_rgba, stationary,
+            allow_prop=hidden_grip or prop_result.mode == "sam_fallback", a1=a1)
+
     # 3. Pre-quantization cross-entity audit (BEFORE Module C palette quantization!)
-    pre_quant_actors = [obs.measured.actor for obs in purified_registered]
+    pre_quant_actors = [obs.measured.actor for obs in delivery_obs]
     raw_approved = (kinematics or {}).get("approved_new_colors")
     approved_new_set: tuple[RGB, ...] = (
         tuple((int(c[0]), int(c[1]), int(c[2])) for c in raw_approved if len(c) == 3)
@@ -2529,12 +2816,25 @@ def run_kinematic_recovery(
         tau_max=tau_max,
     )
 
+    local_edits = []
+    if options.get("palette"):
+        deflickered_actors, local_edits = stabilize_local(
+            pre_quant_actors, deflickered_actors, deflicker_stats["shifts"])
     # 5. Assemble final delivery VisibleLayers + purified foregrounds + honest audit blocks
+    playable_props = prop_result.props
+    coverage = list(prop_result.added_occluded_coverage_per_frame)
+    local_audit = {}
+    if hidden_grip:
+        playable_props, local_audit = recover_hidden(
+            kin["hinge_rig"], prop_result, purified_registered, delivery_obs, deflickered_actors)
+        coverage = local_audit["added"]
+    elif writes and prop_result.mode == "sam_fallback":
+        playable_props = [o.measured.prop for o in delivery_obs]
     layers = [
         VisibleLayers(
             actor=deflickered_actors[i],
-            prop=prop_result.props[i],
-            unresolved=purified_registered[i].measured.unresolved,
+            prop=playable_props[i],
+            unresolved=delivery_obs[i].measured.unresolved,
         )
         for i in range(n_frames)
     ]
@@ -2542,8 +2842,13 @@ def run_kinematic_recovery(
     return {
         "applied_to_measured_tracks": False,
         "layers": layers,
-        "purified_foregrounds": [obs.foreground for obs in purified_registered],
+        "purified_foregrounds": [obs.foreground for obs in delivery_obs],
+        "clean_native_sweep": clean_native_sweep,
         "visible_region_fidelity": {
+            "scope": "candidate" if prop_result.candidate_indices else "not_applicable",
+            "measured_iou_frames": sum(v is not None for v in prop_result.vt_iou_per_frame),
+            "measured_mae_frames": sum(v is not None for v in prop_result.vt_mae_per_frame),
+            "motion_evidence": list(prop_result.motion_evidence),
             "mean_vt_iou": prop_result.mean_vt_iou,
             "min_vt_iou": prop_result.min_vt_iou,
             "mean_vt_mae": prop_result.mean_vt_mae,
@@ -2551,22 +2856,32 @@ def run_kinematic_recovery(
             "vt_mae_per_frame": list(prop_result.vt_mae_per_frame),
         },
         "occlusion_coverage": {
-            "added_occluded_coverage_px_total": prop_result.added_occluded_coverage_px_total,
-            "added_occluded_coverage_per_frame": list(prop_result.added_occluded_coverage_per_frame),
+            "added_occluded_coverage_px_total": sum(coverage),
+            "added_occluded_coverage_per_frame": coverage,
             "candidate_added_occluded_coverage_px_total": prop_result.candidate_added_occluded_coverage_px_total,
             "recovery_accuracy": prop_result.recovery_accuracy,
             "note": "Real videos lack held-out ground truth behind the actor; counts added coverage under the actor mask, not verified accuracy.",
         },
         "recomposited_coupling_delta": dict(prop_result.recomposited_coupling_delta),
         "actor_cross_entity_pre_quant": actor_cross_entity_pre_quant,
+        "contact_preservation": contact_audit,
+        "temporal_ownership": dict(enabled=bool(options.get("temporal")), edits=writes,
+                                   applied_to_measured_tracks=False),
         "fallback_audit": {
             "mode": prop_result.mode,
+            **({"local_recovery": local_audit} if hidden_grip else {}),
             "fallback_reason": prop_result.fallback_reason,
+            "reasons": list(prop_result.rejection_reasons) or (
+                [prop_result.fallback_reason] if prop_result.fallback_reason else []),
+            "joint_search": prop_result.joint_search,
+            **({"projection": prop_result.projection_audit} if prop_result.projection_audit else {}),
             "motion": motion,
             "theta_path": [
                 list(v) if isinstance(v, tuple) else v for v in prop_result.theta_path
             ],
             "oom_frames": list(prop_result.oom_frames),
+            "candidate_indices": list(prop_result.candidate_indices),
+            "appearance_error_frames": list(prop_result.appearance_error_frames),
             "max_consec_oom": prop_result.max_consec_oom,
             "bridged_low_obs_frames": list(prop_result.bridged_low_obs_frames),
             "max_consec_low_obs": prop_result.max_consec_low_obs,
@@ -2575,4 +2890,6 @@ def run_kinematic_recovery(
         },
         "signal_purification": signal_purification,
         "actor_deflicker": deflicker_stats,
+        "local_palette": dict(enabled=bool(options.get("palette")), edits=local_edits),
+        "connected_raster": bool(options.get("raster") and motion == "rotate_2d"),
     }

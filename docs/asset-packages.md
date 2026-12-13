@@ -55,3 +55,30 @@
 当前 `coip-dual-track-v1` 合约按判定忠实生成 `merged_comparator` 与 `preview.gif`（均为透明舞台）：`PASS_DUAL_TRACK` 写入实际交付双轨重合成 `F_P + F_A`（`merged_source = "recomposited_dual_tracks"`）；`FALLBACK_MERGED` 写入净化后的透明舞台合体降级轨（`merged_source = "purified_merged_fallback"`），同时保留独立终态 `P_S1`。未净化的原始观测序列可作为可选字段 `raw_observed_comparator`（`raw_observed/manifest.json`）独立随包留证，导入校验同样覆盖其全部哈希与帧序，但绝不作为默认 `preview.gif` 或降级成品。
 
 重新导入保存可播放和可再次下载的素材。它不创建原始生产任务，也不恢复旧授权。用原机的事件 ID 可返回原始联合预览。检查结果按 `Pre_Calibration`、`Post_L1`、`after_local_repair` 分列，当前管线交付另附独立顶层字段 `kinematic_reconstruction`（记录 `delivered_source`、`package_verdict`、可见区保真度、遮挡新增覆盖 `occlusion_coverage` 及 `recovery_accuracy = "unknown"`、回退审计与信号净化溯源）；局修与运动学重建的 `applied_to_measured_tracks` 必须为 false。unknown 保留未判读含义。
+
+### 扫掠区域
+
+交互事件播放包的 `stage.json` 保留旧的 `sweep` 和 `sweep.png`。原观测可能含背景，甚至覆盖整张画布。新增可选的 `sweep_regions` 需要三个字段齐全。
+
+| 字段 | 含义与用途 |
+| --- | --- |
+| `observed` | 值为 `"sweep"`，指向原观测。用于追溯分割噪声 |
+| `clean_native` | `sweep-clean_native.png` 的文件引用。净化并配准后，全部原生时刻的前景并集，用于检查动作范围 |
+| `playback` | `sweep-playback.png` 的文件引用。最终合体播放槽中所有非透明像素的并集，包含合体降级分支。可用于实播占用检查 |
+
+三张图均为舞台尺寸的二值掩码。导入时从实播轨复算 `playback`。原生帧不全在包内，核对 `clean_native` 的来源需回到生成记录。旧包缺少整组字段时保持原有读法。上述区域均不表示碰撞体、接触判定或打断后独立终态的范围。
+
+### v2.5 兼容字段
+
+新导出在内层清单中同时提供以下字段。旧包缺少整组时按原判定读取。若字段只出现一部分、与判定冲突或把透明占位声明为可播，内外包检查均会拒绝。
+
+| 字段 | 消费方式 |
+| --- | --- |
+| `dual_tracks_playable` | 仅双轨通过时为真。降级包的播放器只提供合体画面 |
+| `actor_track_status`、`prop_track_status` | `playable` 表示独立播放。合体时有内容的层标为 `diagnostic_only`，全透明占位为 `empty_placeholder` |
+| `uncertainty_semantics` | `ownership_audit_only` 用于归属审计。不能将此图从重建层扣除 |
+| `terminal_requires_actor_restore` | 结束时恢复独立角色，应用一次位移，并交接 `P_S1` |
+
+按舞台 FPS 播放，`source_indices` 与 `pts_seconds` 用于追溯原片。源索引允许非均匀分布，重复索引与时间戳须对应。角色清单中的 `gif_durations_ms` 表示各源槽分配的 GIF 毫秒数，`gif_total_duration_ms` 表示总时长，旧字段 `gif_duration_ms` 仅给出首槽时长。GIF 编码可合并相同画面，逐帧判色仍用无损 PNG。
+
+`measurements.json` 的 `interaction_quality` 分开记录原片、候选、实交分支、四维诊断和实包尾段。该诊断在旁路运行，`legacy_gate_pass` 仅代表既有分层指标通过。未登记部件时保留轮廓代理值，未知不作成功计数。末帧和恢复待机的差值不等于独立终态文件错误。

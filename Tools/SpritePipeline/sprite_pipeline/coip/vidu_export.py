@@ -64,7 +64,7 @@ def _deliver(package, target, data):
             raise LedgerConflict("export destination exists or is unavailable; choose a fresh directory") from None
 
 
-def write_sprite_files(package: Path, png_frames: Iterable[bytes], fps: float) -> dict:
+def write_sprite_files(package: Path, png_frames: Iterable[bytes], fps: float, *, priority_colors=()) -> dict:
     """Write one playback in a fresh staging directory, with hashes relative to that directory."""
     (package/"frames").mkdir(parents=True)
     files = []
@@ -74,10 +74,11 @@ def write_sprite_files(package: Path, png_frames: Iterable[bytes], fps: float) -
         files.append(path)
     sheet, preview = package/"spritesheet.png", package/"preview.gif"
     build_sprite_sheet(files,sheet,columns=len(files),rows=1,clean_hidden_rgb=False)
-    gif = build_gif(files,preview,fps=fps)
+    gif = build_gif(files,preview,fps=fps,priority_colors=priority_colors)
     return dict(frames=[FileRef.capture(package,f).model_dump() for f in files],
                 spritesheet=FileRef.capture(package,sheet).model_dump(), preview=FileRef.capture(package,preview).model_dump(),
-                gif_duration_ms=gif["duration_ms"])
+                gif_duration_ms=gif["duration_ms"], gif_durations_ms=gif["durations_ms"],
+                gif_total_duration_ms=gif["total_duration_ms"])
 
 
 def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="uniform", palette=None, masks=None):

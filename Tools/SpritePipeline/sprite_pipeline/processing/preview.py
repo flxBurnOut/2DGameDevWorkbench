@@ -32,6 +32,7 @@ def build_gif(
     scale: int = 1,
     *,
     loop: bool = True,
+    priority_colors: Iterable[tuple[int, int, int]] = (),
 ) -> dict[str, object]:
     """Build an original-size or nearest-neighbour enlarged animated GIF.
 
@@ -54,11 +55,16 @@ def build_gif(
             )
             for frame in loaded
         ]
-    indexed = _to_shared_palette(loaded)
+    reserved = tuple(dict.fromkeys(priority_colors))
+    if len(reserved) > 32 or any(len(c) != 3 or any(type(v) != int or not 0 <= v <= 255 for v in c)
+                                for c in reserved):
+        raise ValueError("GIF priority colors must be at most 32 RGB byte triples.")
+    indexed = _to_shared_palette(loaded, reserved)
     requested_duration_ms = 1000.0 / fps
-    # GIF stores delays in 10 ms centiseconds. Pillow truncates non-multiples,
-    # so quantize explicitly and report the duration actually encoded.
-    duration_ms = max(10, int(requested_duration_ms // 10) * 10)
+    # Round cumulative centiseconds, bounding total drift even at 8 / 12 / 24 FPS.
+    ticks = [round(i * max(1., 100. / fps)) for i in range(len(indexed) + 1)]
+    delays = [10 * (b-a) for a,b in zip(ticks, ticks[1:])]
+    duration_ms = delays[0]
     target = Path(output_path).expanduser()
     target.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
@@ -70,7 +76,7 @@ def build_gif(
         "format": "GIF",
         "save_all": True,
         "append_images": indexed[1:],
-        "duration": duration_ms,
+        "duration": delays,
         "disposal": 2,
         "transparency": 255,
         "optimize": False,
@@ -91,7 +97,9 @@ def build_gif(
         "width": indexed[0].width,
         "height": indexed[0].height,
         "fps": fps,
-        "effective_fps": round(1000.0 / duration_ms, 6),
+        "effective_fps": round(1000.0 * len(indexed) / sum(delays), 6),
+        "durations_ms": delays,
+        "total_duration_ms": sum(delays),
         "requested_duration_ms": round(requested_duration_ms, 6),
         "duration_ms": duration_ms,
         "scale": scale,
@@ -492,18 +500,19 @@ def _load_same_size_frames(
     return paths, loaded
 
 
-def _to_shared_palette(frames: list[Image.Image]) -> list[Image.Image]:
+def _to_shared_palette(frames: list[Image.Image], priority_colors=()) -> list[Image.Image]:
     sample = Image.new("RGB", (sum(frame.width for frame in frames), max(f.height for f in frames)))
     offset = 0
     for frame in frames:
         sample.paste(frame.convert("RGB"), (offset, 0))
         offset += frame.width
     quantized_sample = sample.quantize(
-        colors=255,
+        colors=255-len(priority_colors),
         method=_QUANTIZE.MEDIANCUT,
         dither=_DITHER.NONE,
     )
-    palette_data = (quantized_sample.getpalette() or [])[: 255 * 3]
+    palette_data = [v for rgb in priority_colors for v in rgb]
+    palette_data.extend((quantized_sample.getpalette() or [])[: (255-len(priority_colors))*3])
     palette_data.extend([0] * (768 - len(palette_data)))
     palette = Image.new("P", (1, 1))
     palette.putpalette(palette_data)

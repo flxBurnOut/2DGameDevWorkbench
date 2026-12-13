@@ -16,6 +16,19 @@ export type Art = Source & {
   parts: Record<string, { name: string; kind: string; box: Box }>;
 };
 export type EventSpec = {
+  interaction?: {
+    version: 1;
+    contact: Point;
+    response?: Point | null;
+    max_delay_ms?: number | null;
+    reversible?: boolean;
+    send_timing?: boolean;
+    contact_first?: boolean;
+    sampling?: 'uniform' | 'events';
+    solver?: 'baseline' | 'joint';
+    grip?: 'actor_front' | 'wrapped';
+    enhancements?: Array<'temporal' | 'matte' | 'palette' | 'raster'>;
+  };
   intent: string;
   actor: Source;
   prop: Source;
@@ -53,6 +66,10 @@ type ReadyPreview = {
   pivot: Point;
   ground: number;
   offsets: [Point, Point];
+  target_end?: Point | null;
+  target_fixed?: boolean;
+  orientation?: { status: string; wording?: string };
+  constraints?: Record<string, unknown>;
   contact: {
     distance_px: number | null;
     closest_pair: [Point, Point] | null;
@@ -210,6 +227,7 @@ export type EventData = {
   result?: {
     assetId: string;
     verdict: 'PASS_DUAL_TRACK' | 'FALLBACK_MERGED';
+    dual_tracks_playable?: boolean;
     reasons: string[];
     sha256: string;
     source: string;
@@ -233,9 +251,49 @@ export type Media = {
   terminal: string;
   measurements: {
     accounts: Record<string, unknown>;
-    kinematic_reconstruction?: Record<string, unknown>;
+    kinematic_reconstruction?: Record<string, unknown> & {
+      delivered_prop_mode?: string;
+      fallback_audit?: {
+        fallback_reason?: string | null;
+        bridged_low_obs_frames?: number[];
+        oom_frames?: number[];
+        appearance_error_frames?: number[];
+      };
+      sampling?: {
+        held_slots?: number[];
+        selected_risks?: number[];
+        contact_coverage?: { status: string };
+      };
+    };
+    interaction_quality?: {
+      source_review?: {
+        warnings?: { code: string; frames: number[]; selected: number[] }[];
+      };
+    };
   };
 };
+// A rejected proposal alone says nothing about the track that was shipped.
+export function propTrackReview(result: NonNullable<EventData['result']>, media: Media) {
+  const order = result.stage.source_indices;
+  const kin = media.measurements.kinematic_reconstruction;
+  const audit = kin?.fallback_audit;
+  if (
+    result.verdict !== 'PASS_DUAL_TRACK' || result.dual_tracks_playable === false ||
+    !order.length || media.tracks.prop?.length !== order.length ||
+    media.tracks.actor?.length !== order.length ||
+    kin?.delivered_prop_mode !== 'sam_fallback' ||
+    audit?.fallback_reason === 'in_place_no_kinematics'
+  ) return null;
+
+  const frames = new Set([
+    ...(audit?.bridged_low_obs_frames ?? []),
+    ...(audit?.oom_frames ?? []),
+    ...(audit?.appearance_error_frames ?? []),
+  ]);
+  const slot = order.findIndex((index) => frames.has(index));
+  return { frames: [...frames].sort((a, b) => a - b), slot: slot < 0 ? null : slot };
+}
+
 export type Recent = {
   items: { id: string; title: string; state: string }[];
   offline: boolean;
@@ -289,6 +347,7 @@ export function normalizeEventSpec(
     ground: draft.ground ?? null,
     sample: draft.sample ?? null,
   };
+  if (draft.interaction) spec.interaction = draft.interaction;
   if (draft.amount_y && draft.amount_y !== 0) spec.amount_y = draft.amount_y;
   if (draft.axis && draft.axis !== 'vertical') spec.axis = draft.axis;
   if (draft.tip_inset && draft.tip_inset !== 0) spec.tip_inset = draft.tip_inset;

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Settings2, History } from 'lucide-react';
 import { motionRequest } from '../sprite-generator/open-motion-model';
+import { InteractionTiming } from './interaction-timing';
 import {
   MotionModelSettings,
   type MotionConfiguration,
@@ -132,7 +133,17 @@ function InitialPair({
         {['hinge_swing', 'rotate_2d'].includes(draft.motion) && (
           <> · 转轴 ({preview.pivot.join(', ')})</>
         )}
+        {preview.target_end && <> · 受力点终位 ({preview.target_end.join(', ')})</>}
+        {preview.target_fixed && <> · 受力点在固定底座</>}
       </p>
+      {preview.orientation && (
+        <small>
+          {preview.orientation.status === 'checked'
+            ? '已核对施力措辞与运动方向。'
+            : '方向未判定，请核对受力部件和施力措辞。'}
+          模型输入为意图与首末图，中途接触时机未指定。
+        </small>
+      )}
       <small>
         地面 y={preview.ground} · 角色偏移 ({preview.offsets[0].join(', ')}) ·
         物件偏移 ({preview.offsets[1].join(', ')})
@@ -143,6 +154,7 @@ function InitialPair({
 
 export function EventWorkspace() {
   const [draft, setDraft] = useState<Draft>(initial);
+  const [editMoving, setEditMoving] = useState(false);
   const [colorInput, setColorInput] = useState(() =>
     formatApprovedColors(initial.approved_new_colors),
   );
@@ -202,9 +214,6 @@ export function EventWorkspace() {
     setDraft((prev) => ({
       ...prev,
       ...values,
-      ...(values.prop && prev.moving && values.moving === undefined
-        ? { moving: values.prop.box }
-        : {}),
     }));
   }
   async function run(fn: () => Promise<void>) {
@@ -243,6 +252,7 @@ export function EventWorkspace() {
     );
   }
   function keep(row: EventData) {
+    setEditMoving(false);
     setEvent(row);
     setDraft(row.spec);
     setColorInput(formatApprovedColors(row.spec.approved_new_colors));
@@ -394,12 +404,18 @@ export function EventWorkspace() {
     }
   }
   function card(role: Role) {
+    const moving = role === 'prop' && editMoving ? draft.moving : null;
     return (
       <Reference
         key={role}
         role={role}
         art={art[role]}
-        binding={draft[role] || undefined}
+        binding={
+          moving && draft.prop
+            ? { ...draft.prop, box: moving, part: null }
+            : draft[role] || undefined
+        }
+        otherBox={role === 'prop' ? (moving ? draft.prop?.box : draft.moving) : null}
         locked={locked}
         allowBox={role === 'terminal' && draft.motion !== 'in_place'}
         onError={setError}
@@ -407,7 +423,10 @@ export function EventWorkspace() {
         onCancel={() => setBusy(false)}
         onSelect={(next) => {
           setBusy(false);
-          if (role === 'prop') setColorInput('');
+          if (role === 'prop') {
+            setColorInput('');
+            setEditMoving(false);
+          }
           setArt((prev) => ({
             ...prev,
             [role]: next,
@@ -429,7 +448,7 @@ export function EventWorkspace() {
               : {}),
           });
         }}
-        onBox={(value) => edit({ [role]: value })}
+        onBox={(value) => edit(moving ? { moving: value.box } : { [role]: value })}
       />
     );
   }
@@ -552,6 +571,15 @@ export function EventWorkspace() {
               {complete && !locked && (
                 <small>拖动框调整位置，框外拖动或按住 Shift 重画部件框。</small>
               )}
+              {draft.moving && draft.prop && (
+                <div className="ev-actions">
+                  <button className="wb-button" disabled={locked} aria-pressed={!editMoving}
+                    onClick={() => setEditMoving(false)}>受力框 ({draft.prop.box.join(', ')})</button>
+                  <button className="wb-button" disabled={locked} aria-pressed={editMoving}
+                    onClick={() => setEditMoving(true)}>运动体框 ({draft.moving.join(', ')})</button>
+                  <small>实线为当前编辑框，虚线框保持不变。</small>
+                </div>
+              )}
               <label className="ev-intent">
                 <span>
                   交互意图
@@ -570,6 +598,7 @@ export function EventWorkspace() {
                   onChange={(e) => edit({ intent: e.target.value })}
                 />
               </label>
+              {!draft.sample && <InteractionTiming draft={draft} locked={locked} edit={edit} />}
               {recent?.samples.length && !event ? (
                 <label>
                   归档样例
@@ -730,13 +759,12 @@ export function EventWorkspace() {
                           type="checkbox"
                           checked={!!draft.moving}
                           disabled={!draft.prop}
-                          onChange={(e) =>
-                            edit({
-                              moving: e.target.checked ? draft.prop!.box : null,
-                            })
-                          }
+                          onChange={(e) => {
+                            setEditMoving(false);
+                            edit({ moving: e.target.checked ? draft.prop!.box : null });
+                          }}
                         />{' '}
-                        仅移动框选物件部件
+                        单独设置运动体框（初始复制受力框）
                       </label>
                       <label>
                         <input
@@ -872,6 +900,7 @@ export function EventWorkspace() {
                           spec: event.spec,
                           generation: event.request.generation,
                           orientation: event.request.orientation,
+                          constraints: event.preview.valid ? event.preview.constraints : undefined,
                           request: event.request.conditions,
                         },
                         null,

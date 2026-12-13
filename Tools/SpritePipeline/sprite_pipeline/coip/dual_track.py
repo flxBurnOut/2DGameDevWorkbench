@@ -549,12 +549,22 @@ class EntityPalettes:
                                   for owner,image in (("actor",delivered.actor),("prop",delivered.prop))}}
 
 
+def alpha_sweep(frames):
+    """Union of occupied cells over the specified stream, before any GIF quantization."""
+    mask = visible_mask(frames[0])
+    for frame in frames[1:]:
+        mask = ImageChops.lighter(mask, visible_mask(frame))
+    return mask
+
+
 def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Sequence[Image.Image],
                        independent_terminal: Image.Image, *, native_size: Size, source_indices: Sequence[int],
                        pts_seconds: Sequence[float], fps: float, ground_y: int,
                        actor_origins: tuple[tuple[int,int], tuple[int,int]], sweep: Image.Image,
                        verdict: Literal["PASS_DUAL_TRACK","FALLBACK_MERGED"],
                        raw_comparator: Sequence[Image.Image] | None = None,
+                       clean_native_sweep: Image.Image | None = None,
+                       color_focus=None,
                        merged_source: Literal[
                            "recomposited_dual_tracks",
                            "purified_merged_fallback",
@@ -604,7 +614,24 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
         if raw_comparator is not None:
             role_streams.append(("raw_observed", raw_comparator))
         for key,ims in role_streams:
-            files = write_sprite_files(pkg/key,(encode(im) for im in ims),fps)
+            priority = []
+            if key in ("merged", "prop") and color_focus is not None:
+                # Reserve the terminal colors first, then transient highlights on this track.
+                import numpy as np
+                stream = merged if key == "merged" else [row.prop for row in tracks]
+                for pic in reversed(stream):
+                    rgba = np.asarray(pic)
+                    active = color_focus & (rgba[..., 3] > 0)
+                    colors, counts = np.unique(rgba[active, :3], axis=0, return_counts=True)
+                    for i in np.argsort(-counts):
+                        color = tuple(map(int, colors[i]))
+                        if color not in priority:
+                            priority.append(color)
+                        if len(priority) == 32:
+                            break
+                    if len(priority) == 32:
+                        break
+            files = write_sprite_files(pkg/key,(encode(im) for im in ims),fps, priority_colors=priority)
             playback = dict(format="coip-role-playback-v1",role=key,width=size[0],height=size[1],fps=fps,**files)
             path = pkg/key/"manifest.json"
             path.write_text(json.dumps(playback,indent=2,allow_nan=False)+"\n",encoding="utf8")
@@ -624,11 +651,28 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
                      actor_delta=[v-u for u,v in zip(start,end,strict=True)],fps=fps,
                      source_indices=list(source_indices),pts_seconds=list(pts_seconds),
                      sweep=FileRef.capture(pkg,pkg/"sweep.png").model_dump())
+        if clean_native_sweep is not None:
+            # Keep the original registered observation intact for older consumers.
+            regions = {"observed": "sweep"}
+            for key, mask in (("clean_native", clean_native_sweep), ("playback", alpha_sweep(merged))):
+                file = pkg / f"sweep-{key}.png"
+                _binary(mask, size).save(file)
+                regions[key] = FileRef.capture(pkg, file).model_dump()
+            stage["sweep_regions"] = regions
         (pkg/"stage.json").write_text(json.dumps(stage,indent=2,allow_nan=False)+"\n",encoding="utf8")
         manifest = dict(format="coip-dual-track-v1",verdict=verdict,F_A=playbacks["actor"],F_P=playbacks["prop"],
                         merged_comparator=playbacks["merged"],uncertainty=masks,
                         P_S1=FileRef.capture(pkg,pkg/"prop-terminal.png").model_dump(),
                         S=FileRef.capture(pkg,pkg/"stage.json").model_dump(),applied_to_measured_tracks=False)
+        def status(role):
+            if verdict == "PASS_DUAL_TRACK":
+                return "playable"
+            if any(getattr(layer, role).getchannel("A").getbbox() for layer in tracks):
+                return "diagnostic_only"
+            return "empty_placeholder"
+        manifest.update(dual_tracks_playable=verdict == "PASS_DUAL_TRACK",
+                        actor_track_status=status("actor"), prop_track_status=status("prop"),
+                        uncertainty_semantics="ownership_audit_only", terminal_requires_actor_restore=True)
         if raw_comparator is not None:
             manifest["raw_observed_comparator"] = playbacks["raw_observed"]
         if merged_source is not None:

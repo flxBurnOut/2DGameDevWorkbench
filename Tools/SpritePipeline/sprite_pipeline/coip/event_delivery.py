@@ -21,6 +21,8 @@ from .event_sampling import sample_branch
 from .hinge_contact import track_layers
 from .hinge_rig import visible_interval
 from .interaction_quality import change_support, inspect_sequence, quality_report, source_diagnostics
+from .interruption.observer import InterruptionObserver
+from .interruption.markers import registered_frame
 from .quality_metrics import validate_clock
 from .render_quality import handoff
 from .kinematic_recovery import purify_merged_sequence, run_kinematic_recovery
@@ -280,6 +282,8 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
     delivered_tracks = tracks
     reasons = list(base_reasons) + list(legacy_gate_reasons)
     recovery = None
+    monitor = (InterruptionObserver() if (kin.get("interaction") or {}).get("interruption") is not None
+               else None)
     if tracking:
         recovery = run_kinematic_recovery(
             hd_frames,
@@ -295,6 +299,7 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             surface_reference=anchors.get("surface-reference"),
             kinematics=kinematics,
             pts_seconds=pts,
+            on_candidates=monitor,
             base_background=tuple(matte["background"]),
             base_tolerance=matte["tolerance"],
         )
@@ -459,10 +464,46 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             "actor": [v.actor for v in delivered_tracks], "prop": [v.prop for v in delivered_tracks],
             "merged": merged_native}, anchors, list(indices), dual=verdict == PASS)
         quality["dimensions"]["engineering"] = "readback_pass"
+        if monitor is not None:
+            diagnostic = monitor.report(
+                hd_frames, alignment.l1_shift_xy_px, a0, p0, kin, pts, sampling,
+                kinematic_audit["delivered_prop_mode"], delivered_tracks)
+            questions = [diagnostic.get("slot_question"), diagnostic["synchronization"].get("question")]
+            diagnostic["reading_sha256"] = {
+                str(q["frame"]): frames[q["frame"]].sha256 for q in questions if q}
+            quality["interruption"] = diagnostic
         (folder.parent / "delivery.zip").replace(root / "delivery.zip")
     return dict(accounts=accounts, reasons=reasons, registration=list(alignment.l1_shift_xy_px),
                 source="sam-auto-subparts" if tracking else "merged-only",
                 kinematic_reconstruction=kinematic_audit, interaction_quality=quality)
+
+
+def reading_frames(root, report, size):
+    """Load up to two hash-pinned native readings, even outside the playback slots.
+
+    Raw source media stays local. Missing or changed originals cannot be
+    substituted with a fitted pose, a nearby frame or a repaired image.
+    """
+    readings = {}
+    if not report or report.get("sensor") != "light_glove_red_marker_v1":
+        return readings
+    for question in (report.get("slot_question"), report.get("synchronization", {}).get("question")):
+        if not question:
+            continue
+        index = str(question["frame"])
+        digest = report.get("reading_sha256", {}).get(index)
+        if not digest or index in readings:
+            continue
+        try:
+            ref = FileRef(path=f"coip-media/{digest}.png", sha256=digest)
+            with Image.open(BytesIO(ref.read_bytes(root))) as frame:
+                image = registered_frame(frame, tuple(size), report["registration"])
+            buf = BytesIO()
+            image.save(buf, format="PNG")
+            readings[index] = base64.b64encode(buf.getvalue()).decode("ascii")
+        except (OSError, ValueError):
+            continue
+    return readings
 
 
 def file_descriptor(path, key):

@@ -2,6 +2,7 @@
 /* oxlint-disable next/no-img-element -- All playback planes use the same native transparent grid. */
 import { useEffect, useState, useRef } from 'react';
 import { interactionClock } from '@/features/interaction-preview/model.mjs';
+import { InterruptionReview } from './interruption-review';
 import {
   downloadEvent,
   eventCall,
@@ -224,6 +225,14 @@ export function Playback({
           s
         </span>
       </div>
+      <InterruptionReview
+        report={media.measurements.interaction_quality?.interruption}
+        readings={media.reading_frames}
+        width={width}
+        order={order}
+        slot={frame}
+        seek={seek}
+      />
       {(!fallback || hasRawObserved) && (
         <div className="ev-actions">
           {!fallback && (

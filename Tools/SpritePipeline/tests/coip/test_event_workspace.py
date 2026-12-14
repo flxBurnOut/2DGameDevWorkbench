@@ -65,6 +65,13 @@ def test_timing_roundtrip_and_wire(workspace):
     base = workspace.handle(Command(operation="preview", spec=data))
     legacy = EventSpec.model_validate(dict(data, interaction=policy)).model_dump(mode="json")
     assert "contact_first" not in legacy["interaction"]
+    assert "interruption" not in legacy["interaction"]
+    diagnostic = dict(data, interaction=dict(policy, interruption={"physics_hz": 120}))
+    observed = workspace.handle(Command(operation="preview", spec=diagnostic))
+    assert observed["kinematics"]["interaction"]["interruption"]["physics_hz"] == 120
+    assert not observed["constraints"]["interruption"]["references_ready"]
+    assert observed["constraints"]["timing_cue"] == ""
+    assert observed["start"] == base["start"] and observed["end"] == base["end"]
     for index, send in enumerate((False, True), 1):
         spec = dict(data, interaction=dict(policy, send_timing=send, contact_first=True))
         preview = workspace.handle(Command(operation="preview", spec=spec))

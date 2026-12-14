@@ -366,7 +366,15 @@ try {
       { terminal_requires_actor_restore: false }]) {
     assert.notEqual((await inspectCapabilities({ ...explicit, ...bad }))?.status, 'material');
   }
+  const diagnostic = { version: 1, mode: 'shadow', status: 'experimental', source_indices: [0],
+    applied_to_measured_tracks: false, applied_to_playback: false, synchronization: { action: 'review' } };
+  const withDiagnostic = (fields) => ({ interaction_quality: { applied_to_measured_tracks: false,
+    interruption: { ...diagnostic, ...fields } } });
+  assert.equal((await inspectCapabilities(explicit, withDiagnostic({}))).status, 'material');
   for (const patch of [{ interaction_quality: { applied_to_measured_tracks: true } },
+      withDiagnostic({ source_indices: [2] }), withDiagnostic({ applied_to_playback: true }),
+      withDiagnostic({ synchronization: { action: 'direct' } }),
+      withDiagnostic({ replay: { source_indices: [3] } }),
       { interaction_quality: { applied_to_measured_tracks: false, source_indices: [99] } },
       { kinematic_reconstruction: { applied_to_measured_tracks: false, package_verdict: 'FALLBACK_MERGED' } }]) {
     assert.notEqual((await inspectCapabilities(explicit, patch))?.status, 'material');

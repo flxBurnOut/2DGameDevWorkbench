@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createTestViteServer as createServer } from '../helpers/vite-server.mjs';
 
 const server = await createServer({
@@ -87,6 +89,45 @@ try {
     assert.deepEqual(propTrackReview(result, media), { frames: [], slot: null });
   });
   const { validateEvent } = await import('../../lib/workbench/interaction-event-contract.mjs');
+  test('interruption reports compare hypothetical switches without changing the playback clock', async () => {
+    const { InterruptionReview } = await server.ssrLoadModule('/components/interaction-event/interruption-review.tsx');
+    const { InteractionTiming } = await server.ssrLoadModule('/components/interaction-event/interaction-timing.tsx');
+    const order = [0, 3, 7, 10, 14, 17, 21, 24];
+    const plan = { issue_slot: 5, indices: [0, 3, 7, 10, 11, 17, 21, 24],
+      worst_lag_ms: '125', physics_tick: 75, peak_jump_mpx: 12000 };
+    const report = {
+      status: 'experimental', mode: 'shadow', applied_to_measured_tracks: false,
+      applied_to_playback: false, source_indices: order, decision: 'yes', threshold_mpx: 7500,
+      native_range: [9, 12], slot_range: [3, 4], prefix_mpx: Array(25).fill([6000, 9000]),
+      witnesses: { slot: { through: 11, lower_mpx: 6000, upper_mpx: 9000 } },
+      synchronization: { action: 'ask', question: {
+        frame: 9, comparator: '>=', cut_mpx: 6500, strict_error_mpx: 1500, yes: plan, no: { ...plan, indices: order },
+      } },
+    };
+    const render = (value) => renderToStaticMarkup(createElement(InterruptionReview, {
+      report: value, order, width: 128, slot: 4, readings: { 9: 'dGVzdA==' },
+      seek: () => assert.fail('render must not seek'),
+    }));
+    assert.equal(render(undefined), '');
+    const view = render(report);
+    assert.match(view, /原帧不可用/);
+    assert.match(render({ ...report, replay: { evidence: { position_mpx: [82000] } } }), /配准后的原帧 #9/);
+    for (const label of ['仅供作者复核', '同一条物件轨迹', '6.5 px', '小于 1.5 px',
+      '原帧 #14 改为 #11', '沿用当前选帧', '假设已达到', '假设未达到']) {
+      assert.ok(view.includes(label), label);
+    }
+    assert.match(render({ ...report, applied_to_playback: true }), /交付不一致/);
+    assert.match(render({ ...report, source_indices: [1] }), /交付不一致/);
+    assert.match(render({ ...report, decision: 'unavailable',
+      synchronization: { action: 'review', reason: 'merged_only' } }), /合体播放无法验证/);
+    const timing = renderToStaticMarkup(createElement(InteractionTiming, {
+      draft: { ...initial, interaction: { version: 1, contact: [0.2, 0.8], interruption: {} } },
+      locked: true, edit: () => assert.fail('render must not edit'),
+    }));
+    assert.match(timing, /中断时的开关同步诊断/);
+    assert.match(timing, /物理更新频率/);
+    assert.match(timing, /disabled/);
+  });
   test('event freeze explains missing input and geometry errors without blocking on contact distance', () => {
     const actor = { sha256: 'a'.repeat(64) };
     const prop = { sha256: 'b'.repeat(64) };
@@ -231,11 +272,15 @@ try {
       const timing = {
         version: 1, contact: [0.25, 0.75], response: [0.3, 0.6], max_delay_ms: 300,
         sampling: 'events', solver: 'joint', send_timing: false, contact_first: true, enhancements: ['temporal'],
+        interruption: { physics_hz: 120, max_lag_ms: 125, fault_budget: 1, hand_error_mpx: 1000 },
       };
       const timed = normalizeEventSpec({ ...normalized, interaction: timing });
       assert.deepEqual(timed.interaction, timing);
       assert.deepEqual(validateEvent({ operation: 'preview', spec: timed }), []);
       for (const change of [{ contact: [0.4, 0.2] }, { response: [0, 0.1] },
+        { interruption: { physics_hz: 7 } }, { interruption: { fault_budget: 3 } },
+        { interruption: { auto_apply: true } }, { interruption: { hand_error_mpx: -1 } },
+        { interruption: { gap_error_mpx: 1.5 } }, { interruption: { answer_error_mpx: false } },
         { enhancements: ['temporal', 'temporal'] }, { solver: 'invalid' }, { version: 2 }, { contact_first: 1 }]) {
         assert.ok(validateEvent({ operation: 'preview', spec: {
           ...normalized, interaction: { ...timing, ...change },

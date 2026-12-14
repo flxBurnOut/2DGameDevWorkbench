@@ -16,7 +16,7 @@ from pydantic import Field, StrictBool, StrictInt, ValidationError
 from ..errors import ConflictError, NotFoundError, ValidationHarnessError
 from ..jsonio import atomic_write_json, inside, read_json, sha256_file, windows_io_path
 from . import event_video as video
-from .event_delivery import inspect_delivery, publish
+from .event_delivery import inspect_delivery, publish, reading_frames
 from .event_stage import EventSpec, Input, References, stage_images, stage_preview
 from .ledger import LedgerConflict
 
@@ -290,8 +290,12 @@ class Events:
         if op == "playback":
             row = self.record(identity)
             path = self.file(row,"package")
-            _, _, media = inspect_delivery(path, playback=True)
-            return dict(**media, measurements=read_json(self.file(row,"measurements")))
+            contract, _, media = inspect_delivery(path, playback=True)
+            measurements = read_json(self.file(row, "measurements"))
+            report = (measurements.get("interaction_quality") or {}).get("interruption")
+            if report and not row.get("fixture"):
+                media["reading_frames"] = reading_frames(path.parent, report, contract["stage"]["size"])
+            return dict(**media, measurements=measurements)
         with self.service.store.global_lock("event-"+identity, timeout_seconds=2):
             previous = self.record(identity) if (folder/"event.json").exists() else None
             if cmd.revision != (previous["revision"] if previous else 0):

@@ -114,6 +114,7 @@ logs/
 /docs/*
 !/docs/README.md
 !/docs/coip-evidence.md
+!/docs/coip-interruption.md
 !/docs/agent-clients.md
 !/docs/agent-preview-follow.md
 !/docs/architecture.md

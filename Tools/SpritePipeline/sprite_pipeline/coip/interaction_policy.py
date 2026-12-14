@@ -22,6 +22,17 @@ def window_indices(window, pts):
             if start * span <= Decimal(str(t)) - origin <= stop * span]
 
 
+class InterruptionPolicy(Contract):
+    """Opt in to a read-only, one-way, half-travel switch diagnostic."""
+
+    fault_budget: Annotated[StrictInt, Field(ge=0, le=2)] = 1
+    hand_error_mpx: Annotated[StrictInt, Field(ge=0, le=100_000)] = 1000
+    gap_error_mpx: Annotated[StrictInt, Field(ge=0, le=100_000)] = 0
+    answer_error_mpx: Annotated[StrictInt, Field(ge=0, le=100_000)] = 0
+    physics_hz: Annotated[StrictInt, Field(ge=8, le=1000)] = 60
+    max_lag_ms: Annotated[StrictInt, Field(ge=0, le=1000)] = 125
+
+
 class InteractionPolicy(Contract):
     version: Literal[1]
     contact: tuple[Fraction, Fraction]
@@ -30,6 +41,7 @@ class InteractionPolicy(Contract):
     reversible: StrictBool = False
     send_timing: StrictBool = False
     contact_first: StrictBool | None = None
+    interruption: InterruptionPolicy | None = None
     sampling: Literal["uniform", "events"] = "uniform"
     solver: Literal["baseline", "joint"] = "baseline"
     grip: Literal["actor_front", "wrapped"] = "actor_front"
@@ -40,6 +52,8 @@ class InteractionPolicy(Contract):
         result = handler(self)
         if self.contact_first is None:
             result.pop("contact_first", None)
+        if self.interruption is None:
+            result.pop("interruption", None)
         return result
 
     @field_validator("version", mode="before")

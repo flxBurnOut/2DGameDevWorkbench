@@ -5,7 +5,7 @@ Read-only with respect to Pre_Calibration and Post_L1 measured tracks; every res
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import ceil, cos, radians, sin
 from typing import Any, Literal
@@ -32,6 +32,7 @@ RGB = tuple[int, int, int]
 Size = tuple[int, int]
 MotionKind = Literal["translate", "rotate_2d", "hinge_swing", "in_place"]
 AxisKind = Literal["vertical", "horizontal"]
+CandidateObserver = Callable[[Sequence[Observation], Sequence[Image.Image]], None]
 
 
 # ---------------------------------------------------------------------------
@@ -1295,6 +1296,7 @@ def reconstruct_kinematic_prop(
     grip_reference: Image.Image | None = None,
     connected_raster: bool = False,
     pts_seconds: Sequence[float] | None = None,
+    on_candidates: CandidateObserver | None = None,
 ) -> KinematicPropResult:
     """Module B (COIP-01): Parametric non-modal prop reconstruction with whole-sequence honest fallback.
 
@@ -1497,6 +1499,8 @@ def reconstruct_kinematic_prop(
 
         path = _viterbi_1d(costs, smooth_w=0.01, mono_penalty=0.02)
 
+    if on_candidates is not None:
+        on_candidates(registered, cands)
     joint_search = dict(enabled=False)
     grip = None
     if grip_reference is not None:
@@ -2648,6 +2652,7 @@ def run_kinematic_recovery(
     tau_max: float = 0.12,
     palette_tolerance: float = 32.0,
     pts_seconds: Sequence[float] | None = None,
+    on_candidates: CandidateObserver | None = None,
 ) -> dict[str, Any]:
     """Run full COIP v2 recovery (Module A -> Module B -> Pre-Quant Audit -> Module C).
 
@@ -2749,6 +2754,7 @@ def run_kinematic_recovery(
         grip_reference=kin.get("grip_reference"),
         connected_raster=bool(options.get("raster")),
         pts_seconds=pts_seconds,
+        on_candidates=on_candidates,
     )
 
     # Never use recovered material to infer a grasp, a motion parameter or measured

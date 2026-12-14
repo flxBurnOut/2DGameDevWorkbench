@@ -19,6 +19,7 @@ from ..jsonio import inside, read_json, sha256_file
 from . import prop_kinematics as motion
 from .gates import check_contact, palette
 from .interaction_policy import InteractionPolicy
+from .interruption.markers import preview as interruption_preview
 from .orientation import ForceGeometry, check_wording
 from .prompt_compiler import Primitive
 from .stage_ops import compose_stage, merge_layers, place_on_canvas, visible_mask
@@ -508,6 +509,9 @@ def stage_preview(refs, spec):
                 contact_timing=spec.interaction.model_dump(mode="json"),
                 prompt="intent_with_timing" if spec.interaction.send_timing else "literal_intent",
                 timing_cue=spec.interaction.cue(), native_trajectory_control=False)
+            if spec.interaction.interruption is not None:
+                data["constraints"]["interruption"] = interruption_preview(
+                    images["actor-start"], images["prop-start"], data["kinematics"])
             if spec.interaction.contact_first:
                 data["constraints"]["contact_order"] = dict(
                     sequence=["approach", "contact", "response"],

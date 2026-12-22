@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
 import { mkdtemp, mkdir, readFile, writeFile, cp, access } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -12,11 +13,59 @@ const python = process.env.WORKBENCH_TEST_PYTHON || path.join(root, 'Tools/Sprit
 await mkdir('work', { recursive: true });
 const dir = await mkdtemp(path.join(root, 'work/engineering-test-'));
 const fixtures = path.join(dir, 'fixtures');
-await mkdir(fixtures);
+const isolatedHome = path.join(dir, 'isolated-home');
+const xdgConfig = path.join(dir, 'xdg-config');
+const xdgCache = path.join(dir, 'xdg-cache');
+const spDataDir = path.join(dir, 'sprite-pipeline-data');
+const spExportsDir = path.join(dir, 'sprite-pipeline-exports');
+await Promise.all([
+  mkdir(fixtures),
+  mkdir(isolatedHome, { recursive: true }),
+  mkdir(xdgConfig, { recursive: true }),
+  mkdir(xdgCache, { recursive: true }),
+  mkdir(spDataDir, { recursive: true }),
+  mkdir(spExportsDir, { recursive: true }),
+]);
+const STRIPPED_CREDENTIAL_VARS = new Set([
+  'PIXELLAB_API_KEY',
+  'TOKENHUB_API_KEY',
+  'VIDU_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'FAL_KEY',
+  'REPLICATE_API_TOKEN',
+  'HF_TOKEN',
+  'HUGGING_FACE_HUB_TOKEN',
+]);
+function buildOfflineEnv(extra = {}) {
+  const clean = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!STRIPPED_CREDENTIAL_VARS.has(key) && value !== undefined) clean[key] = value;
+  }
+  return {
+    ...clean,
+    HOME: isolatedHome,
+    XDG_CONFIG_HOME: xdgConfig,
+    XDG_CACHE_HOME: xdgCache,
+    GRADIO_ANALYTICS_ENABLED: 'False',
+    HF_HUB_DISABLE_TELEMETRY: '1',
+    HF_HUB_OFFLINE: '1',
+    TRANSFORMERS_OFFLINE: '1',
+    FORGE_COIP_OFFLINE: '1',
+    SPRITE_PIPELINE_IMPORT_USER_ASSETS: '0',
+    SPRITE_PIPELINE_IMPORT_USER_CREDENTIALS: '0',
+    SPRITE_PIPELINE_DATA_DIR: spDataDir,
+    SPRITE_PIPELINE_EXPORTS_DIR: spExportsDir,
+    WORKBENCH_TEST_RUN: process.env.WORKBENCH_TEST_RUN || 'engineering-acceptance',
+    ...extra,
+  };
+}
 const hash = (data) => createHash('sha256').update(data).digest('hex');
 async function run(command, args, env = {}) {
   return await new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: root, windowsHide: true, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd: root, windowsHide: true, env: buildOfflineEnv(env), stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', (c) => { output += c; });
     child.stderr.on('data', (c) => { output += c; });
@@ -67,10 +116,36 @@ console.log(await run(python, ['-X', 'utf8', 'tests/game-engineering/test_stagin
 const stage = `${skill}/scripts/stage_assets.py`;
 const spriteOut = path.join(dir, 'sprite');
 await run(python, ['-X', 'utf8', stage, 'sprite', path.join(fixtures, 'sprite.json'), '--output', spriteOut, '--resource-root', 'Assets/Hero']);
-const report = { staging: 'passed', discovery: 'passed', engine: 'not-run', directory: dir, fixturesOnly: true, paidCalls: 0 };
+const requireGodot = process.env.REQUIRE_GODOT_47 === '1' || process.env.REQUIRE_GODOT_47 === 'true';
+const report = {
+  staging: 'passed',
+  discovery: 'passed',
+  engine: 'not-run',
+  engineRequired: requireGodot,
+  directory: path.relative(root, dir),
+  fixturesOnly: true,
+  offlineIsolation: {
+    enforced: true,
+    forgeCoipOffline: '1',
+    gradioAnalyticsEnabled: 'False',
+    hfHubDisableTelemetry: '1',
+    isolatedHome: true,
+    credentialImportDisabled: true,
+    paidCallsMeasured: false,
+  },
+};
 const godot = process.env.GODOT_47_BIN;
 if (godot) {
-  const version = (await run(godot, ['--version'])).trim();
+  const godotEnv = {};
+  if (process.platform === 'darwin') {
+    // Keep editor state in the fixture and use the system PEM without login Keychain access.
+    await access('/etc/ssl/cert.pem', fsConstants.R_OK);
+    godotEnv.HOME = path.join(dir, 'godot-home');
+    const settings = path.join(godotEnv.HOME, 'Library', 'Application Support', 'Godot');
+    await mkdir(settings, { recursive: true });
+    await writeFile(path.join(settings, 'editor_settings-4.7.tres'), '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nnetwork/tls/editor_tls_certificates = "/etc/ssl/cert.pem"\n');
+  }
+  const version = (await run(godot, ['--version'], godotEnv)).trim();
   assert.match(version, /^4\.7\./, `Engine must be 4.7.x, got ${version}`);
   const project = path.join(dir, 'project');
   await mkdir(project);
@@ -78,17 +153,22 @@ if (godot) {
   await cp(`${skill}/assets/sprite_frames_merge.gd`, path.join(project, 'sprite_frames_merge.gd'));
   await cp('tests/game-engineering/probe.gd', path.join(project, 'probe.gd'));
   await writeFile(path.join(project, 'project.godot'), '[application]\nconfig/name="Forge engineering acceptance fixture"\nconfig/features=PackedStringArray("4.7", "GL Compatibility")\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n');
-  const imported = await run(godot, ['--headless', '--path', project, '--editor', '--import']);
+  if (process.platform === 'darwin') {
+    await writeFile(path.join(project, 'override.cfg'), '[network]\ntls/certificate_bundle_override="/etc/ssl/cert.pem"\n');
+  }
+  const imported = await run(godot, ['--headless', '--path', project, '--editor', '--import'], godotEnv);
   await writeFile(path.join(dir, 'godot-import.log'), imported);
   assert.doesNotMatch(imported, /SCRIPT ERROR|Parse Error|ERROR:/);
-  const played = await run(godot, ['--headless', '--path', project, '--script', 'res://probe.gd']);
+  const played = await run(godot, ['--headless', '--path', project, '--script', 'res://probe.gd'], godotEnv);
   await writeFile(path.join(dir, 'godot-runtime.log'), played);
   assert.doesNotMatch(played, /SCRIPT ERROR|Parse Error|ERROR:/);
   assert.match(played, /ENGINEERING_ENGINE_OK/);
   report.engine = 'passed'; report.godotVersion = version;
   console.log(played);
+} else if (requireGodot) {
+  throw new Error('REQUIRE_GODOT_47 is set, but GODOT_47_BIN is unset. Refusing to silently skip Godot 4.7 validation.');
 } else {
   console.log('SKIP Godot runtime: set GODOT_47_BIN to a Godot 4.7.x executable. Staging success is not engine validation.');
 }
 await writeFile(path.join(dir, 'report.json'), JSON.stringify(report, null, 2));
-console.log(`Engineering acceptance: ${path.join(dir, 'report.json')}`);
+console.log(`Engineering acceptance: ${path.join(report.directory, 'report.json')}`);

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from unittest.mock import patch
 import zipfile
 
@@ -182,14 +183,65 @@ def test_package_preserves_irregular_order_alias_alpha_and_is_deterministic(tmp_
         build_godot_package(sheet, target, recipe, anchor_x=30, ground_y=60, facing='left')
 
 
+_STRIPPED_CREDENTIAL_VARS = frozenset({
+    'PIXELLAB_API_KEY',
+    'TOKENHUB_API_KEY',
+    'VIDU_API_KEY',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'FAL_KEY',
+    'REPLICATE_API_TOKEN',
+    'HF_TOKEN',
+    'HUGGING_FACE_HUB_TOKEN',
+})
+
+
+def _isolated_godot_env(tmp_path: Path, project: Path | None = None) -> dict[str, str]:
+    godot_home = tmp_path / 'godot-home'
+    godot_home.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_CREDENTIAL_VARS}
+    env.update({
+        'HOME': str(godot_home),
+        'GRADIO_ANALYTICS_ENABLED': 'False',
+        'HF_HUB_DISABLE_TELEMETRY': '1',
+        'HF_HUB_OFFLINE': '1',
+        'TRANSFORMERS_OFFLINE': '1',
+        'FORGE_COIP_OFFLINE': '1',
+        'SPRITE_PIPELINE_IMPORT_USER_CREDENTIALS': '0',
+        'SPRITE_PIPELINE_IMPORT_USER_ASSETS': '0',
+    })
+    if sys.platform == 'darwin':
+        cert_pem = Path('/etc/ssl/cert.pem')
+        assert os.access(cert_pem, os.R_OK), f'macOS TLS bundle must be readable: {cert_pem}'
+        settings = godot_home / 'Library' / 'Application Support' / 'Godot'
+        settings.mkdir(parents=True, exist_ok=True)
+        (settings / 'editor_settings-4.7.tres').write_text(
+            '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n'
+            'network/tls/editor_tls_certificates = "/etc/ssl/cert.pem"\n',
+            encoding='utf-8',
+        )
+        if project is not None:
+            (project / 'override.cfg').write_text(
+                '[network]\ntls/certificate_bundle_override="/etc/ssl/cert.pem"\n',
+                encoding='utf-8',
+            )
+    return env
+
+
 def test_package_import_and_playback_in_godot_47(tmp_path):
     godot = os.environ.get('GODOT_47_BIN')
+    require_godot = os.environ.get('REQUIRE_GODOT_47', '').strip().lower() in {'1', 'true'}
     if not godot:
+        if require_godot:
+            pytest.fail('REQUIRE_GODOT_47 is set, but GODOT_47_BIN is unset')
         pytest.skip('Set GODOT_47_BIN for real engine import/playback; static success is not engine validation')
-    version = subprocess.check_output([godot, '--version'], text=True).strip()
-    assert version.startswith('4.7.'), version
     project = tmp_path / 'project'
     project.mkdir()
+    godot_env = _isolated_godot_env(tmp_path, project)
+    version = subprocess.check_output([godot, '--version'], text=True, env=godot_env, timeout=30).strip()
+    assert version.startswith('4.7.'), version
     results = []
     for loop, candidate in ((False, 1), (True, 2)):
         _sheet, archive, _recipe, result = package_fixture(tmp_path, loop=loop, candidate_index=candidate)
@@ -205,7 +257,7 @@ def test_package_import_and_playback_in_godot_47(tmp_path):
     gd = gd.replace('ONCE', json.dumps(results[0]['scene_path'])).replace('REPEATING', json.dumps(results[1]['scene_path']))
     (project / 'probe.gd').write_text(gd, encoding='utf-8')
     for args in (['--editor', '--import'], ['--script', 'res://probe.gd']):
-        run = subprocess.run([godot, '--headless', '--path', str(project), *args], capture_output=True, text=True, encoding='utf-8', timeout=45)
+        run = subprocess.run([godot, '--headless', '--path', str(project), *args], capture_output=True, text=True, encoding='utf-8', env=godot_env, timeout=45)
         output = run.stdout + run.stderr
         assert run.returncode == 0 and 'ERROR:' not in output, output
     assert 'SPRITE_GODOT_PACKAGE_OK' in output
@@ -227,6 +279,7 @@ def test_exported_artwork_reopens_through_gradio_and_review_without_reapproval(a
     old_sheet = service.settings.resolve_record_path(service.get_job(job_id).export.sheet_path)
     old_bytes = old_sheet.read_bytes()
     ui = build_ui(service=service)
+    assert ui.analytics_enabled is False
     state = SessionState(ui)
     try:
         render = next(fn for fn in ui.fns.values() if fn.name == 'apply')

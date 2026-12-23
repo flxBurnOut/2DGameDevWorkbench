@@ -52,6 +52,32 @@ def unavailable(indices, reason):
                 synchronization=dict(action="review", reason=reason))
 
 
+def clock_unsupported(
+    indices,
+    *,
+    pts=None,
+    hold_ticks=None,
+    base_hz=None,
+    total_ticks=None,
+):
+    """Gate non-1s or variable-hold clocks before invoking the legacy 1s observer (R2-M1).
+
+    Always returns `status="experimental"` + `unavailable(indices, "unsupported_clock")`
+    for compatibility with `asset-packages.mjs` and `client.ts`.
+    """
+    if hold_ticks is not None:
+        holds = list(hold_ticks)
+        if not holds or len(holds) != 8 or len(set(holds)) > 1:
+            return unavailable(indices, "unsupported_clock")
+        ticks = sum(holds) if total_ticks is None else int(total_ticks)
+        if base_hz is not None and ticks != int(base_hz):
+            return unavailable(indices, "unsupported_clock")
+    if pts is not None:
+        if len(pts) < 2 or abs((float(pts[-1]) - float(pts[0])) - 1.0) > 1e-3:
+            return unavailable(indices, "unsupported_clock")
+    return None
+
+
 def analyze(replay: Replay) -> dict:
     """Compute conditional diagnostics. No issue slot is a playback instruction."""
     data, policy, base = replay.evidence, replay.policy, replay.source_indices

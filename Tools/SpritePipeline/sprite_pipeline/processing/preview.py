@@ -33,12 +33,17 @@ def build_gif(
     *,
     loop: bool = True,
     priority_colors: Iterable[tuple[int, int, int]] = (),
+    hold_ticks: Iterable[int] | None = None,
+    base_hz: int | None = None,
 ) -> dict[str, object]:
     """Build an original-size or nearest-neighbour enlarged animated GIF.
 
     A shared deterministic 255-colour palette is calculated for all frames;
     palette index 255 is reserved for binary GIF transparency. Alpha values
     greater than zero remain visible because GIF has no partial-alpha support.
+    When `hold_ticks` is supplied, frame delays use exact cumulative round-half-up
+    centiseconds at `base_hz` (defaulting to `int(round(fps))`); when `None`,
+    legacy V2 scalar FPS timing is preserved bit-for-bit.
     """
 
     if fps <= 0:
@@ -60,10 +65,22 @@ def build_gif(
                                 for c in reserved):
         raise ValueError("GIF priority colors must be at most 32 RGB byte triples.")
     indexed = _to_shared_palette(loaded, reserved)
-    requested_duration_ms = 1000.0 / fps
-    # Round cumulative centiseconds, bounding total drift even at 8 / 12 / 24 FPS.
-    ticks = [round(i * max(1., 100. / fps)) for i in range(len(indexed) + 1)]
-    delays = [10 * (b-a) for a,b in zip(ticks, ticks[1:])]
+    if hold_ticks is not None:
+        holds = list(hold_ticks)
+        if len(holds) != len(indexed):
+            raise ValueError(f"hold_ticks length ({len(holds)}) must match frame count ({len(indexed)}).")
+        hz = base_hz if base_hz is not None else int(round(fps))
+        if type(hz) is not int or hz < 1:
+            raise ValueError("base_hz must be a positive integer when hold_ticks is specified.")
+        from ..coip.temporal_rd import build_gif_delays_ms
+
+        delays = build_gif_delays_ms(holds, base_hz=hz)
+        requested_duration_ms = 1000.0 * sum(holds) / (hz * len(indexed))
+    else:
+        requested_duration_ms = 1000.0 / fps
+        # Round cumulative centiseconds, bounding total drift even at 8 / 12 / 24 FPS.
+        ticks = [round(i * max(1., 100. / fps)) for i in range(len(indexed) + 1)]
+        delays = [10 * (b-a) for a,b in zip(ticks, ticks[1:])]
     duration_ms = delays[0]
     target = Path(output_path).expanduser()
     target.parent.mkdir(parents=True, exist_ok=True)

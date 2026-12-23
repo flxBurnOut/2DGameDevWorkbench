@@ -11,6 +11,8 @@ from ..jsonio import inside, read_json, sha256_file
 from . import vidu_cli
 from .backends.tokenhub_video import opaque_anchor, sprite_matte
 from .cli import recover_step, run_status
+from .conditioning import (RouteAResearchConditioningRequest, build_studio_plate_contract,
+                           compile_conditioning_prompt, compose_anchor_on_plate)
 from .ledger import ExperimentLedger
 
 
@@ -54,6 +56,24 @@ def _local_clip(root, anchors):
                     "-an","-c:v","libx264","-pix_fmt","yuv444p","-y",str(target)],
                    check=True, timeout=60, capture_output=True,
                    input=b"".join(im.convert("RGB").tobytes()*4 for im in images))
+    return target
+
+
+def _local_clip_plate(root, anchors, plate_contract, native_plate, *, fps: int = 8, duration: int = 2):
+    """A deterministic local studio-plate camera fixture rendered onto the single frozen plate."""
+    first, last = (anchors[key] for key in ("merged-start", "merged-end"))
+    scale = plate_contract.decode_transform.scale
+    images = [compose_anchor_on_plate(im, native_plate, scale=scale) for im in (first, last)]
+    half = max(1, (fps * duration) // 2)
+    rest = max(1, fps * duration - half)
+    target = root / "fixture-studio.mp4"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-s", f"{images[0].width}x{images[0].height}", "-framerate", str(fps), "-i", "pipe:0",
+         "-an", "-c:v", "libx264rgb", "-crf", "0", "-y", str(target)],
+        check=True, timeout=60, capture_output=True,
+        input=images[0].convert("RGB").tobytes() * half + images[1].convert("RGB").tobytes() * rest,
+    )
     return target
 
 
@@ -101,6 +121,86 @@ def prepare(root, identity, spec, anchors, preview, replay=None):
                 generation=result["generation"], conditions=step["conditions"], orientation=result["orientation"],
                 offline=result["offline_fixture"], max_paid_calls=0 if offline() else 1,
                 estimated_tokens=0 if offline() else 21875)
+
+
+def prepare_research(root, identity, request: RouteAResearchConditioningRequest, anchors, preview,
+                     *, fixture_video: Path | None = None, replay=None):
+    """Explicit versioned offline/research preparation entrypoint isolated from live HTTP/CLI."""
+    if not offline():
+        raise PermissionError("Route A research conditioning is restricted to FORGE_COIP_OFFLINE=1")
+    if not isinstance(request, RouteAResearchConditioningRequest):
+        request = RouteAResearchConditioningRequest.model_validate(request)
+    if request.research_offline is not True:
+        raise ValueError("Route A research conditioning requires research_offline=True")
+    spec = request.spec
+    opts = request.conditioning
+    ground_y = opts.ground_y if opts.ground_y is not None else preview["ground"]
+    if type(ground_y) is not int or not 0 <= ground_y <= spec.size[1]:
+        raise ValueError("ground_y must be an integer within 0..stage_height")
+    pair = preview["contact"]["closest_pair"]
+    target = tuple(pair[1]) if pair else None
+    compiled_prompt = compile_conditioning_prompt(
+        spec.intent,
+        spec.motion,
+        template=opts.prompt_template,
+        interaction=spec.interaction,
+        pivot=preview["pivot"],
+        axis=spec.axis,
+        amount=spec.amount,
+        target=target,
+        target_end=preview.get("target_end"),
+        max_chars=opts.max_prompt_chars,
+    )
+    profile = opts.to_profile()
+    plate_contract = None
+    native_plate = None
+    if opts.background_mode == "neutral_studio":
+        plate_contract, native_plate, _, _ = build_studio_plate_contract(
+            [anchors["merged-start"], anchors["merged-end"]],
+            ground_y=ground_y,
+            allow_palette_fallback=opts.allow_palette_fallback,
+            drift_bound=opts.drift_bound,
+            horizon_shift_px=opts.horizon_shift_px,
+            min_confidence=opts.min_confidence,
+        )
+    if fixture_video is not None:
+        clip = Path(fixture_video).resolve(strict=True)
+    elif replay is not None:
+        clip = Path(replay) / "clip.mp4"
+    elif plate_contract is not None:
+        clip = _local_clip_plate(root, anchors, plate_contract, native_plate, duration=opts.duration)
+    else:
+        clip = _local_clip(root, anchors)
+    first, last = root / "merged-start.png", root / "merged-end.png"
+    args = [
+        "--first", str(first), "--last", str(last), "--prompt=" + compiled_prompt,
+        "--duration", str(opts.duration), "--resolution", "540p", "--frames", "8", "--fps", "8",
+        "--research-offline", "--conditioning", profile.canonical_json(), "--ground-y", str(ground_y),
+        "--mock-video", str(clip),
+    ]
+    if opts.seed is not None:
+        args.extend(["--seed", str(opts.seed)])
+    if spec.interaction:
+        args.extend(["--interaction", spec.interaction.canonical_json()])
+    args.extend(_orientation_args(spec, anchors, preview))
+    result = execute(root, "preview", identity, args)
+    step, = result["steps"]
+    if step["state"] != "authorization_required":
+        raise ConflictError("作业已绑定另一份回执，请读取原任务")
+    return dict(
+        request_id=step["request_id"],
+        approval_token=step["approval_token"],
+        generation=result["generation"],
+        conditions=step["conditions"],
+        orientation=result["orientation"],
+        compiled_prompt=compiled_prompt,
+        conditioning=profile.model_dump(mode="json"),
+        ground_y=ground_y,
+        plate_contract=plate_contract.model_dump(mode="json") if plate_contract is not None else None,
+        offline=result["offline_fixture"],
+        max_paid_calls=0,
+        estimated_tokens=0,
+    )
 
 
 def current(root, identity):

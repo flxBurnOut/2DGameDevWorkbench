@@ -1,9 +1,20 @@
 """Bounded event selection on the actual, single playback branch."""
 from __future__ import annotations
 
+from fractions import Fraction
+from typing import Any, Sequence
+
 from .backends.tokenhub_video import resample_indices
 from .contact_order import order_risks
-from .interaction_policy import window_indices
+from .interaction_policy import cumulative_tick_boundaries, slot_boundaries_seconds, window_indices
+from .temporal_rd import (
+    DEFAULT_BASE_HZ,
+    RationalClock,
+    TemporalRDParams,
+    V2TemporalAdapter,
+    build_interval_distortion_tables,
+    solve_with_honest_fallback,
+)
 
 
 def choose_slots(pts, count, positions, events, risks, *, radius=1, strategy="S3",
@@ -120,7 +131,17 @@ def _part_edge(seq, i):
             and row["contact"]["status"] == "adjacent")
 
 
-def contact_coverage(window, pts, indices, fps, actual, source):
+def contact_coverage(
+    window,
+    pts,
+    indices,
+    fps,
+    actual,
+    source,
+    *,
+    hold_ticks: Sequence[int] | None = None,
+    base_hz: int | float | None = None,
+):
     """Keep planned, observable and displayed time separate. Never count a held slot twice."""
     native = window_indices(window, pts)
     witnessed = [i for i in native if _part_edge(actual, i) and _part_edge(source, i)]
@@ -128,10 +149,163 @@ def contact_coverage(window, pts, indices, fps, actual, source):
     retained = sorted({indices[j] for j in shown})
     status = ("unobservable" if not native else "no_part_evidence" if not witnessed else
               "sampling_loss" if not retained else "partial" if retained != witnessed else "covered")
-    return dict(window=list(window), planned=window_indices(window, range(len(indices))),
+    if hold_ticks is not None:
+        hz = float(base_hz if base_hz is not None else fps)
+        bounds = cumulative_tick_boundaries(hold_ticks)
+        total = bounds[-1]
+        intervals = slot_boundaries_seconds(hold_ticks, hz)
+        w0, w1 = float(window[0]) * total, float(window[1]) * total
+        planned = [
+            slot for slot, (a, b) in enumerate(zip(bounds, bounds[1:]))
+            if b > w0 and a < w1
+        ]
+        display = [
+            dict(slot=j, frame=indices[j], source_seconds=pts[indices[j]],
+                 seconds=intervals[j][0], ends=intervals[j][1],
+                 start_tick=bounds[j], end_tick=bounds[j + 1], hold_ticks=int(hold_ticks[j]))
+            for j in shown
+        ]
+    else:
+        planned = window_indices(window, range(len(indices)))
+        display = [
+            dict(slot=j, frame=indices[j], source_seconds=pts[indices[j]],
+                 seconds=j/fps, ends=(j+1)/fps)
+            for j in shown
+        ]
+    return dict(window=list(window), planned=planned,
                 native=native, witnessed=witnessed, retained=retained, status=status,
-                display=[dict(slot=j, frame=indices[j], source_seconds=pts[indices[j]],
-                              seconds=j/fps, ends=(j+1)/fps) for j in shown])
+                display=display)
+
+
+def sample_branch_rd(
+    clock: RationalClock,
+    frames_rgba,
+    source_obs,
+    actual_obs,
+    audit: dict[str, Any],
+    kin: dict[str, Any],
+    *,
+    k: int = 8,
+    total_ticks: int | None = None,
+    base_hz: int = DEFAULT_BASE_HZ,
+    params: TemporalRDParams | None = None,
+    v2_vetoes: Sequence[str] = (),
+    frame_eligible: Sequence[bool] | None = None,
+) -> dict[str, Any]:
+    """Opt-in Phase 2 constrained RD variable-hold sampling on the rational presentation clock."""
+    pts = list(clock.pts_floats)
+    ticks = total_ticks if total_ticks is not None else (48 if clock.duration_seconds > Fraction(3, 2) else 24)
+    rd_params = params if params is not None else (
+        TemporalRDParams.for_2s() if ticks >= 48 else TemporalRDParams.for_1s()
+    )
+    uniform = resample_indices(pts, k)
+
+    # Combine V2 parametric recovery frame exclusions monotonically into frame_eligible.
+    n = clock.num_frames
+    elig = [True] * n if frame_eligible is None else [bool(v) for v in frame_eligible]
+    risks: set[int] = set()
+    if actual_obs is not None:
+        risks.update(v["index"] for v in actual_obs.get("failures", ()))
+    if audit.get("delivered_prop_mode") == "parametric":
+        fb = audit.get("fallback_audit", {})
+        risks.update(fb.get("oom_frames", ()))
+        risks.update(fb.get("appearance_error_frames", ()))
+    for r in risks:
+        if 0 <= r < n:
+            elig[r] = False
+
+    tables = build_interval_distortion_tables(frames_rgba, clock, ticks)
+    dist = tables["pairwise_rgb_l1"]
+    tick_cost = tables["tick_rgb_l1"]
+
+    if source_obs is None:
+        # No SAM/part observations (e.g., merged-only fallback): solve merged RD with V2 vetoes preserved.
+        from .temporal_rd import TemporalTimeline
+
+        placeholder = TemporalTimeline(
+            clock=clock,
+            motion=str(kin.get("motion", "in_place")),
+            q=(0.0,) * n,
+            valid=(False,) * n,
+            contact_states=("unknown",) * n,
+            measured_contact_states=("unknown",) * n,
+            delivered_contact_states=None,
+            eligible=tuple(elig),
+            onset_floor=rd_params.geometric_onset_floor,
+            completion_threshold=rd_params.completion_threshold,
+            appearance=str(kin.get("motion", "in_place")) == "in_place",
+            reversible=bool((kin.get("interaction") or {}).get("reversible", False)),
+            contact_first=False,
+            contact_first_source="merged_only_no_source_obs",
+            continuous=False,
+            strict=False,
+            touch=None,
+            on=None,
+            done=None,
+            release=None,
+            v2_vetoes=tuple(dict.fromkeys([*v2_vetoes, "missing_source_observation"])),
+        )
+        solved = solve_with_honest_fallback(
+            placeholder, dist, tick_cost, k=k, m=ticks, base_hz=base_hz, params=rd_params, eligible=elig,
+        )
+    else:
+        adapter = V2TemporalAdapter(rd_params)
+        timeline = adapter.adapt(
+            clock,
+            kin,
+            source_obs,
+            delivered_observation=actual_obs,
+            frame_eligible=elig,
+            v2_vetoes=v2_vetoes,
+        )
+        solved = solve_with_honest_fallback(
+            timeline, dist, tick_cost, k=k, m=ticks, base_hz=base_hz, params=rd_params, eligible=elig,
+        )
+
+    sheet = solved["sheet"]
+    indices = list(sheet.source_indices)
+    holds = list(sheet.hold_ticks)
+    missing: list[str] = []
+    result: dict[str, Any] = dict(
+        indices=indices,
+        uniform=list(uniform),
+        hold_ticks=holds,
+        frame_durations=list(sheet.frame_durations),
+        start_ticks=list(sheet.start_ticks),
+        end_ticks=list(sheet.end_ticks),
+        boundaries_ticks=list(sheet.boundaries_ticks),
+        base_hz=sheet.base_hz,
+        total_ticks=sheet.total_ticks,
+        clock_version=sheet.clock_version,
+        objective_cost=sheet.objective_cost,
+        reason="rd_variable_hold" if solved["dual_track_feasible"] else "rd_temporal_fallback",
+        dual_track_feasible=bool(solved["dual_track_feasible"]),
+        temporal_reasons=list(solved["reasons"]),
+        temporal_audit=solved["audit"],
+        fallback_mode=solved["fallback_mode"],
+        missing=missing,
+        strategy="rd_variable_hold",
+        radius=None,
+        risks=sorted(risks),
+        events={},
+        selected_risks=sorted(set(indices) & risks),
+        playback_slots=k,
+        held_slots=[],
+        needs_review=not bool(solved["dual_track_feasible"]),
+        sheet=sheet,
+    )
+    window = (kin.get("interaction") or {}).get("contact")
+    if window is not None and source_obs is not None:
+        report = contact_coverage(
+            window, pts, indices, float(sheet.base_hz), actual_obs, source_obs,
+            hold_ticks=holds, base_hz=sheet.base_hz,
+        )
+        result["contact_coverage"] = report
+        if not report["retained"]:
+            if "contact" not in result["missing"]:
+                result["missing"].append("contact")
+            result["needs_review"] = True
+    return result
 
 
 def sample_branch(pts, actual, audit, kin, *, source=None):

@@ -351,6 +351,12 @@ def create_event_router(service):
     @router.post("/v1/interaction-events")
     def command(body: Command):
         try:
+            if (
+                body.spec is not None
+                and body.spec.interaction is not None
+                and body.spec.interaction.sampling == "rd_variable_hold"
+            ):
+                raise ValueError("离线研究变拍采样仅限研究路径使用，普通 HTTP 接口不受理")
             return {"ok": True, "data": events.handle(body)}
         except LedgerConflict as exc:
             raise ConflictError("事件账本与本次操作不匹配") from exc

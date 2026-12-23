@@ -569,7 +569,10 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
                            "recomposited_dual_tracks",
                            "purified_merged_fallback",
                            "legacy_observed_foreground",
-                       ] | None = None) -> Path:
+                       ] | None = None,
+                       hold_ticks: Sequence[int] | None = None,
+                       base_hz: int | None = None,
+                       clock_version: int | None = None) -> Path:
     """Atomically publish the four-part contract and its verdict-faithful merged track.
     PTS and indices address the original video, including repeated delivery slots.
     Optional ``raw_comparator`` retains raw unpurified foreground observation separately
@@ -596,6 +599,28 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
         "legacy_observed_foreground",
     ):
         raise ValueError("invalid merged_source")
+    is_v2 = hold_ticks is not None
+    v2_clock: dict[str, Any] = {}
+    if is_v2:
+        cv = 1 if clock_version is None else clock_version
+        if type(cv) is not int or cv != 1:
+            raise ValueError("coip-dual-track-v2 requires clock_version=1")
+        hz = int(fps) if base_hz is None else base_hz
+        if type(hz) is not int or not 0 < hz <= 240 or float(fps) != float(hz):
+            raise ValueError("coip-dual-track-v2 requires positive integer base_hz == fps <= 240")
+        holds = list(hold_ticks)
+        if len(holds) != len(tracks) or any(type(h) is not int or h < 1 for h in holds):
+            raise ValueError("coip-dual-track-v2 requires positive integer hold_ticks matching frame count")
+        v2_clock = dict(
+            clock_version=1,
+            base_hz=hz,
+            total_ticks=sum(holds),
+            hold_ticks=holds,
+            frame_durations=list(holds),
+        )
+        fps = hz
+    elif base_hz is not None or clock_version is not None:
+        raise ValueError("base_hz/clock_version require hold_ticks for coip-dual-track-v2")
     _binary(sweep,size)
     def encode(im):
         buf = BytesIO()
@@ -631,8 +656,16 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
                             break
                     if len(priority) == 32:
                         break
-            files = write_sprite_files(pkg/key,(encode(im) for im in ims),fps, priority_colors=priority)
-            playback = dict(format="coip-role-playback-v1",role=key,width=size[0],height=size[1],fps=fps,**files)
+            files = write_sprite_files(
+                pkg/key,
+                (encode(im) for im in ims),
+                fps,
+                priority_colors=priority,
+                hold_ticks=v2_clock["hold_ticks"] if is_v2 else None,
+                base_hz=v2_clock["base_hz"] if is_v2 else None,
+            )
+            role_format = "coip-role-playback-v2" if is_v2 else "coip-role-playback-v1"
+            playback = dict(format=role_format,role=key,width=size[0],height=size[1],fps=fps,**v2_clock,**files)
             path = pkg/key/"manifest.json"
             path.write_text(json.dumps(playback,indent=2,allow_nan=False)+"\n",encoding="utf8")
             playbacks[key] = FileRef.capture(pkg,path).model_dump()
@@ -650,6 +683,7 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
                      ground_y_exclusive=ground_y,actor_origin_start=list(start),actor_origin_end=list(end),
                      actor_delta=[v-u for u,v in zip(start,end,strict=True)],fps=fps,
                      source_indices=list(source_indices),pts_seconds=list(pts_seconds),
+                     **v2_clock,
                      sweep=FileRef.capture(pkg,pkg/"sweep.png").model_dump())
         if clean_native_sweep is not None:
             # Keep the original registered observation intact for older consumers.
@@ -660,10 +694,12 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
                 regions[key] = FileRef.capture(pkg, file).model_dump()
             stage["sweep_regions"] = regions
         (pkg/"stage.json").write_text(json.dumps(stage,indent=2,allow_nan=False)+"\n",encoding="utf8")
-        manifest = dict(format="coip-dual-track-v1",verdict=verdict,F_A=playbacks["actor"],F_P=playbacks["prop"],
+        pkg_format = "coip-dual-track-v2" if is_v2 else "coip-dual-track-v1"
+        manifest = dict(format=pkg_format,verdict=verdict,F_A=playbacks["actor"],F_P=playbacks["prop"],
                         merged_comparator=playbacks["merged"],uncertainty=masks,
                         P_S1=FileRef.capture(pkg,pkg/"prop-terminal.png").model_dump(),
-                        S=FileRef.capture(pkg,pkg/"stage.json").model_dump(),applied_to_measured_tracks=False)
+                        S=FileRef.capture(pkg,pkg/"stage.json").model_dump(),applied_to_measured_tracks=False,
+                        **v2_clock)
         def status(role):
             if verdict == "PASS_DUAL_TRACK":
                 return "playable"

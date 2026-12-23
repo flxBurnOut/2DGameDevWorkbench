@@ -6,7 +6,7 @@ import logging
 import numpy as np
 from PIL import Image, ImageFilter
 
-from . import Evidence, InterruptionPolicy, Replay, analyze, unavailable
+from . import Evidence, InterruptionPolicy, Replay, analyze, clock_unsupported, unavailable
 from .evidence import AnalysisLimit, MAX_FRAMES, MAX_POSES
 from .markers import measure
 
@@ -93,6 +93,15 @@ class InterruptionObserver:
 
     def report(self, frames, shift, actor, prop, kin, pts, sampling, branch, layers):
         indices = sampling["indices"]
+        gated = clock_unsupported(
+            indices,
+            pts=pts,
+            hold_ticks=sampling.get("hold_ticks"),
+            base_hz=sampling.get("base_hz"),
+            total_ticks=sampling.get("total_ticks"),
+        )
+        if gated is not None:
+            return gated
         try:
             return self._report(frames, shift, actor, prop, kin, pts, sampling, branch, layers)
         except AnalysisLimit as exc:

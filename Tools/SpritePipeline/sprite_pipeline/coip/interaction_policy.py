@@ -2,13 +2,30 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+import itertools
+from typing import Annotated, Literal, Sequence
 
 from pydantic import Field, StrictBool, StrictInt, field_validator, model_serializer, model_validator
 
 from .contracts import Contract, InteractionEventPlan
 
 Fraction = Annotated[float, Field(strict=True, ge=0, le=1)]
+
+
+def cumulative_tick_boundaries(hold_ticks: Sequence[int]) -> list[int]:
+    """Exact cumulative integer tick boundaries [0, h0, h0+h1, ..., sum(hold_ticks)]."""
+    holds = [int(h) for h in hold_ticks]
+    if not holds or any(type(h) is not int or h < 1 for h in hold_ticks):
+        raise ValueError("hold_ticks must be a non-empty sequence of positive integers")
+    return [0, *itertools.accumulate(holds)]
+
+
+def slot_boundaries_seconds(hold_ticks: Sequence[int], base_hz: int | float) -> list[tuple[float, float]]:
+    """Return per-slot `(start_seconds, end_seconds)` intervals from cumulative hold ticks."""
+    if base_hz <= 0:
+        raise ValueError("base_hz must be positive")
+    bounds = cumulative_tick_boundaries(hold_ticks)
+    return [(a / float(base_hz), b / float(base_hz)) for a, b in zip(bounds, bounds[1:])]
 
 
 def window_indices(window, pts):
@@ -42,7 +59,7 @@ class InteractionPolicy(Contract):
     send_timing: StrictBool = False
     contact_first: StrictBool | None = None
     interruption: InterruptionPolicy | None = None
-    sampling: Literal["uniform", "events"] = "uniform"
+    sampling: Literal["uniform", "events", "rd_variable_hold"] = "uniform"
     solver: Literal["baseline", "joint"] = "baseline"
     grip: Literal["actor_front", "wrapped"] = "actor_front"
     enhancements: tuple[Literal["temporal", "matte", "palette", "raster"], ...] = ()

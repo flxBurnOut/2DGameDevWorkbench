@@ -64,7 +64,15 @@ def _deliver(package, target, data):
             raise LedgerConflict("export destination exists or is unavailable; choose a fresh directory") from None
 
 
-def write_sprite_files(package: Path, png_frames: Iterable[bytes], fps: float, *, priority_colors=()) -> dict:
+def write_sprite_files(
+    package: Path,
+    png_frames: Iterable[bytes],
+    fps: float,
+    *,
+    priority_colors=(),
+    hold_ticks: Iterable[int] | None = None,
+    base_hz: int | None = None,
+) -> dict:
     """Write one playback in a fresh staging directory, with hashes relative to that directory."""
     (package/"frames").mkdir(parents=True)
     files = []
@@ -74,7 +82,14 @@ def write_sprite_files(package: Path, png_frames: Iterable[bytes], fps: float, *
         files.append(path)
     sheet, preview = package/"spritesheet.png", package/"preview.gif"
     build_sprite_sheet(files,sheet,columns=len(files),rows=1,clean_hidden_rgb=False)
-    gif = build_gif(files,preview,fps=fps,priority_colors=priority_colors)
+    gif = build_gif(
+        files,
+        preview,
+        fps=fps,
+        priority_colors=priority_colors,
+        hold_ticks=hold_ticks,
+        base_hz=base_hz,
+    )
     return dict(frames=[FileRef.capture(package,f).model_dump() for f in files],
                 spritesheet=FileRef.capture(package,sheet).model_dump(), preview=FileRef.capture(package,preview).model_dump(),
                 gif_duration_ms=gif["duration_ms"], gif_durations_ms=gif["durations_ms"],
@@ -87,6 +102,7 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
             or result.condition_report!=compiled.condition_report or not compiled.backend_variant.startswith("tokenhub-video/vidu-v1/")):
         raise ValueError("a completed Vidu request with matching conditions is required")
     archive = TokenHubVideoBackend(root)
+    archive.validate_plate_archive(root, compiled, require_sprites=True)
     saved_ref = archive.sprite_manifest(compiled)
     saved = SpriteVideo.model_validate_json(saved_ref.read_bytes(root))
     if saved.native_manifest != archive.video_manifest(compiled):

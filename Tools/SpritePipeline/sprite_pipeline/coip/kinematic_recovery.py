@@ -15,6 +15,8 @@ from PIL import Image, ImageChops, ImageFilter
 from pixel_prop.quantize import oklab
 
 from .backends.tokenhub_video import _observe_key, boundary_foreground
+from .conditioning import (BackgroundPlateContract, boundary_foreground_plate,
+                           find_conserved_plate_holes, narrow_band_unmix_plate)
 from .dual_track import EntityPalettes, Observation, alpha_sweep, measure_visible, project_visible, translate_observation
 from .gates import color_mask, palette as extract_palette
 from .pixelize import _axis_overlaps
@@ -332,6 +334,8 @@ def purify_and_project_hd_frame(
     alpha_delete_thresh: float = 0.25,
     max_perp_err: float = 28.0,
     previous_key: bool | None = None,
+    plate_contract: BackgroundPlateContract | None = None,
+    native_plate: Image.Image | None = None,
 ) -> tuple[Observation, dict[str, Any]]:
     """Module A: Adaptive background keying, conserved interior hole punching, narrow-band
     alpha unmixing (0.25 thin-wire guardrail), and dual-path hybrid stage projection.
@@ -358,71 +362,106 @@ def purify_and_project_hd_frame(
     a_raw = np.array(a_bin) > 127
     p_raw = np.array(p_bin) > 127
 
-    # 1. Dynamic per-frame background observation (fallback cleanly if not separated)
-    obs_key = _observe_key(hd, c_guard_set, base_tolerance, masked=False, adaptive=True)
-    used_adaptive = obs_key.status == "separated" and obs_key.border_rgb is not None
-    # Re-enter only with a 4-level safety margin. Never keep an unsafe key on exit.
-    if previous_key is False and used_adaptive and obs_key.palette_gap <= max(8, base_tolerance) + 4:
-        used_adaptive = False
-    witness_fallback_sam_union = False
-    background_used_source = "upload_background"
-
-    # 2. Exterior keying + conservative enclosed interior holes
-    if used_adaptive:
-        bg_use: RGB = obs_key.border_rgb
-        tol_use: int = int(obs_key.safe_tolerance)
-        background_used_source = "observed_border_adaptive"
-        ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
-        fg_clean = ~(ext_bg | holes_bg)
-    else:
-        base_ext_fg = np.array(boundary_foreground(hd, base_bg, int(base_tolerance))) > 127
-        base_ext_bg = ~base_ext_fg
-        perim_mask = np.zeros(base_ext_bg.shape, dtype=bool)
-        perim_mask[0, :] = True
-        perim_mask[-1, :] = True
-        perim_mask[:, 0] = True
-        perim_mask[:, -1] = True
-        perim_total = int(np.sum(perim_mask))
-        perim_bg = int(np.sum(base_ext_bg & perim_mask))
-        base_border_support = perim_bg / max(1, perim_total)
-        if base_border_support >= 0.5:
-            bg_use = base_bg
-            tol_use = int(base_tolerance)
-            background_used_source = "upload_background"
-            ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
-            fg_clean = ~(ext_bg | holes_bg)
+    plate_res = None
+    if plate_contract is not None:
+        plate_contract = BackgroundPlateContract.model_validate(plate_contract)
+        plate_res = boundary_foreground_plate(
+            hd, plate_contract, native_plate, foreground_palette=c_guard_arr
+        )
+        holes_bg = find_conserved_plate_holes(
+            hd_rgb,
+            plate_res.exterior_bg_mask,
+            plate_res.effective_plate_rgb,
+            plate_res.local_tolerance_map,
+            c_guard_arr,
+            guard_margin=plate_contract.keying.hole_guard_margin,
+            bg_margin=plate_contract.keying.hole_bg_margin,
+        )
+        bg_use = plate_res.wall_rgb
+        tol_use = int(plate_contract.keying.wall_tolerance)
+        used_adaptive = bool(plate_res.sufficient_confidence)
+        witness_fallback_sam_union = False
+        if plate_res.sufficient_confidence:
+            fg_clean = ~(plate_res.exterior_bg_mask | holes_bg)
+            background_used_source = (
+                "plate_contract_drift_compensated"
+                if plate_res.status == "drift_compensated"
+                else "plate_contract"
+            )
         elif np.any(a_raw | p_raw):
-            # Video background drifted away from static base_bg AND lost full separation:
-            # fall back witness to SAM union instead of flooding the entire frame into unresolved.
             witness_fallback_sam_union = True
-            background_used_source = "sam_union_fallback"
-            if obs_key.border_rgb is not None and int(obs_key.safe_tolerance) >= 8:
-                bg_use = obs_key.border_rgb
-                tol_use = int(obs_key.safe_tolerance)
-            else:
-                bg_use = base_bg
-                tol_use = int(base_tolerance)
-            _, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+            background_used_source = "plate_low_confidence_sam_fallback"
             fg_clean = (a_raw | p_raw) & (~holes_bg)
-        elif obs_key.border_rgb is not None:
-            # SAM-absent drifted-background fallback: key exterior using observed border color
-            # with a conservative palette-safe tolerance so merged fallback never outputs opaque slabs.
-            bg_use = obs_key.border_rgb
-            if int(obs_key.safe_tolerance) >= 4:
-                tol_use = int(obs_key.safe_tolerance)
-                background_used_source = "observed_border_fallback"
-            else:
-                gap = int(obs_key.palette_gap) if obs_key.palette_gap is not None else 8
-                tol_use = max(0, min(int(base_tolerance), gap // 2))
-                background_used_source = "observed_border_conservative"
+        else:
+            background_used_source = "plate_low_confidence_fallback"
+            fg_clean = ~(plate_res.exterior_bg_mask | holes_bg)
+        obs_key = None
+    else:
+        # 1. Dynamic per-frame background observation (fallback cleanly if not separated)
+        obs_key = _observe_key(hd, c_guard_set, base_tolerance, masked=False, adaptive=True)
+        used_adaptive = obs_key.status == "separated" and obs_key.border_rgb is not None
+        # Re-enter only with a 4-level safety margin. Never keep an unsafe key on exit.
+        if previous_key is False and used_adaptive and obs_key.palette_gap <= max(8, base_tolerance) + 4:
+            used_adaptive = False
+        witness_fallback_sam_union = False
+        background_used_source = "upload_background"
+
+        # 2. Exterior keying + conservative enclosed interior holes
+        if used_adaptive:
+            bg_use: RGB = obs_key.border_rgb
+            tol_use: int = int(obs_key.safe_tolerance)
+            background_used_source = "observed_border_adaptive"
             ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
             fg_clean = ~(ext_bg | holes_bg)
         else:
-            bg_use = base_bg
-            tol_use = int(base_tolerance)
-            background_used_source = "upload_background"
-            ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
-            fg_clean = ~(ext_bg | holes_bg)
+            base_ext_fg = np.array(boundary_foreground(hd, base_bg, int(base_tolerance))) > 127
+            base_ext_bg = ~base_ext_fg
+            perim_mask = np.zeros(base_ext_bg.shape, dtype=bool)
+            perim_mask[0, :] = True
+            perim_mask[-1, :] = True
+            perim_mask[:, 0] = True
+            perim_mask[:, -1] = True
+            perim_total = int(np.sum(perim_mask))
+            perim_bg = int(np.sum(base_ext_bg & perim_mask))
+            base_border_support = perim_bg / max(1, perim_total)
+            if base_border_support >= 0.5:
+                bg_use = base_bg
+                tol_use = int(base_tolerance)
+                background_used_source = "upload_background"
+                ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+                fg_clean = ~(ext_bg | holes_bg)
+            elif np.any(a_raw | p_raw):
+                # Video background drifted away from static base_bg AND lost full separation:
+                # fall back witness to SAM union instead of flooding the entire frame into unresolved.
+                witness_fallback_sam_union = True
+                background_used_source = "sam_union_fallback"
+                if obs_key.border_rgb is not None and int(obs_key.safe_tolerance) >= 8:
+                    bg_use = obs_key.border_rgb
+                    tol_use = int(obs_key.safe_tolerance)
+                else:
+                    bg_use = base_bg
+                    tol_use = int(base_tolerance)
+                _, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+                fg_clean = (a_raw | p_raw) & (~holes_bg)
+            elif obs_key.border_rgb is not None:
+                # SAM-absent drifted-background fallback: key exterior using observed border color
+                # with a conservative palette-safe tolerance so merged fallback never outputs opaque slabs.
+                bg_use = obs_key.border_rgb
+                if int(obs_key.safe_tolerance) >= 4:
+                    tol_use = int(obs_key.safe_tolerance)
+                    background_used_source = "observed_border_fallback"
+                else:
+                    gap = int(obs_key.palette_gap) if obs_key.palette_gap is not None else 8
+                    tol_use = max(0, min(int(base_tolerance), gap // 2))
+                    background_used_source = "observed_border_conservative"
+                ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+                fg_clean = ~(ext_bg | holes_bg)
+            else:
+                bg_use = base_bg
+                tol_use = int(base_tolerance)
+                background_used_source = "upload_background"
+                ext_bg, holes_bg = _find_conserved_bg_mask(hd, hd_rgb, bg_use, tol_use, c_guard_arr)
+                fg_clean = ~(ext_bg | holes_bg)
 
     # Synchronously subtract verified enclosed background holes from witness AND SAM masks
     sam_actor_holes = int(np.sum(a_raw & holes_bg))
@@ -437,15 +476,26 @@ def purify_and_project_hd_frame(
     scale = min(scale_x, scale_y)
     band_px = max(1, min(2, ceil(scale / 2.0)))
 
-    unmixed_rgb, unmixed_fg, ustats = _narrow_band_unmix_hd(
-        hd_rgb,
-        fg_union,
-        bg_use,
-        c_guard_arr,
-        band_px=band_px,
-        alpha_delete_thresh=alpha_delete_thresh,
-        max_perp_err=max_perp_err,
-    )
+    if plate_res is not None:
+        unmixed_rgb, unmixed_fg, ustats = narrow_band_unmix_plate(
+            hd_rgb,
+            fg_union,
+            plate_res.effective_plate_rgb,
+            c_guard_arr,
+            band_px=band_px,
+            alpha_delete_thresh=alpha_delete_thresh,
+            max_perp_err=max_perp_err,
+        )
+    else:
+        unmixed_rgb, unmixed_fg, ustats = _narrow_band_unmix_hd(
+            hd_rgb,
+            fg_union,
+            bg_use,
+            c_guard_arr,
+            band_px=band_px,
+            alpha_delete_thresh=alpha_delete_thresh,
+            max_perp_err=max_perp_err,
+        )
 
     punched_mask = fg_union & (~unmixed_fg)
     defended = np.zeros_like(fg_union)
@@ -454,7 +504,13 @@ def purify_and_project_hd_frame(
         possible = (a_raw ^ p_raw) & (punched_mask | holes_bg)
         colors = hd_rgb[possible]
         distance = _min_palette_dist(colors, c_guard_arr)
-        bg_distance = np.linalg.norm(colors.astype(np.float32) - bg_use, axis=1)
+        if plate_res is not None:
+            bg_distance = np.linalg.norm(
+                colors.astype(np.float32) - plate_res.effective_plate_rgb[possible].astype(np.float32),
+                axis=1,
+            )
+        else:
+            bg_distance = np.linalg.norm(colors.astype(np.float32) - bg_use, axis=1)
         defended[possible] = (distance <= 20) & (distance + 8 < bg_distance)
         punched_mask &= ~defended
         a_arr |= defended & a_raw
@@ -492,7 +548,46 @@ def purify_and_project_hd_frame(
         fg_med = actor_med = prop_med = 0
         result_obs = proj
 
-    stats: dict[str, Any] = {
+    if plate_res is not None:
+        stats: dict[str, Any] = {
+            "upload_background": [int(c) for c in base_bg],
+            "upload_tolerance": int(base_tolerance),
+            "observed_border_rgb": [int(c) for c in plate_res.wall_rgb],
+            "observed_safe_tolerance": int(plate_contract.keying.wall_tolerance),
+            "observed_border_support": round(float(plate_res.border_support), 6),
+            "background_used": [int(c) for c in bg_use],
+            "tolerance_used": int(tol_use),
+            "background_used_source": background_used_source,
+            "adaptive_status": str(plate_res.status),
+            "border_palette_gap": plate_contract.palette.min_palette_gap_after,
+            "key_hysteresis": previous_key is not None,
+            "thin_edge_preserved": int(defended.sum()),
+            "raw_overlap": int((a_raw & p_raw).sum()),
+            "foreground_without_sam": int((fg_clean & ~(a_raw | p_raw)).sum()),
+            "used_adaptive_key": bool(used_adaptive),
+            "witness_fallback_sam_union": bool(witness_fallback_sam_union),
+            "drift_rgb_max": int(max(plate_res.wall_drift_max, plate_res.floor_drift_max)),
+            "holes_punched_hd": int(np.sum(holes_bg)),
+            "sam_actor_holes_punched_hd": sam_actor_holes,
+            "sam_prop_holes_punched_hd": sam_prop_holes,
+            "rim_px": int(ustats["rim_px"]),
+            "unmix_punched_hd": int(ustats["punched"]),
+            "unmix_despilled_hd": int(ustats["despilled"]),
+            "unmix_skipped_hd": int(ustats["skipped"]),
+            "band_px": int(band_px),
+            "medoid_enabled": bool(use_medoid),
+            "medoid_cells": {
+                "foreground": int(fg_med),
+                "actor": int(actor_med),
+                "prop": int(prop_med),
+            },
+            "plate_mode": plate_contract.mode,
+            "plate_contract_sha256": plate_contract.fingerprint(),
+            "plate_keying": plate_res.diagnostics,
+        }
+        return result_obs, stats
+
+    stats = {
         "upload_background": [int(c) for c in base_bg],
         "upload_tolerance": int(base_tolerance),
         "observed_border_rgb": [int(c) for c in obs_key.border_rgb] if obs_key.border_rgb is not None else None,
@@ -539,6 +634,8 @@ def purify_merged_sequence(
     base_tolerance: int,
     alpha_delete_thresh: float = 0.25,
     max_perp_err: float = 28.0,
+    plate_contract: BackgroundPlateContract | None = None,
+    native_plate: Image.Image | None = None,
 ) -> tuple[list[Image.Image], dict[str, Any]]:
     """Purify merged foreground frames on a transparent stage without requiring SAM masks.
 
@@ -569,6 +666,8 @@ def purify_merged_sequence(
             stage_size=stage_size,
             alpha_delete_thresh=alpha_delete_thresh,
             max_perp_err=max_perp_err,
+            plate_contract=plate_contract,
+            native_plate=native_plate,
         )
         foregrounds.append(_shift_observation_exact(obs_stage, shift).foreground)
         per_frame_signal.append(sig_stats)
@@ -2545,6 +2644,9 @@ def _protect_contact(
     shift: tuple[int, int],
     actor_reference: Image.Image,
     prop_colors: set[RGB],
+    *,
+    plate_contract: BackgroundPlateContract | None = None,
+    native_plate: Image.Image | None = None,
 ) -> tuple[list[Observation], dict[str, Any]]:
     """Recover only current-frame material supported by independent adjacent observations.
 
@@ -2561,6 +2663,13 @@ def _protect_contact(
         image = Image.fromarray(mask.astype(np.uint8))
         return np.asarray(image.filter(ImageFilter.MaxFilter(2 * radius + 1))) != 0
 
+    stage_plate_arr = None
+    if plate_contract is not None and native_plate is not None:
+        stage_plate_arr = _shift_arr(
+            np.asarray(native_plate.convert("RGB").resize(size, Image.Resampling.NEAREST), dtype=np.float32),
+            *shift,
+        )
+
     decoded, owners, evidence, contested = [], [], [], []
     for hd, obs, sig in zip(frames, observations, signals, strict=True):
         rgb = _shift_arr(np.asarray(hd.convert("RGBA").resize(size, Image.Resampling.NEAREST)), *shift)
@@ -2572,8 +2681,11 @@ def _protect_contact(
         colors = rgb[:, :, :3][near]
         da = _min_palette_dist(colors, actor_pal)
         dp = _min_palette_dist(colors, prop_pal)
-        background = sig.get("observed_border_rgb") or sig["background_used"]
-        db = np.linalg.norm(colors.astype(np.float32) - background, axis=1)
+        if stage_plate_arr is not None:
+            db = np.linalg.norm(colors.astype(np.float32) - stage_plate_arr[near], axis=1)
+        else:
+            background = sig.get("observed_border_rgb") or sig["background_used"]
+            db = np.linalg.norm(colors.astype(np.float32) - background, axis=1)
         witness = np.zeros_like(a)
         witness[near] = (da <= 32) & (da + 12 < dp) & (da + 16 < db)
         decoded.append(rgb)
@@ -2653,6 +2765,8 @@ def run_kinematic_recovery(
     palette_tolerance: float = 32.0,
     pts_seconds: Sequence[float] | None = None,
     on_candidates: CandidateObserver | None = None,
+    plate_contract: BackgroundPlateContract | None = None,
+    native_plate: Image.Image | None = None,
 ) -> dict[str, Any]:
     """Run full COIP v2 recovery (Module A -> Module B -> Pre-Quant Audit -> Module C).
 
@@ -2697,6 +2811,8 @@ def run_kinematic_recovery(
             stage_size=stage_size,
             alpha_delete_thresh=alpha_delete_thresh,
             max_perp_err=max_perp_err,
+            plate_contract=plate_contract,
+            native_plate=native_plate,
         )
         purified_registered.append(_shift_observation_exact(obs_stage, shift))
         per_frame_signal.append(sig_stats)
@@ -2764,7 +2880,8 @@ def run_kinematic_recovery(
         prop_colors |= extract_palette(surface_reference.convert("RGBA"))
     clean_native_sweep = alpha_sweep([obs.foreground for obs in purified_registered])
     delivery_obs, contact_audit = _protect_contact(
-        hd_frames, purified_registered, per_frame_signal, shift, a0_rgba, prop_colors)
+        hd_frames, purified_registered, per_frame_signal, shift, a0_rgba, prop_colors,
+        plate_contract=plate_contract, native_plate=native_plate)
 
     writes = []
     hidden_grip = bool(options.get("hidden_grip"))

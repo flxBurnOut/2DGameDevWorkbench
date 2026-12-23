@@ -182,7 +182,10 @@ _REQUIRED_EVENT_FILES = frozenset({
     "prop-start.png",
     "prop-end.png",
 })
+_REGISTERED_KINDS = frozenset({"character", "prop", "animation", "interactable", "event"})
 _V2_CLOCK_KEYS = ("clock_version", "base_hz", "total_ticks", "hold_ticks", "frame_durations")
+_V2_CANONICAL_BASE_HZ = 24
+_V2_CANONICAL_TOTAL_TICKS = frozenset({24, 48})
 _CAPABILITY_KEYS = (
     "dual_tracks_playable",
     "actor_track_status",
@@ -190,9 +193,12 @@ _CAPABILITY_KEYS = (
     "uncertainty_semantics",
     "terminal_requires_actor_restore",
 )
+_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _MAX_ZIP_MEMBERS = 24_000
 _MAX_ZIP_BYTES = 256 * 1024 * 1024
 _MAX_JSON_BYTES = 32 * 1024 * 1024
+_MAX_ARCHIVE_ENTRIES = 100
+_CHUNK_BYTES = 65_536
 
 
 def _strict_int(value, label, minimum=None, maximum=None):
@@ -205,53 +211,127 @@ def _strict_int(value, label, minimum=None, maximum=None):
     return value
 
 
-def _safe_rel_path(name):
-    if not isinstance(name, str) or not name or "\\" in name or name.startswith("/") or name.endswith("/"):
+def _non_empty_str(value, label, max_len):
+    if not isinstance(value, str) or not value or len(value) > max_len:
+        raise ValueError(f"{label} must be a non-empty string (<= {max_len} chars)")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError(f"{label} contains control characters")
+    return value
+
+
+def _reject_host_path_like(value, label):
+    if value.startswith("/") or "\\" in value or ".." in value.split("/") or re.match(r"^[A-Za-z]:", value):
+        raise ValueError(f"Unsafe or host-path-like {label} rejected: {value!r}")
+    return value
+
+
+def _safe_rel_path(name, *, allow_dir=False):
+    if not isinstance(name, str) or not name or "\\" in name or name.startswith("/"):
         raise ValueError(f"Unsafe relative archive path: {name!r}")
-    parts = name.split("/")
+    if name.endswith("/"):
+        if not allow_dir or name.endswith("//"):
+            raise ValueError(f"Unsafe relative archive path: {name!r}")
+        trimmed = name[:-1]
+    else:
+        trimmed = name
+    if not trimmed:
+        raise ValueError(f"Unsafe relative archive path: {name!r}")
+    parts = trimmed.split("/")
+    if ":" in parts[0]:
+        raise ValueError(f"Drive-qualified archive path rejected: {name!r}")
     for part in parts:
         if not part or part in (".", "..") or any(ord(ch) < 32 or ord(ch) == 127 for ch in part):
             raise ValueError(f"Unsafe relative archive path: {name!r}")
-    return name
+    return trimmed
 
 
 def _local_event_path(name):
     return re.sub(r"^event/[^/]+/", "", name)
 
 
+def _hash_file_bounded(path, max_bytes):
+    size = path.stat().st_size
+    if size <= 0 or size > max_bytes:
+        raise ValueError(f"Archive size ({size} bytes) exceeds limit ({max_bytes} bytes)")
+    h = hashlib.sha256()
+    read_total = 0
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(_CHUNK_BYTES)
+            if not chunk:
+                break
+            read_total += len(chunk)
+            if read_total > max_bytes:
+                raise ValueError(f"Archive exceeds byte limit ({max_bytes} bytes)")
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _read_safe_zip(source):
+    if isinstance(source, (bytes, bytearray)):
+        if len(source) > _MAX_ZIP_BYTES:
+            raise ValueError("ZIP archive exceeds byte limit")
+        zf_input = BytesIO(source)
+    else:
+        path = Path(source)
+        size = path.stat().st_size
+        if size <= 0 or size > _MAX_ZIP_BYTES:
+            raise ValueError("ZIP archive exceeds byte limit")
+        zf_input = path
     try:
-        zf = zipfile.ZipFile(BytesIO(source) if isinstance(source, (bytes, bytearray)) else source, "r")
+        zf = zipfile.ZipFile(zf_input, "r")
     except zipfile.BadZipFile as exc:
         raise ValueError(f"Invalid ZIP archive: {exc}") from exc
     members = {}
-    folded = set()
+    seen_files_folded = set()
+    seen_dirs_folded = set()
     total_bytes = 0
     with zf:
         infos = zf.infolist()
         if len(infos) > _MAX_ZIP_MEMBERS:
             raise ValueError("ZIP archive exceeds member limit")
         for info in infos:
-            if info.is_dir():
-                continue
+            # Validate encryption, symlink type, path safety, and collisions on ALL
+            # entries (including directory entries) before skipping directories.
             if info.flag_bits & 0x1:
                 raise ValueError(f"Encrypted ZIP entry rejected: {info.filename}")
             if ((info.external_attr >> 16) & 0o170000) == 0o120000:
                 raise ValueError(f"Symlink ZIP entry rejected: {info.filename}")
-            rel = _safe_rel_path(info.filename)
+            is_dir = info.is_dir()
+            rel = _safe_rel_path(info.filename, allow_dir=is_dir)
             norm = unicodedata.normalize("NFC", rel).lower()
-            if rel in members or norm in folded:
+            if is_dir:
+                if norm in seen_files_folded or norm in seen_dirs_folded:
+                    raise ValueError(f"Duplicate or colliding ZIP directory entry: {info.filename}")
+                seen_dirs_folded.add(norm)
+                continue
+            if rel in members or norm in seen_files_folded or norm in seen_dirs_folded:
                 raise ValueError(f"Duplicate or colliding ZIP entry: {rel}")
+            # Also reject any ancestor directory colliding with an existing file path.
+            prefix_parts = norm.split("/")[:-1]
+            acc = ""
+            for part in prefix_parts:
+                acc = f"{acc}/{part}" if acc else part
+                if acc in seen_files_folded:
+                    raise ValueError(f"File/directory path collision in ZIP: {rel}")
             if info.file_size < 0 or total_bytes + info.file_size > _MAX_ZIP_BYTES:
                 raise ValueError("ZIP archive exceeds expanded byte limit")
-            data = zf.read(info)
-            if len(data) != info.file_size:
+            chunks = []
+            entry_read = 0
+            with zf.open(info, "r") as stream:
+                while True:
+                    chunk = stream.read(_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    entry_read += len(chunk)
+                    total_bytes += len(chunk)
+                    if total_bytes > _MAX_ZIP_BYTES:
+                        raise ValueError("ZIP archive exceeds expanded byte limit")
+                    chunks.append(chunk)
+            if entry_read != info.file_size:
                 raise ValueError(f"ZIP entry size mismatch: {rel}")
-            total_bytes += len(data)
-            if total_bytes > _MAX_ZIP_BYTES:
-                raise ValueError("ZIP archive exceeds expanded byte limit")
-            members[rel] = data
-            folded.add(norm)
+            members[rel] = b"".join(chunks)
+            seen_files_folded.add(norm)
     return members
 
 
@@ -283,6 +363,45 @@ def _rgba_image(data, expected_size, label):
         raise ValueError(f"Unable to decode PNG {label}: {exc}") from exc
 
 
+def _validate_spritesheet_png(data, stage_size, frame_count, label):
+    from PIL import Image
+    png_size(data)
+    w, h = stage_size
+    try:
+        with Image.open(BytesIO(data)) as im:
+            if im.format != "PNG":
+                raise ValueError(f"{label} must be a PNG")
+            sw, sh = im.size
+            if sw < w or sh < h or (sw % w) != 0 or (sh % h) != 0 or (sw // w) * (sh // h) < frame_count:
+                raise ValueError(
+                    f"{label} dimensions {(sw, sh)} cannot hold {frame_count} frames of {stage_size}"
+                )
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Unable to decode spritesheet PNG {label}: {exc}") from exc
+
+
+def _validate_preview_gif(data, stage_size, label):
+    from PIL import Image
+    try:
+        with Image.open(BytesIO(data)) as im:
+            if im.format != "GIF":
+                raise ValueError(f"{label} must be a valid GIF")
+            if im.size != stage_size:
+                raise ValueError(f"{label} GIF size {im.size} does not match stage {stage_size}")
+            n_frames = getattr(im, "n_frames", 1)
+            if n_frames < 1:
+                raise ValueError(f"{label} GIF has no frames")
+            for idx in range(n_frames):
+                im.seek(idx)
+                im.load()
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Unable to decode preview GIF {label}: {exc}") from exc
+
+
 def _validate_v2_clock(obj, count, label, expected=None):
     if not isinstance(obj, dict):
         raise ValueError(f"{label} must be an object")
@@ -290,7 +409,13 @@ def _validate_v2_clock(obj, count, label, expected=None):
     if cv != 1:
         raise ValueError(f"Unsupported clock_version in {label}: {cv}")
     base_hz = _strict_int(obj.get("base_hz"), f"{label}.base_hz", minimum=1, maximum=240)
+    if base_hz != _V2_CANONICAL_BASE_HZ:
+        raise ValueError(f"{label}.base_hz must be canonical {_V2_CANONICAL_BASE_HZ} Hz, got {base_hz}")
     total_ticks = _strict_int(obj.get("total_ticks"), f"{label}.total_ticks", minimum=1)
+    if total_ticks not in _V2_CANONICAL_TOTAL_TICKS:
+        raise ValueError(
+            f"{label}.total_ticks must be in {sorted(_V2_CANONICAL_TOTAL_TICKS)}, got {total_ticks}"
+        )
     hold_ticks = obj.get("hold_ticks")
     frame_durations = obj.get("frame_durations")
     if not isinstance(hold_ticks, list) or len(hold_ticks) != count:
@@ -316,6 +441,86 @@ def _validate_v2_clock(obj, count, label, expected=None):
         "hold_ticks": parsed_holds,
         "frame_durations": list(parsed_holds),
     }
+
+
+def _validate_measurements_consistency(score, stage, stage_clock, is_v2, playable):
+    source_indices = stage["source_indices"]
+    count = len(source_indices)
+    iq = score.get("interaction_quality")
+    kr = score.get("kinematic_reconstruction")
+    audit = iq.get("interruption") if isinstance(iq, dict) else None
+    if audit is not None:
+        if not isinstance(audit, dict):
+            raise ValueError("interaction_quality.interruption must be an object")
+        if (
+            audit.get("version") != 1
+            or audit.get("mode") != "shadow"
+            or audit.get("status") != "experimental"
+            or audit.get("applied_to_playback") is not False
+            or audit.get("applied_to_measured_tracks") is not False
+            or not isinstance(audit.get("source_indices"), list)
+        ):
+            raise ValueError("Invalid interaction_quality.interruption audit metadata")
+        sync = audit.get("synchronization")
+        action = sync.get("action") if isinstance(sync, dict) else None
+        if action != "review":
+            replay_obj = audit.get("replay")
+            if not (
+                action in ("ask", "direct")
+                and playable
+                and isinstance(kr, dict)
+                and kr.get("delivered_prop_mode") == "parametric"
+                and audit.get("branch") == "parametric"
+                and isinstance(replay_obj, dict)
+                and replay_obj.get("retained_mpx") is not None
+            ):
+                raise ValueError("Invalid interaction_quality.interruption synchronization action")
+
+    # Validate source_indices parity across measurements
+    index_locations = []
+    if isinstance(iq, dict):
+        index_locations.append(("interaction_quality.source_indices", iq.get("source_indices")))
+    if isinstance(kr, dict):
+        index_locations.append(("kinematic_reconstruction.package_source_indices", kr.get("package_source_indices")))
+    if isinstance(audit, dict):
+        index_locations.append(("interaction_quality.interruption.source_indices", audit.get("source_indices")))
+        if isinstance(audit.get("replay"), dict):
+            index_locations.append(("interaction_quality.interruption.replay.source_indices", audit["replay"].get("source_indices")))
+
+    # Collect every measurement sub-object that may carry temporal clock or exposure sheet fields
+    clock_holders = [("measurements", score)]
+    for key in ("exposure_sheet", "temporal_rd"):
+        if isinstance(score.get(key), dict):
+            clock_holders.append((f"measurements.{key}", score[key]))
+    if isinstance(kr, dict):
+        clock_holders.append(("kinematic_reconstruction", kr))
+        if isinstance(kr.get("sampling"), dict):
+            clock_holders.append(("kinematic_reconstruction.sampling", kr["sampling"]))
+            if isinstance(kr["sampling"].get("exposure_sheet"), dict):
+                clock_holders.append(("kinematic_reconstruction.sampling.exposure_sheet", kr["sampling"]["exposure_sheet"]))
+    if isinstance(iq, dict):
+        clock_holders.append(("interaction_quality", iq))
+        if isinstance(iq.get("sampling"), dict):
+            clock_holders.append(("interaction_quality.sampling", iq["sampling"]))
+            if isinstance(iq["sampling"].get("exposure_sheet"), dict):
+                clock_holders.append(("interaction_quality.sampling.exposure_sheet", iq["sampling"]["exposure_sheet"]))
+
+    for holder_label, holder in clock_holders:
+        if "source_indices" in holder and holder_label not in ("interaction_quality",):
+            index_locations.append((f"{holder_label}.source_indices", holder.get("source_indices")))
+        has_clock = any(k in holder for k in _V2_CLOCK_KEYS)
+        if not has_clock:
+            continue
+        if not is_v2:
+            raise ValueError(f"coip-dual-track-v1 measurements must not carry v2 clock fields ({holder_label})")
+        for key in _V2_CLOCK_KEYS:
+            if key in holder and holder[key] != stage_clock[key]:
+                raise ValueError(f"{holder_label}.{key} disagrees with canonical stage clock")
+
+    for loc_label, indices in index_locations:
+        if indices is not None:
+            if not isinstance(indices, list) or len(indices) != count or any(type(v) is not int or v != source_indices[i] for i, v in enumerate(indices)):
+                raise ValueError(f"{loc_label} disagrees with stage.source_indices")
 
 
 def _build_sprite_frames_tres(namespace, anims, textures_by_sha):
@@ -344,24 +549,34 @@ def stage_event(archive_path, output, namespace, entry_key=None):
 
     namespace = resource_root(namespace)
     archive_path = Path(archive_path).resolve(strict=True)
-    archive_bytes = archive_path.read_bytes()
-    archive_sha = digest(archive_bytes)
-    outer_members = _read_safe_zip(archive_bytes)
+    archive_sha = _hash_file_bounded(archive_path, _MAX_ZIP_BYTES)
+    outer_members = _read_safe_zip(archive_path)
     outer_manifest = _parse_json_bytes(outer_members.get("forge-assets.json"), "forge-assets.json")
-    if outer_manifest.get("format") != "forge-asset-archive" or outer_manifest.get("version") != 1:
-        raise ValueError("Outer archive must declare format='forge-asset-archive' and version=1")
+    if outer_manifest.get("format") != "forge-asset-archive" or type(outer_manifest.get("version")) is not int or outer_manifest.get("version") != 1:
+        raise ValueError("Outer archive must declare format='forge-asset-archive' and integer version=1")
+    package_id = _reject_host_path_like(
+        _non_empty_str(outer_manifest.get("packageId"), "forge-assets.json.packageId", 200),
+        "packageId",
+    )
+    _non_empty_str(outer_manifest.get("exportedAt"), "forge-assets.json.exportedAt", 100)
     entries = outer_manifest.get("entries")
-    if not isinstance(entries, list) or not entries:
-        raise ValueError("Outer forge-assets.json must contain non-empty entries")
+    if not isinstance(entries, list) or not (1 <= len(entries) <= _MAX_ARCHIVE_ENTRIES):
+        raise ValueError(f"Outer forge-assets.json must contain 1..{_MAX_ARCHIVE_ENTRIES} entries")
     seen_keys = set()
     event_entries = []
     for entry in entries:
-        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str) or not entry["key"]:
-            raise ValueError("Each outer manifest entry requires a non-empty string key")
-        if entry["key"] in seen_keys:
-            raise ValueError(f"Duplicate outer manifest entry key: {entry['key']}")
-        seen_keys.add(entry["key"])
-        if entry.get("kind") == "event":
+        if not isinstance(entry, dict):
+            raise ValueError("Outer manifest entry must be an object")
+        key_val = _non_empty_str(entry.get("key"), "entry.key", 500)
+        kind_val = entry.get("kind")
+        if kind_val not in _REGISTERED_KINDS:
+            raise ValueError(f"Unregistered outer manifest entry kind: {kind_val!r}")
+        if key_val in seen_keys:
+            raise ValueError(f"Duplicate outer manifest entry key: {key_val}")
+        seen_keys.add(key_val)
+        if not isinstance(entry.get("files"), list) or not entry["files"]:
+            raise ValueError(f"Outer manifest entry {key_val} requires non-empty files")
+        if kind_val == "event":
             event_entries.append(entry)
     if entry_key is not None:
         matched = [e for e in event_entries if e["key"] == entry_key]
@@ -373,6 +588,9 @@ def stage_event(archive_path, output, namespace, entry_key=None):
             raise ValueError(f"Expected exactly 1 event entry in outer archive, found {len(event_entries)}")
         selected_entry = event_entries[0]
 
+    raw_entry_key = _reject_host_path_like(selected_entry["key"], "entry.key")
+    entry_id = f"event-{digest(raw_entry_key.encode('utf-8'))[:16]}"
+
     entry_files = selected_entry.get("files")
     if not isinstance(entry_files, list) or len(entry_files) != len(_REQUIRED_EVENT_FILES):
         raise ValueError("Outer event entry must declare exactly 7 required event files")
@@ -382,7 +600,13 @@ def stage_event(archive_path, output, namespace, entry_key=None):
     for item in entry_files:
         if not isinstance(item, dict):
             raise ValueError("Outer event file entry must be an object")
-        rel_path = _safe_rel_path(item.get("path"))
+        rel_path = _safe_rel_path(_non_empty_str(item.get("path"), "entry.file.path", 500))
+        _non_empty_str(item.get("role"), f"{rel_path}.role", 100)
+        _non_empty_str(item.get("mime"), f"{rel_path}.mime", 100)
+        expected_bytes = _strict_int(item.get("bytes"), f"{rel_path}.bytes", minimum=0, maximum=_MAX_ZIP_BYTES)
+        expected_sha = item.get("sha256")
+        if not isinstance(expected_sha, str) or not _SHA256_RE.fullmatch(expected_sha):
+            raise ValueError(f"Invalid sha256 in outer manifest for {rel_path}")
         local = _safe_rel_path(_local_event_path(rel_path))
         folded = unicodedata.normalize("NFC", local).lower()
         if rel_path in seen_entry_paths or folded in seen_local_folded:
@@ -390,9 +614,7 @@ def stage_event(archive_path, output, namespace, entry_key=None):
         seen_entry_paths.add(rel_path)
         seen_local_folded.add(folded)
         raw = outer_members.get(rel_path)
-        expected_bytes = _strict_int(item.get("bytes"), f"{rel_path}.bytes", minimum=0)
-        expected_sha = item.get("sha256")
-        if raw is None or len(raw) != expected_bytes or not isinstance(expected_sha, str) or digest(raw) != expected_sha.lower():
+        if raw is None or len(raw) != expected_bytes or digest(raw) != expected_sha:
             raise ValueError(f"Outer event file missing, size mismatch, or SHA-256 mismatch: {rel_path}")
         outer_event[local] = raw
     if set(outer_event.keys()) != _REQUIRED_EVENT_FILES:
@@ -480,13 +702,17 @@ def stage_event(archive_path, output, namespace, entry_key=None):
         si = _strict_int(source_indices[i], f"stage.source_indices[{i}]", minimum=0)
         pt = number(pts_seconds[i], f"stage.pts_seconds[{i}]", minimum=0.0)
         if i > 0:
-            if si < source_indices[i - 1] or pt < pts_seconds[i - 1]:
-                raise ValueError("stage source_indices and pts_seconds must be non-decreasing")
-            if (si == source_indices[i - 1]) != (pt == pts_seconds[i - 1]):
-                raise ValueError("stage source_indices and pts_seconds tie mismatch")
+            if is_v2:
+                if si <= source_indices[i - 1] or pt <= pts_seconds[i - 1]:
+                    raise ValueError("coip-dual-track-v2 requires strictly increasing source_indices and pts_seconds")
+            else:
+                if si < source_indices[i - 1] or pt < pts_seconds[i - 1]:
+                    raise ValueError("stage source_indices and pts_seconds must be non-decreasing")
+                if (si == source_indices[i - 1]) != (pt == pts_seconds[i - 1]):
+                    raise ValueError("stage source_indices and pts_seconds tie mismatch")
 
-    stage_fps = number(stage.get("fps"), "stage.fps", minimum=0.001)
-    if stage_fps > 240:
+    stage_fps = float(number(stage.get("fps"), "stage.fps", minimum=0.001))
+    if stage_fps > 240.0:
         raise ValueError("stage.fps must be <= 240")
     origin_start = stage.get("actor_origin_start")
     origin_end = stage.get("actor_origin_end")
@@ -502,8 +728,8 @@ def stage_event(archive_path, output, namespace, entry_key=None):
 
     if is_v2:
         stage_clock = _validate_v2_clock(stage, count, "stage.json")
-        if stage_fps != stage_clock["base_hz"]:
-            raise ValueError("stage.fps must equal stage.base_hz in coip-dual-track-v2")
+        if stage_fps != float(stage_clock["base_hz"]):
+            raise ValueError("stage.fps must equal stage.base_hz (24) in coip-dual-track-v2")
         for key in _V2_CLOCK_KEYS:
             if key in contract and contract[key] != stage_clock[key]:
                 raise ValueError(f"manifest.json.{key} disagrees with stage.json.{key}")
@@ -519,6 +745,8 @@ def stage_event(archive_path, output, namespace, entry_key=None):
         hold_ticks = [1] * count
         total_ticks = count
         clock_version = 0
+
+    _validate_measurements_consistency(score, stage, stage_clock, is_v2, playable)
 
     _rgba_image(get_ref(stage.get("sweep")), stage_size, "sweep.png")
     expected_playback_sweep = None
@@ -563,22 +791,22 @@ def stage_event(archive_path, output, namespace, entry_key=None):
 
     role_frame_bytes = {}
     actual_playback_sweep = bytearray(width * height) if expected_playback_sweep is not None else None
+    expected_role_format = "coip-role-playback-v2" if is_v2 else "coip-role-playback-v1"
     for key, role in role_tracks:
         ref = contract.get(key)
         if not isinstance(ref, dict) or ref.get("path") != f"{role}/manifest.json":
             raise ValueError(f"Invalid role track reference for {key}")
         track = _parse_json_bytes(get_ref(ref), f"{role}/manifest.json")
-        allowed_role_formats = ("coip-role-playback-v2", "coip-role-playback-v1") if is_v2 else ("coip-role-playback-v1",)
         if (
             track.get("role") != role
-            or track.get("format") not in allowed_role_formats
+            or track.get("format") != expected_role_format
             or track.get("width") != width
             or track.get("height") != height
-            or number(track.get("fps"), f"{role}.fps", minimum=0.001) != stage_fps
+            or float(number(track.get("fps"), f"{role}.fps", minimum=0.001)) != stage_fps
             or not isinstance(track.get("frames"), list)
             or len(track["frames"]) != count
         ):
-            raise ValueError(f"Invalid role manifest header for {role}")
+            raise ValueError(f"Invalid role manifest header for {role} (expected format {expected_role_format})")
         if is_v2:
             _validate_v2_clock(track, count, f"{role}/manifest.json", expected=stage_clock)
         elif any(k in track for k in _V2_CLOCK_KEYS):
@@ -607,8 +835,10 @@ def stage_event(archive_path, output, namespace, entry_key=None):
             expected_status = "playable" if playable else ("diagnostic_only" if nonempty else "empty_placeholder")
             if contract.get(f"{role}_track_status") != expected_status:
                 raise ValueError(f"{role}_track_status mismatch: expected {expected_status}")
-        get_ref(track.get("spritesheet"), prefix=f"{role}/")
+        sheet_bytes = get_ref(track.get("spritesheet"), prefix=f"{role}/")
+        _validate_spritesheet_png(sheet_bytes, stage_size, count, f"{role}/spritesheet.png")
         preview_bytes = get_ref(track.get("preview"), prefix=f"{role}/")
+        _validate_preview_gif(preview_bytes, stage_size, f"{role}/preview.gif")
         if role == "merged" and preview_bytes != outer_event["preview.gif"]:
             raise ValueError("merged/preview.gif does not match outer preview.gif")
         role_frame_bytes[role] = frames_out
@@ -678,7 +908,7 @@ def stage_event(archive_path, output, namespace, entry_key=None):
     files[player_script_path] = (ASSETS / "coip_event_player.gd").read_bytes()
 
     hold_ticks_godot = ", ".join(str(h) for h in hold_ticks)
-    base_hz_int = int(round(speed_hz))
+    base_hz_int = stage_clock["base_hz"] if is_v2 else max(1, int(round(speed_hz)))
     files[event_scene_path] = "\n".join([
         "[gd_scene load_steps=5 format=3]",
         f'[ext_resource type="Script" path={quote("res://" + player_script_path)} id="player_script"]',
@@ -693,6 +923,7 @@ def stage_event(archive_path, output, namespace, entry_key=None):
         f"dual_tracks_playable = {str(playable).lower()}",
         f"clock_version = {clock_version}",
         f"base_hz = {base_hz_int}",
+        f"playback_fps = {repr(float(speed_hz))}",
         f"total_ticks = {total_ticks}",
         f"hold_ticks = PackedInt32Array({hold_ticks_godot})",
         f"actor_delta = Vector2i({actor_delta[0]}, {actor_delta[1]})",
@@ -736,6 +967,19 @@ def stage_event(archive_path, output, namespace, entry_key=None):
         acc += h
         cumulative.append(acc)
 
+    safe_archive_name = re.sub(r"[^A-Za-z0-9._-]", "_", archive_path.name)[:120] or "event-archive.zip"
+    clock_report = {
+        "clock_version": clock_version,
+        "playback_fps": float(speed_hz),
+        "total_ticks": total_ticks,
+        "hold_ticks": hold_ticks,
+        "frame_durations": list(hold_ticks),
+        "cumulative_tick_boundaries": cumulative,
+        "duration_seconds": total_ticks / float(speed_hz),
+    }
+    if is_v2:
+        clock_report["base_hz"] = stage_clock["base_hz"]
+
     event_manifest = {
         "format": "forge-godot-coip-event-manifest",
         "version": 1,
@@ -744,21 +988,14 @@ def stage_event(archive_path, output, namespace, entry_key=None):
         "dualTracksPlayable": playable,
         "diagnosticTracksIsolated": not playable,
         "resourceRoot": namespace,
-        "entryKey": selected_entry["key"],
-        "sourceArchiveName": archive_path.name,
+        "packageId": package_id,
+        "entryId": entry_id,
+        "sourceArchiveName": safe_archive_name,
         "sourceArchiveSha256": archive_sha,
         "stageSize": [width, height],
         "actorDelta": actor_delta,
         "zOrder": {"prop": 0, "inserted": 1, "actor": 2},
-        "clock": {
-            "clock_version": clock_version,
-            "base_hz": base_hz_int if is_v2 else speed_hz,
-            "total_ticks": total_ticks,
-            "hold_ticks": hold_ticks,
-            "frame_durations": list(hold_ticks),
-            "cumulative_tick_boundaries": cumulative,
-            "duration_seconds": total_ticks / speed_hz,
-        },
+        "clock": clock_report,
         "resources": {
             "eventScene": "res://" + event_scene_path,
             "playerScript": "res://" + player_script_path,
@@ -772,13 +1009,14 @@ def stage_event(archive_path, output, namespace, entry_key=None):
     report = {
         "format": "forge-godot-event-handoff",
         "version": 1,
-        "engine": "4.7.x",
+        "engine": "4.7.2",
         "resourceRoot": namespace,
+        "packageId": package_id,
+        "entryId": entry_id,
         "eventFormat": fmt,
         "verdict": verdict,
         "dualTracksPlayable": playable,
-        "entryKey": selected_entry["key"],
-        "sourceArchiveName": archive_path.name,
+        "sourceArchiveName": safe_archive_name,
         "sourceArchiveSha256": archive_sha,
         "eventScene": "res://" + event_scene_path,
         "eventManifest": "res://" + event_manifest_path,
@@ -787,7 +1025,7 @@ def stage_event(archive_path, output, namespace, entry_key=None):
             "prop": "res://" + prop_frames_path,
             "merged": "res://" + merged_frames_path,
         },
-        "clock": event_manifest["clock"],
+        "clock": clock_report,
         "zOrder": event_manifest["zOrder"],
         "engineValidated": False,
         "modifiesSource": False,

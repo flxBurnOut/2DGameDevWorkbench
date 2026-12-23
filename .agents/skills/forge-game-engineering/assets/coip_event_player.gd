@@ -1,7 +1,10 @@
 # Authoritative Godot 4.7 playback controller for COIP dual-track and merged events.
 # Implements strict 3-level integer Z-order (Prop z=0 < Inserted z=1 < Actor z=2),
-# a single authoritative base_hz/hold_ticks clock without _process double-advancing,
-# and the complete PASS_DUAL_TRACK / FALLBACK_MERGED state transition table.
+# explicit single-owner clock mode (MANUAL vs AUTO, preventing _process/advance_time
+# double-stepping), fractional v1 playback_fps alongside integer v2 base_hz,
+# reentrancy-safe signal transitions, and the complete PASS_DUAL_TRACK / FALLBACK_MERGED table.
+# Intentionally omits `class_name` (matching character_visual.gd) so multiple
+# staged events in distinct res:// namespaces never collide in the global class cache.
 extends Node2D
 
 const Z_PROP: int = 0
@@ -18,6 +21,11 @@ enum State {
 	COMPLETED,
 }
 
+enum ClockMode {
+	MANUAL,
+	AUTO,
+}
+
 signal event_started(verdict: String)
 signal slot_changed(slot: int, elapsed_ticks: float)
 signal event_interrupted(policy: String, slot: int)
@@ -30,6 +38,7 @@ signal event_completed(actor_delta: Vector2i)
 @export var dual_tracks_playable: bool = true
 @export var clock_version: int = 1
 @export var base_hz: int = 24
+@export var playback_fps: float = 0.0
 @export var total_ticks: int = 0
 @export var hold_ticks: PackedInt32Array = PackedInt32Array()
 @export var actor_delta: Vector2i = Vector2i.ZERO
@@ -43,7 +52,9 @@ var actor_layer: AnimatedSprite2D
 var merged_layer: AnimatedSprite2D
 
 var _state: int = State.IDLE
-var _manual_clock: bool = false
+var _clock_mode: int = ClockMode.MANUAL
+var _last_stepped_process_frame: int = -1
+var _transition_generation: int = 0
 var _cumulative_ticks: PackedInt32Array = PackedInt32Array()
 var _elapsed_ticks: float = 0.0
 var _elapsed_seconds: float = 0.0
@@ -71,7 +82,9 @@ func _ready() -> void:
 	_actor_base_position = actor_layer.position
 	_apply_z_order()
 	_enter_idle_visuals()
-	set_process(auto_advance and not _manual_clock)
+	_clock_mode = ClockMode.AUTO if auto_advance else ClockMode.MANUAL
+	_last_stepped_process_frame = -1
+	set_process(_clock_mode == ClockMode.AUTO)
 
 
 func _bind_layers() -> void:
@@ -130,20 +143,26 @@ func _apply_z_order() -> void:
 
 
 func _rebuild_clock_schedule() -> void:
-	if hold_ticks.is_empty():
-		var ref_frames: SpriteFrames = null
-		if merged_layer != null and merged_layer.sprite_frames != null and merged_layer.sprite_frames.has_animation(&"event"):
-			ref_frames = merged_layer.sprite_frames
-		elif prop_layer != null and prop_layer.sprite_frames != null and prop_layer.sprite_frames.has_animation(&"event"):
-			ref_frames = prop_layer.sprite_frames
-		if ref_frames != null:
-			var derived := PackedInt32Array()
-			var count: int = ref_frames.get_frame_count(&"event")
-			for i in range(count):
-				derived.append(maxi(1, int(round(ref_frames.get_frame_duration(&"event", i)))))
-			hold_ticks = derived
-			if base_hz <= 0:
-				base_hz = maxi(1, int(round(ref_frames.get_animation_speed(&"event"))))
+	var ref_frames: SpriteFrames = null
+	if merged_layer != null and merged_layer.sprite_frames != null and merged_layer.sprite_frames.has_animation(&"event"):
+		ref_frames = merged_layer.sprite_frames
+	elif prop_layer != null and prop_layer.sprite_frames != null and prop_layer.sprite_frames.has_animation(&"event"):
+		ref_frames = prop_layer.sprite_frames
+
+	if hold_ticks.is_empty() and ref_frames != null:
+		var derived := PackedInt32Array()
+		var count: int = ref_frames.get_frame_count(&"event")
+		for i in range(count):
+			derived.append(maxi(1, int(round(ref_frames.get_frame_duration(&"event", i)))))
+		hold_ticks = derived
+
+	if ref_frames != null:
+		var ref_speed: float = ref_frames.get_animation_speed(&"event")
+		if playback_fps <= 0.0 and ref_speed > 0.0:
+			playback_fps = ref_speed
+		if event_format == "coip-dual-track-v2" and base_hz <= 0 and ref_speed > 0.0:
+			base_hz = maxi(1, int(round(ref_speed)))
+
 	var cumulative := PackedInt32Array()
 	var acc: int = 0
 	cumulative.append(0)
@@ -169,6 +188,18 @@ func is_dual_track_active() -> bool:
 	return verdict == "PASS_DUAL_TRACK" and dual_tracks_playable
 
 
+func get_effective_rate_hz() -> float:
+	if event_format == "coip-dual-track-v2":
+		return float(base_hz) if base_hz > 0 else 0.0
+	if playback_fps > 0.0:
+		return playback_fps
+	return float(base_hz) if base_hz > 0 else 0.0
+
+
+func get_clock_mode() -> String:
+	return "AUTO" if _clock_mode == ClockMode.AUTO else "MANUAL"
+
+
 func state_name() -> String:
 	match _state:
 		State.IDLE:
@@ -191,9 +222,10 @@ func get_state() -> int:
 
 
 func get_total_duration_seconds() -> float:
-	if base_hz <= 0:
+	var rate: float = get_effective_rate_hz()
+	if rate <= 0.0:
 		return 0.0
-	return float(total_ticks) / float(base_hz)
+	return float(total_ticks) / rate
 
 
 func get_cumulative_tick_boundaries() -> PackedInt32Array:
@@ -202,14 +234,12 @@ func get_cumulative_tick_boundaries() -> PackedInt32Array:
 
 func set_auto_advance(enabled: bool) -> void:
 	auto_advance = enabled
-	_manual_clock = not enabled
-	set_process(auto_advance and not _manual_clock)
+	_clock_mode = ClockMode.AUTO if enabled else ClockMode.MANUAL
+	set_process(_clock_mode == ClockMode.AUTO)
 
 
 func set_deterministic_clock(enabled: bool = true) -> void:
-	_manual_clock = enabled
-	auto_advance = not enabled
-	set_process(auto_advance and not _manual_clock)
+	set_auto_advance(not enabled)
 
 
 func insert_between_layers(node: Node2D) -> Node2D:
@@ -346,7 +376,8 @@ func start() -> bool:
 	# Retrigger requires returning to IDLE via reset() first.
 	if _state != State.IDLE:
 		return false
-	if hold_ticks.is_empty() or base_hz <= 0 or total_ticks <= 0:
+	var rate: float = get_effective_rate_hz()
+	if hold_ticks.is_empty() or rate <= 0.0 or total_ticks <= 0:
 		return false
 	_elapsed_ticks = 0.0
 	_elapsed_seconds = 0.0
@@ -358,9 +389,12 @@ func start() -> bool:
 	_rebound_elapsed_ticks = 0.0
 	_rebound_total_ticks = 0
 	_state = State.PLAYING
+	_transition_generation += 1
+	var gen: int = _transition_generation
 	_apply_event_slot_visuals(0)
 	event_started.emit(verdict)
-	slot_changed.emit(0, 0.0)
+	if _transition_generation == gen and _state == State.PLAYING:
+		slot_changed.emit(0, 0.0)
 	return true
 
 
@@ -369,6 +403,7 @@ func play_event() -> bool:
 
 
 func reset(reset_confirmed_to_initial: bool = false) -> void:
+	_transition_generation += 1
 	_state = State.IDLE
 	_elapsed_ticks = 0.0
 	_elapsed_seconds = 0.0
@@ -381,35 +416,49 @@ func reset(reset_confirmed_to_initial: bool = false) -> void:
 	_rebound_step_index = -1
 	_rebound_elapsed_ticks = 0.0
 	_rebound_total_ticks = 0
+	_last_stepped_process_frame = -1
 	if reset_confirmed_to_initial and _initial_prop_texture != null:
 		_confirmed_prop_texture = _initial_prop_texture
 		_confirmed_prop_id = "P_S0"
 		_write_confirmed_frame_texture(_initial_prop_texture)
 	_enter_idle_visuals()
+	set_process(_clock_mode == ClockMode.AUTO)
 
 
 func _process(delta: float) -> void:
-	if not auto_advance or _manual_clock:
+	if _clock_mode != ClockMode.AUTO:
 		return
+	if _state != State.PLAYING and _state != State.REBOUNDING:
+		return
+	_last_stepped_process_frame = Engine.get_process_frames()
 	_step_clock(delta)
 
 
-func advance_time(dt: float) -> void:
-	if is_nan(dt) or is_inf(dt) or dt < 0.0:
-		return
-	# Deterministic advance_time() takes exclusive clock ownership and disables _process.
-	if not _manual_clock:
-		_manual_clock = true
-		set_process(false)
+func advance_time(dt: float) -> bool:
+	if is_nan(dt) or is_inf(dt) or dt <= 0.0:
+		return false
+	# Inactive states are strictly immutable and never change clock ownership.
+	if _state != State.PLAYING and _state != State.REBOUNDING:
+		return false
+	# Explicit clock ownership: reject manual stepping while AUTO clock owns stepping
+	# or if _process already stepped during the current engine process frame.
+	if _clock_mode != ClockMode.MANUAL:
+		return false
+	if _last_stepped_process_frame == Engine.get_process_frames():
+		return false
 	_step_clock(dt)
+	return true
 
 
 func _step_clock(dt: float) -> void:
 	if dt <= 0.0:
 		return
+	var rate: float = get_effective_rate_hz()
+	if rate <= 0.0:
+		return
 	if _state == State.PLAYING:
-		_elapsed_ticks += dt * float(base_hz)
-		_elapsed_seconds = _elapsed_ticks / float(base_hz)
+		_elapsed_ticks += dt * rate
+		_elapsed_seconds = _elapsed_ticks / rate
 		if _elapsed_ticks + TICK_EPS >= float(total_ticks):
 			_complete_naturally()
 			return
@@ -419,9 +468,10 @@ func _step_clock(dt: float) -> void:
 			_apply_event_slot_visuals(_current_slot)
 			slot_changed.emit(_current_slot, _elapsed_ticks)
 	elif _state == State.REBOUNDING:
-		_rebound_elapsed_ticks += dt * float(base_hz)
+		_rebound_elapsed_ticks += dt * rate
 		if _rebound_elapsed_ticks + TICK_EPS >= float(_rebound_total_ticks):
 			_rebound_elapsed_ticks = float(_rebound_total_ticks)
+			_transition_generation += 1
 			_state = State.RESTORED
 			_show_confirmed_prop()
 			_show_idle_actor()
@@ -444,9 +494,11 @@ func _step_clock(dt: float) -> void:
 func _complete_naturally() -> void:
 	if _state != State.PLAYING:
 		return
+	var rate: float = get_effective_rate_hz()
 	_elapsed_ticks = float(total_ticks)
-	_elapsed_seconds = float(total_ticks) / float(base_hz)
+	_elapsed_seconds = float(total_ticks) / rate if rate > 0.0 else 0.0
 	_current_slot = maxi(0, hold_ticks.size() - 1)
+	_transition_generation += 1
 	_state = State.COMPLETED
 	merged_layer.visible = false
 	if _actor_delta_apply_count == 0:
@@ -464,24 +516,30 @@ func interrupt(policy: String) -> bool:
 	if _state == State.PLAYING:
 		if is_dual_track_active():
 			if policy == "latch":
+				var interrupted_slot: int = _current_slot
+				_transition_generation += 1
 				_state = State.LATCHED
 				merged_layer.visible = false
 				prop_layer.visible = true
 				prop_layer.animation = &"event"
-				prop_layer.set_frame_and_progress(_current_slot, 0.0)
-				_latched_prop_slot = _current_slot
-				_latched_prop_texture = prop_layer.sprite_frames.get_frame_texture(&"event", _current_slot)
+				prop_layer.set_frame_and_progress(interrupted_slot, 0.0)
+				_latched_prop_slot = interrupted_slot
+				_latched_prop_texture = prop_layer.sprite_frames.get_frame_texture(&"event", interrupted_slot)
 				_prop_display_mode = "latched"
 				_show_idle_actor()
-				event_interrupted.emit(policy, _current_slot)
+				event_interrupted.emit(policy, interrupted_slot)
 				return true
 			if policy == "spring_rebound":
+				var interrupted_slot: int = _current_slot
 				var schedule := PackedInt32Array()
-				if _current_slot > 0:
-					for s in range(_current_slot - 1, -1, -1):
+				if interrupted_slot > 0:
+					for s in range(interrupted_slot - 1, -1, -1):
 						schedule.append(s)
 				else:
 					schedule.append(0)
+				var first_rebound_slot: int = schedule[0]
+				_transition_generation += 1
+				var gen: int = _transition_generation
 				_rebound_schedule = schedule
 				_rebound_step_index = 0
 				_rebound_elapsed_ticks = 0.0
@@ -490,34 +548,40 @@ func interrupt(policy: String) -> bool:
 				merged_layer.visible = false
 				prop_layer.visible = true
 				prop_layer.animation = &"event"
-				prop_layer.set_frame_and_progress(_rebound_schedule[0], 0.0)
+				prop_layer.set_frame_and_progress(first_rebound_slot, 0.0)
 				_prop_display_mode = "rebound"
 				_show_idle_actor()
-				event_interrupted.emit(policy, _current_slot)
-				rebound_stepped.emit(0, _rebound_schedule[0])
+				event_interrupted.emit(policy, interrupted_slot)
+				if _transition_generation == gen and _state == State.REBOUNDING:
+					rebound_stepped.emit(0, first_rebound_slot)
 				return true
 			if policy == "restore_confirmed":
+				var interrupted_slot: int = _current_slot
+				_transition_generation += 1
 				_state = State.RESTORED
 				merged_layer.visible = false
 				_show_confirmed_prop()
 				_show_idle_actor()
-				event_interrupted.emit(policy, _current_slot)
+				event_interrupted.emit(policy, interrupted_slot)
 				return true
 		else:
 			# FALLBACK_MERGED: latch and spring_rebound MUST return false with ZERO state change.
 			if policy == "latch" or policy == "spring_rebound":
 				return false
 			if policy == "restore_confirmed":
+				var interrupted_slot: int = _current_slot
+				_transition_generation += 1
 				_state = State.RESTORED
 				merged_layer.visible = false
 				_show_confirmed_prop()
 				_show_idle_actor()
-				event_interrupted.emit(policy, _current_slot)
+				event_interrupted.emit(policy, interrupted_slot)
 				return true
 
 	elif _state == State.REBOUNDING:
 		if policy == "latch":
 			var rebound_slot: int = _rebound_schedule[clampi(_rebound_step_index, 0, _rebound_schedule.size() - 1)]
+			_transition_generation += 1
 			_state = State.LATCHED
 			prop_layer.visible = true
 			prop_layer.animation = &"event"
@@ -529,6 +593,8 @@ func interrupt(policy: String) -> bool:
 			event_interrupted.emit(policy, rebound_slot)
 			return true
 		if policy == "restore_confirmed":
+			var interrupted_slot: int = _current_slot
+			_transition_generation += 1
 			_state = State.RESTORED
 			_rebound_schedule = PackedInt32Array()
 			_rebound_step_index = -1
@@ -537,7 +603,7 @@ func interrupt(policy: String) -> bool:
 			merged_layer.visible = false
 			_show_confirmed_prop()
 			_show_idle_actor()
-			event_interrupted.emit(policy, _current_slot)
+			event_interrupted.emit(policy, interrupted_slot)
 			return true
 		if policy == "spring_rebound":
 			# Idempotent no-op during active rebound.
@@ -600,11 +666,13 @@ func get_prop_terminal_texture() -> Texture2D:
 func get_verification_snapshot() -> Dictionary:
 	return {
 		"state": state_name(),
+		"clock_mode": get_clock_mode(),
 		"event_format": event_format,
 		"verdict": verdict,
 		"dual_tracks_playable": is_dual_track_active(),
 		"clock_version": clock_version,
 		"base_hz": base_hz,
+		"playback_fps": get_effective_rate_hz(),
 		"total_ticks": total_ticks,
 		"hold_ticks": Array(hold_ticks),
 		"elapsed_ticks": snappedf(_elapsed_ticks, 0.000001),

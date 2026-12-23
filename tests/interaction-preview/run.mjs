@@ -8,7 +8,9 @@ import {
   interactionClock,
   cumulativeTickBoundaries,
   eventClockTiming,
+  resolveEventClock,
   slotStartSeconds,
+  createPlaybackClockController,
 } from '../../features/interaction-preview/model.mjs';
 
 const p={position:{x:30,y:50},origin:{x:10,y:20},scale:2,flip_x:true,depth:0};
@@ -114,10 +116,53 @@ assert.equal(interactionClock(8, 8, 0.375).frame, 3);
 assert.equal(interactionClock(8, 8, 0.999).frame, 7);
 assert.equal(slotStartSeconds(3, 8, 8), 0.375);
 
-// Malformed v2 clocks are rejected explicitly
+// Malformed v2 clocks are rejected explicitly (never silently falling back to scalar playback)
 assert.throws(() => eventClockTiming(8, 24, { ...timing2s, clock_version: 2 }), /clock_version/);
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, clock_version: undefined }), /clock_version/);
 assert.throws(() => eventClockTiming(8, 24, { ...timing2s, total_ticks: 47 }), /total_ticks/);
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, total_ticks: undefined }), /total_ticks/);
 assert.throws(() => eventClockTiming(8, 24, { ...timing2s, frame_durations: [4, 6, 5, 8, 7, 5, 6, 6] }), /frame_durations/);
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, frame_durations: undefined }), /frame_durations/);
 assert.throws(() => eventClockTiming(8, 24, { ...timing2s, hold_ticks: [0, 6, 5, 8, 7, 5, 6, 11], frame_durations: [0, 6, 5, 8, 7, 5, 6, 11] }), /positive integers/);
-assert.throws(() => eventClockTiming(8, 24, { ...timing2s, base_hz: 24.5 }), /base_hz/);
-console.log('coip-dual-track-v2 cumulative tick clock and rejection checks passed.');
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, base_hz: 12 }), /base_hz/);
+assert.throws(() => eventClockTiming(8, 8, timing2s), /fps/);
+
+// Discriminated resolveEventClock & pause/resume elapsed-time preservation (CR-M7)
+const v2Stage = {
+  fps: 24,
+  source_indices: [0, 6, 12, 18, 24, 30, 36, 48],
+  ...timing2s,
+};
+const resolvedDiscriminated = resolveEventClock(v2Stage, 'coip-dual-track-v2');
+assert.equal(resolvedDiscriminated.kind, 'v2-variable-hold');
+assert.equal(resolvedDiscriminated.totalDuration, 2.0);
+assert.equal(resolveEventClock({ fps: 8, source_indices: [0, 1, 2, 3, 4, 5, 6, 7] }, 'coip-dual-track-v1').kind, 'v1-uniform');
+assert.throws(() => resolveEventClock({ fps: 24, source_indices: [0, 1, 2, 3, 4, 5, 6, 7], base_hz: 24 }, 'coip-dual-track-v2'), /clock_version/);
+assert.throws(() => resolveEventClock({ fps: 24, source_indices: [0, 1, 2, 3, 4, 5, 6, 7] }, 'coip-dual-track-v2'), /clock_version/);
+assert.throws(() => resolveEventClock({ fps: 8, source_indices: [0, 1, 2, 3, 4, 5, 6, 7], hold_ticks: hold2s }, 'coip-dual-track-v1'), /v2 clock/);
+assert.throws(() => resolveEventClock({ fps: 8, source_indices: [0, 1, 2, 3, 4, 5, 6, 7], base_hz: 24 }), /clock_version/);
+
+// Pause at tick 22 inside slot 3 ([15..23)), wait 500ms, resume -> advances to slot 4 in 1.1 ticks (zero 292ms loss!)
+const ctrl = createPlaybackClockController(resolvedDiscriminated);
+assert.equal(ctrl.advance(1000).frame, 0);
+const atTick22 = ctrl.advance(1000 + (22 / 24) * 1000);
+assert.equal(atTick22.frame, 3);
+const pausedAtTick22 = ctrl.pause(1000 + (22 / 24) * 1000);
+assert.equal(pausedAtTick22.playing, false);
+assert(Math.abs(pausedAtTick22.elapsedSeconds - 22 / 24) < 1e-9);
+// Advancing while paused does not move elapsedSeconds
+assert.deepEqual(ctrl.advance(5000), pausedAtTick22);
+// Resuming after 500ms wall-clock pause continues from exact tick 22
+ctrl.resume(5000);
+const after1_1Ticks = ctrl.advance(5000 + (1.1 / 24) * 1000);
+assert.equal(after1_1Ticks.frame, 4, 'pause/resume must preserve intra-slot elapsed time instead of rewinding to slot start');
+// Explicit seekSlot resets to exact slot boundary and pauses
+const sought = ctrl.seekSlot(3);
+assert.equal(sought.playing, false);
+assert.equal(sought.frame, 3);
+assert(Math.abs(sought.elapsedSeconds - 15 / 24) < 1e-9);
+// Loop wrap-around across 2.0s boundary
+ctrl.resume(6000);
+const wrapped = ctrl.advance(6000 + (34 / 24) * 1000); // 15 + 34 = 49 ticks -> wraps to tick 1 -> slot 0
+assert.equal(wrapped.frame, 0, 'loop wrap-around returns cleanly to slot 0');
+console.log('coip-dual-track-v2 cumulative tick clock, pause/resume preservation, and rejection checks passed.');

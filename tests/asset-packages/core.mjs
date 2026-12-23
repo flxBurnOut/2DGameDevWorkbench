@@ -229,13 +229,13 @@ try {
   assert.deepEqual(events, ['waiter acquired']);
 
   // Event package contract with optional raw_observed_comparator
-  const gifBytes = Buffer.from('GIF89a');
+  const gifBytes = await sharp({ create: { width: 16, height: 16, channels: 4, background: '#ab3478' } }).gif().toBuffer();
   const innerZip = new JSZip();
   const roleEntries = {};
   for (const role of ['actor', 'prop', 'merged', 'raw_observed']) {
-    innerZip.file(`${role}/frames/0001.png`, png);
-    innerZip.file(`${role}/spritesheet.png`, png);
-    innerZip.file(`${role}/preview.gif`, gifBytes);
+    innerZip.file(`${role}/frames/0001.png`, png, { createFolders: false });
+    innerZip.file(`${role}/spritesheet.png`, png, { createFolders: false });
+    innerZip.file(`${role}/preview.gif`, gifBytes, { createFolders: false });
     const roleManifest = Buffer.from(JSON.stringify({
       format: 'coip-role-playback-v1',
       role,
@@ -246,12 +246,12 @@ try {
       spritesheet: { path: 'spritesheet.png', sha256: sha(png) },
       preview: { path: 'preview.gif', sha256: sha(gifBytes) },
     }));
-    innerZip.file(`${role}/manifest.json`, roleManifest);
+    innerZip.file(`${role}/manifest.json`, roleManifest, { createFolders: false });
     roleEntries[role] = { path: `${role}/manifest.json`, sha256: sha(roleManifest) };
   }
-  innerZip.file('uncertainty/0001.png', png);
-  innerZip.file('prop-terminal.png', png);
-  innerZip.file('sweep.png', png);
+  innerZip.file('uncertainty/0001.png', png, { createFolders: false });
+  innerZip.file('prop-terminal.png', png, { createFolders: false });
+  innerZip.file('sweep.png', png, { createFolders: false });
   const stageJson = Buffer.from(JSON.stringify({
     size: [16, 16],
     fps: 8,
@@ -423,11 +423,23 @@ try {
     frameDurations = [4, 6, 5, 8, 7, 5, 6, 7],
     stageFps = 24,
     roleClockOverride = null,
+    roleFormatOverride = null,
     omitExplicitCapabilities = false,
     format = 'coip-dual-track-v2',
     roleFormat = 'coip-role-playback-v2',
+    sourceIndices = null,
+    ptsSeconds = null,
+    measurementPatch = {},
+    fakeGif = false,
+    undersizedSheet = false,
   } = {}) {
     const count = holdTicks.length;
+    const realSheet = await sharp({ create: { width: 16 * count, height: 16, channels: 4, background: '#00000000' } })
+      .composite(Array.from({ length: count }, (_, i) => ({ input: i % 2 === 0 ? png : frame2, left: i * 16, top: 0 })))
+      .png()
+      .toBuffer();
+    const sheetBytes = undersizedSheet ? png : realSheet;
+    const previewGifBytes = fakeGif ? Buffer.from('GIF89a') : gifBytes;
     const inner = new JSZip();
     const roleRefs = {};
     for (const role of ['actor', 'prop', 'merged']) {
@@ -435,11 +447,11 @@ try {
       for (let i = 0; i < count; i++) {
         const frameBytes = i % 2 === 0 ? png : frame2;
         const rel = `frames/${String(i + 1).padStart(4, '0')}.png`;
-        inner.file(`${role}/${rel}`, frameBytes);
+        inner.file(`${role}/${rel}`, frameBytes, { createFolders: false });
         frames.push({ path: rel, sha256: sha(frameBytes) });
       }
-      inner.file(`${role}/spritesheet.png`, png);
-      inner.file(`${role}/preview.gif`, gifBytes);
+      inner.file(`${role}/spritesheet.png`, sheetBytes, { createFolders: false });
+      inner.file(`${role}/preview.gif`, previewGifBytes, { createFolders: false });
       const roleClock = roleClockOverride?.[role] ?? {
         clock_version: clockVersion,
         base_hz: baseHz,
@@ -448,32 +460,32 @@ try {
         frame_durations: frameDurations,
       };
       const rm = Buffer.from(JSON.stringify({
-        format: roleFormat,
+        format: roleFormatOverride?.[role] ?? roleFormat,
         role,
         width: 16,
         height: 16,
         fps: stageFps,
         ...(format === 'coip-dual-track-v2' || roleClockOverride?.[role] ? roleClock : {}),
         frames,
-        spritesheet: { path: 'spritesheet.png', sha256: sha(png) },
-        preview: { path: 'preview.gif', sha256: sha(gifBytes) },
+        spritesheet: { path: 'spritesheet.png', sha256: sha(sheetBytes) },
+        preview: { path: 'preview.gif', sha256: sha(previewGifBytes) },
       }));
-      inner.file(`${role}/manifest.json`, rm);
+      inner.file(`${role}/manifest.json`, rm, { createFolders: false });
       roleRefs[role] = { path: `${role}/manifest.json`, sha256: sha(rm) };
     }
     const uncertainty = [];
     for (let i = 0; i < count; i++) {
       const rel = `uncertainty/${String(i + 1).padStart(4, '0')}.png`;
-      inner.file(rel, png);
+      inner.file(rel, png, { createFolders: false });
       uncertainty.push({ path: rel, sha256: sha(png) });
     }
-    inner.file('prop-terminal.png', frame2);
-    inner.file('sweep.png', png);
+    inner.file('prop-terminal.png', frame2, { createFolders: false });
+    inner.file('sweep.png', png, { createFolders: false });
     const stageObj = {
       size: [16, 16],
       fps: stageFps,
-      source_indices: Array.from({ length: count }, (_, i) => i * 6),
-      pts_seconds: Array.from({ length: count }, (_, i) => (i * 6) / 24),
+      source_indices: sourceIndices ?? Array.from({ length: count }, (_, i) => i * 6),
+      pts_seconds: ptsSeconds ?? Array.from({ length: count }, (_, i) => (i * 6) / 24),
       actor_origin_start: [0, 0],
       actor_origin_end: [8, -4],
       actor_delta: [8, -4],
@@ -485,7 +497,7 @@ try {
       frame_durations: frameDurations,
     };
     const stageBuf = Buffer.from(JSON.stringify(stageObj));
-    inner.file('stage.json', stageBuf);
+    inner.file('stage.json', stageBuf, { createFolders: false });
     const isPass = verdict === 'PASS_DUAL_TRACK';
     const manifestObj = {
       format,
@@ -511,17 +523,18 @@ try {
         terminal_requires_actor_restore: true,
       }),
     };
-    inner.file('manifest.json', Buffer.from(JSON.stringify(manifestObj)));
+    inner.file('manifest.json', Buffer.from(JSON.stringify(manifestObj)), { createFolders: false });
     const innerBytes = await zipBytes(inner);
     const measBuf = Buffer.from(JSON.stringify({
       applied_to_measured_tracks: false,
       accounts: { Pre_Calibration: [], Post_L1: [], after_local_repair: [] },
       reasons: isPass ? [] : ['endpoint silhouette IoU below 0.88'],
+      ...measurementPatch,
     }));
     const prefix = 'event/v2-event-12345678/';
     const outerFiles = [
       ['dual-track.zip', innerBytes, 'package', 'application/zip'],
-      ['preview.gif', gifBytes, 'preview', 'image/gif'],
+      ['preview.gif', previewGifBytes, 'preview', 'image/gif'],
       ['measurements.json', measBuf, 'measurements', 'application/json'],
       ['actor-start.png', png, 'anchor', 'image/png'],
       ['actor-end.png', png, 'anchor', 'image/png'],
@@ -529,7 +542,7 @@ try {
       ['prop-end.png', frame2, 'anchor', 'image/png'],
     ];
     const outer = new JSZip();
-    for (const [name, data] of outerFiles) outer.file(prefix + name, data);
+    for (const [name, data] of outerFiles) outer.file(prefix + name, data, { createFolders: false });
     outer.file('forge-assets.json', Buffer.from(JSON.stringify({
       format: 'forge-asset-archive',
       version: 1,
@@ -547,7 +560,7 @@ try {
           sha256: sha(data),
         })),
       }],
-    })));
+    })), { createFolders: false });
     return (await inspect(await zipBytes(outer), 'v2-event.zip')).candidates[0];
   }
 
@@ -571,6 +584,13 @@ try {
     { label: 'mismatched frame_durations', opts: { frameDurations: [4, 6, 5, 8, 7, 5, 6, 6] } },
     { label: 'normalized float frame_durations', opts: { frameDurations: [0.5, 1, 1, 1, 1, 1, 1, 1.5] } },
     { label: 'wrong total_ticks sum', opts: { totalTicks: 47 } },
+    { label: 'noncanonical total_ticks 36', opts: { totalTicks: 36, holdTicks: [4, 4, 5, 5, 5, 5, 4, 4], frameDurations: [4, 4, 5, 5, 5, 5, 4, 4] } },
+    { label: 'noncanonical base_hz 12 (4s)', opts: { baseHz: 12, stageFps: 12 } },
+    { label: 'mixed coip-role-playback-v1 inside v2', opts: { roleFormatOverride: { actor: 'coip-role-playback-v1' } } },
+    { label: 'repeated source_indices in v2', opts: { sourceIndices: [0, 6, 6, 18, 24, 30, 36, 42], ptsSeconds: [0, 0.25, 0.25, 0.75, 1.0, 1.25, 1.5, 1.75] } },
+    { label: 'contradictory measurement hold_ticks', opts: { measurementPatch: { kinematic_reconstruction: { applied_to_measured_tracks: false, sampling: { hold_ticks: [6, 4, 5, 8, 7, 5, 6, 7] } } } } },
+    { label: 'fake 6-byte GIF89a', opts: { fakeGif: true } },
+    { label: 'undersized 1-frame spritesheet', opts: { undersizedSheet: true } },
     { label: 'non-positive hold_ticks', opts: { holdTicks: [0, 6, 5, 8, 7, 5, 6, 11], frameDurations: [0, 6, 5, 8, 7, 5, 6, 11] } },
     { label: 'stage fps != base_hz', opts: { stageFps: 8 } },
     { label: 'missing explicit capabilities in v2', opts: { omitExplicitCapabilities: true } },

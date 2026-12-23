@@ -275,7 +275,7 @@ func _run() -> void:
 	check(not bool(fb_player.call("interrupt", "restore_confirmed")), "FALLBACK_MERGED post-completion interrupt returns false")
 	check(fb_player.call("get_verification_snapshot") == fb_done, "FALLBACK_MERGED post-completion state stays immutable")
 
-	# 6. coip-dual-track-v1 backward compatibility
+	# 6. coip-dual-track-v1 backward compatibility (integer + fractional FPS CR-M10)
 	var v1_scene: PackedScene = load("res://Assets/PassEventV1/event.tscn") as PackedScene
 	check(v1_scene != null, "load PassEventV1 event.tscn")
 	if v1_scene != null:
@@ -294,9 +294,94 @@ func _run() -> void:
 		check(v1_done["state"] == "COMPLETED" and int(v1_done["actor_delta_apply_count"]) == 1, "v1 completes cleanly with single actor_delta apply")
 		v1_player.queue_free()
 
+	var v1_75_scene: PackedScene = load("res://Assets/PassEventV1_7_5/event.tscn") as PackedScene
+	check(v1_75_scene != null, "load PassEventV1_7_5 event.tscn (fractional 7.5 FPS)")
+	if v1_75_scene != null:
+		var p75: Node2D = v1_75_scene.instantiate() as Node2D
+		root.add_child(p75)
+		await process_frame
+		check(is_equal_approx(float(p75.call("get_total_duration_seconds")), 8.0 / 7.5), "v1 7.5 FPS total duration == 8/7.5s")
+		check(bool(p75.call("start")), "v1 7.5 FPS start() succeeds")
+		p75.call("advance_time", 1.0)
+		check(p75.call("get_verification_snapshot")["state"] == "PLAYING", "v1 7.5 FPS must NOT complete prematurely at 1.0s")
+		p75.call("advance_time", 0.1)
+		check(p75.call("get_verification_snapshot")["state"] == "COMPLETED", "v1 7.5 FPS completes at 1.0667s")
+		p75.queue_free()
+
+	var v1_05_scene: PackedScene = load("res://Assets/PassEventV1_0_5/event.tscn") as PackedScene
+	check(v1_05_scene != null, "load PassEventV1_0_5 event.tscn (fractional 0.5 FPS)")
+	if v1_05_scene != null:
+		var p05: Node2D = v1_05_scene.instantiate() as Node2D
+		root.add_child(p05)
+		await process_frame
+		check(is_equal_approx(float(p05.call("get_total_duration_seconds")), 16.0), "v1 0.5 FPS total duration == 16.0s")
+		check(bool(p05.call("start")), "v1 0.5 FPS start() succeeds without 0 Hz crash")
+		p05.call("advance_time", 8.0)
+		var s05_mid: Dictionary = p05.call("get_verification_snapshot")
+		check(s05_mid["state"] == "PLAYING" and int(s05_mid["current_slot"]) == 4, "v1 0.5 FPS midpoint at 8.0s is slot 4")
+		p05.call("advance_time", 8.0)
+		check(p05.call("get_verification_snapshot")["state"] == "COMPLETED", "v1 0.5 FPS completes at 16.0s")
+		p05.queue_free()
+
+	# 7. CR-M9: Reentrant signal handler safety & explicit AUTO vs MANUAL clock ownership
+	var reentrant_player: Node2D = pass_scene.instantiate() as Node2D
+	root.add_child(reentrant_player)
+	await process_frame
+	var rebound_stepped_during_cancel: int = 0
+	reentrant_player.connect("rebound_stepped", func(_idx: int, _slot: int): rebound_stepped_during_cancel += 1)
+	reentrant_player.connect("event_interrupted", func(pol: String, _slot: int):
+		if pol == "spring_rebound":
+			reentrant_player.call("restore_confirmed"))
+	check(bool(reentrant_player.call("start")), "reentrant test start() succeeds")
+	reentrant_player.call("advance_time", 15.0 / 24.0)
+	check(bool(reentrant_player.call("interrupt", "spring_rebound")), "reentrant spring_rebound does not crash when handler calls restore_confirmed()")
+	check(reentrant_player.call("get_verification_snapshot")["state"] == "RESTORED", "reentrant restore_confirmed leaves state RESTORED")
+	check(rebound_stepped_during_cancel == 0, "rebound_stepped suppressed when reentrant handler canceled rebound")
+	reentrant_player.queue_free()
+
+	var auto_player: Node2D = pass_scene.instantiate() as Node2D
+	root.add_child(auto_player)
+	await process_frame
+	auto_player.call("set_auto_advance", true)
+	check(auto_player.call("get_clock_mode") == "AUTO", "auto_advance enables AUTO clock mode")
+	check(bool(auto_player.call("start")), "AUTO clock player starts")
+	var snap_before_manual_reject: Dictionary = auto_player.call("get_verification_snapshot")
+	check(not bool(auto_player.call("advance_time", 0.5)), "advance_time() rejected while AUTO clock owns stepping (zero double-step)")
+	check(auto_player.call("get_verification_snapshot") == snap_before_manual_reject, "rejected advance_time() in AUTO mode causes zero mutation")
+	await process_frame
+	await process_frame
+	var snap_auto_progressed: Dictionary = auto_player.call("get_verification_snapshot")
+	check(float(snap_auto_progressed["elapsed_ticks"]) > 0.0, "AUTO clock advances via _process")
+	auto_player.call("set_deterministic_clock", true)
+	auto_player.call("reset")
+	check(bool(auto_player.call("start")), "manual mode restart succeeds")
+	auto_player.call("advance_time", 5.0)
+	auto_player.call("set_auto_advance", true)
+	check(not bool(auto_player.call("advance_time", 0.0)), "post-completion advance_time(0) returns false")
+	check(auto_player.call("get_clock_mode") == "AUTO", "post-completion advance_time does not alter clock ownership")
+	auto_player.call("reset")
+	check(auto_player.call("get_clock_mode") == "AUTO", "reset preserves explicit clock ownership")
+	auto_player.queue_free()
+
+	# 8. CR-M8: Fresh replay=None real-SAM shared-archive end-to-end event verification
+	var sam_scene: PackedScene = load("res://Assets/SamE2EEvent/event.tscn") as PackedScene
+	check(sam_scene != null, "load SamE2EEvent event.tscn (real-SAM shared archive)")
+	if sam_scene != null:
+		var sam_player: Node2D = sam_scene.instantiate() as Node2D
+		root.add_child(sam_player)
+		await process_frame
+		check(is_equal_approx(float(sam_player.call("get_total_duration_seconds")), 1.0), "SamE2EEvent total duration == 1.0s (24 ticks @ 24 Hz)")
+		check(bool(sam_player.call("start")), "SamE2EEvent start() succeeds")
+		sam_player.call("advance_time", 1.0)
+		var sam_done: Dictionary = sam_player.call("get_verification_snapshot")
+		check(sam_done["state"] == "COMPLETED" and int(sam_done["actor_delta_apply_count"]) == 1, "SamE2EEvent completes with single actor_delta apply")
+		var sam_prop: AnimatedSprite2D = sam_player.get_node("PropLayer") as AnimatedSprite2D
+		check(sam_prop.visible and sam_prop.animation == &"terminal", "SamE2EEvent persists independent P_S1 terminal prop")
+		sam_player.queue_free()
+
 	fb_player.queue_free()
 	sv.queue_free()
 	await process_frame
 	if failures.is_empty():
-		print("COIP_EVENT_ENGINE_OK: v2_clock=48t@24hz rendered_3layer_fb_ok fallback_strict_ok v1_compat_ok")
+		print("COIP_EVENT_ENGINE_OK: v2_clock=48t@24hz rendered_3layer_fb_ok fallback_strict_ok v1_fractional_ok reentrant_clock_ok sam_e2e_ok")
 	quit(0 if failures.is_empty() else 1)

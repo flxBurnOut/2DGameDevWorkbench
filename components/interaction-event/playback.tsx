@@ -2,10 +2,10 @@
 /* oxlint-disable next/no-img-element -- All playback planes use the same native transparent grid. */
 import { useEffect, useState, useRef, useMemo } from 'react';
 import {
-  eventClockTiming,
-  interactionClock,
-  slotStartSeconds,
-  type EventClockTiming,
+  createPlaybackClockController,
+  resolveEventClock,
+  type PlaybackClockController,
+  type ResolvedEventClock,
 } from '@/features/interaction-preview/model.mjs';
 import { InterruptionReview } from './interruption-review';
 import {
@@ -63,50 +63,67 @@ export function Playback({
   const result = event.result!;
   const [media, setMedia] = useState<Media>();
   const [frame, setFrame] = useState(0);
-  const cursor = useRef(0);
+  const controllerRef = useRef<PlaybackClockController | null>(null);
   const [playing, setPlaying] = useState(true);
   const [actor, setActor] = useState(true);
   const [prop, setProp] = useState(true);
   const [compare, setCompare] = useState(false);
   const [rawCompare, setRawCompare] = useState(false);
-  const stageWithClock = result.stage as NonNullable<EventData['result']>['stage'] &
-    Partial<EventClockTiming>;
+  const resultWithFormat = result as NonNullable<EventData['result']> & {
+    format?: string;
+  };
+  const stageWithClock = result.stage as NonNullable<EventData['result']>['stage'] & {
+    clock_version?: unknown;
+    base_hz?: unknown;
+    total_ticks?: unknown;
+    hold_ticks?: unknown;
+    frame_durations?: unknown;
+  };
   const {
     fps,
     size,
     actor_delta: delta,
     source_indices: order,
     pts_seconds: pts,
-    clock_version: clockVersion,
-    base_hz: baseHz,
-    total_ticks: totalTicks,
-    hold_ticks: holdTicks,
-    frame_durations: frameDurations,
   } = stageWithClock;
   const [width, height] = size;
   const fallback = result.verdict !== 'PASS_DUAL_TRACK' || result.dual_tracks_playable === false;
   const count = order.length;
-  const variableTiming = useMemo<EventClockTiming | null>(() => {
-    if (!Array.isArray(holdTicks) || typeof baseHz !== 'number') return null;
-    return {
-      clock_version: clockVersion,
-      base_hz: baseHz,
-      total_ticks: totalTicks,
-      hold_ticks: holdTicks,
-      frame_durations: frameDurations,
-    };
-  }, [clockVersion, baseHz, totalTicks, holdTicks, frameDurations]);
-  const clockSpec = useMemo(
-    () => eventClockTiming(count, fps, variableTiming),
-    [count, fps, variableTiming],
-  );
+  const clockResolution = useMemo<
+    { ok: true; spec: ResolvedEventClock } | { ok: false; error: string }
+  >(() => {
+    try {
+      return {
+        ok: true,
+        spec: resolveEventClock(stageWithClock, resultWithFormat.format ?? null),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : '播放时钟格式无效。',
+      };
+    }
+  }, [stageWithClock, resultWithFormat.format]);
+  const clockSpec = clockResolution.ok ? clockResolution.spec : null;
+  const clockError = clockResolution.ok ? null : clockResolution.error;
+  useEffect(() => {
+    if (clockError) onError(clockError);
+  }, [clockError, onError]);
+  useEffect(() => {
+    if (!clockSpec) {
+      controllerRef.current = null;
+      return;
+    }
+    controllerRef.current = createPlaybackClockController(clockSpec);
+  }, [clockSpec, event.id]);
   useEffect(() => {
     const ctrl = new AbortController();
     void eventCall<Media>({ operation: 'playback', id: event.id }, ctrl.signal)
       .then((data) => {
         if (!ctrl.signal.aborted) {
-          cursor.current = 0;
+          controllerRef.current?.reset(true);
           setFrame(0);
+          setPlaying(true);
           setActor(true);
           setProp(true);
           setCompare(false);
@@ -120,39 +137,46 @@ export function Playback({
     return () => ctrl.abort();
   }, [event.id, onError]);
   useEffect(() => {
-    if (!playing || !media) return;
+    const controller = controllerRef.current;
+    if (!controller || !media) return;
+    if (!playing) {
+      controller.pause(performance.now());
+      return;
+    }
     let raf = 0;
-    const initialOffsetSeconds = slotStartSeconds(
-      cursor.current,
-      count,
-      fps,
-      variableTiming,
-    );
-    const totalDuration = clockSpec.totalDuration;
-    const start = performance.now() - initialOffsetSeconds * 1000;
+    controller.resume(performance.now());
     const tick = (now: number) => {
-      const elapsed = (Math.max(0, now - start) / 1000) % totalDuration;
-      cursor.current = interactionClock(count, fps, elapsed, variableTiming).frame;
-      setFrame(cursor.current);
+      const state = controller.advance(now);
+      setFrame(state.frame);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-    // Frame changes belong to this clock. Seeking always pauses it first.
-  }, [count, fps, playing, media, variableTiming, clockSpec.totalDuration]);
+    return () => {
+      cancelAnimationFrame(raf);
+      controller.pause(performance.now());
+    };
+    // Exact intra-slot elapsedSeconds persists across pause/resume; seekSlot resets to a slot boundary.
+  }, [playing, media, clockSpec]);
   const title = fallback ? '合体播放 · 已降级' : '双轨联合预览';
   const messages: Record<string, string> = {
     'endpoint silhouette IoU below 0.88': '首末帧轮廓与原图的重合度低于 88%。',
     'more than 12% unresolved in a frame': '单帧归属未定的像素超过 12%。',
   };
+  if (clockError || !clockSpec) {
+    return (
+      <p className="ev-warning" role="alert">
+        交互事件播放时钟无效，已拒绝回退播放：{clockError}
+      </p>
+    );
+  }
   if (!media) return <p>正在核对交付包与帧序…</p>;
   const tracks = media.tracks;
   const review = propTrackReview(result, media);
   const propOnly = !actor && prop && !compare && !rawCompare;
   function seek(slot: number) {
+    const state = controllerRef.current?.seekSlot(slot);
     setPlaying(false);
-    cursor.current = slot;
-    setFrame(slot);
+    setFrame(state ? state.frame : slot);
   }
   const rawObserved = media.comparators?.raw_observed;
   const hasRawObserved = Boolean(rawObserved && rawObserved.length > 0);

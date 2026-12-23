@@ -1,23 +1,65 @@
 export type Point = {x:number;y:number};
 export type EventClockTiming = {
-  clock_version?: number;
-  base_hz: number;
-  total_ticks?: number;
+  clock_version: 1;
+  base_hz: 24;
+  total_ticks: 24 | 48;
   hold_ticks: number[];
-  frame_durations?: number[];
+  frame_durations: number[];
+};
+export type ResolvedEventClock =
+  | {
+      kind: 'v1-uniform';
+      variable: false;
+      clockVersion: 0;
+      baseHz: number;
+      totalTicks: number;
+      holdTicks: number[];
+      frameDurations: number[];
+      boundaries: number[];
+      totalDuration: number;
+    }
+  | {
+      kind: 'v2-variable-hold';
+      variable: true;
+      clockVersion: 1;
+      baseHz: 24;
+      totalTicks: 24 | 48;
+      holdTicks: number[];
+      frameDurations: number[];
+      boundaries: number[];
+      totalDuration: number;
+    };
+export type PlaybackClockState = {
+  elapsedSeconds: number;
+  frame: number;
+  playing: boolean;
+};
+export type PlaybackClockController = {
+  snapshot(): PlaybackClockState;
+  advance(nowMs: number): PlaybackClockState;
+  pause(nowMs?: number | null): PlaybackClockState;
+  resume(nowMs?: number | null): PlaybackClockState;
+  seekSlot(slot: number): PlaybackClockState;
+  reset(autoPlay?: boolean): PlaybackClockState;
 };
 export function cumulativeTickBoundaries(holdTicks: number[]): number[];
-export function eventClockTiming(count: number, fps: number, timing?: EventClockTiming | null): {
-  variable: boolean;
-  clockVersion: number;
-  baseHz: number;
-  totalTicks: number;
-  holdTicks: number[];
-  boundaries: number[];
-  totalDuration: number;
-};
+export function eventClockTiming(count: number, fps: number, timing?: EventClockTiming | null): ResolvedEventClock;
+export function resolveEventClock(
+  stage: {
+    fps: number;
+    source_indices?: number[];
+    count?: number;
+    clock_version?: unknown;
+    base_hz?: unknown;
+    total_ticks?: unknown;
+    hold_ticks?: unknown;
+    frame_durations?: unknown;
+  },
+  format?: string | null,
+): ResolvedEventClock;
 export function slotStartSeconds(slot: number, count: number, fps: number, timing?: EventClockTiming | null): number;
 export function interactionClock(count:number,fps:number,seconds:number,timing?:EventClockTiming|null):{time:number;frame:number;tick?:number;totalDuration?:number;boundaries?:number[]};
+export function createPlaybackClockController(clockSpec: ResolvedEventClock): PlaybackClockController;
 export type Placement = {position:Point;origin:Point;scale:number;flip_x:boolean;facing:'left'|'right'|'unknown';depth:number};
 export type Anchor = {id:string;name:string;part:string;provenance:'manual'|'confirmed_structure';evidence:string;samples:{frame:number;state:'visible'|'inferred'|'unknown'|'occluded';point:Point|null}[]};
 export type ObjectFrame = {raw_index:number;sha256:string;png_base64:string;duration:number;width:number;height:number;region:{x:number;y:number;width:number;height:number}|null};

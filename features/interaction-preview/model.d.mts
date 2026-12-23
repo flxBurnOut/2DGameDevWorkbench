@@ -1,5 +1,23 @@
 export type Point = {x:number;y:number};
-export function interactionClock(count:number,fps:number,seconds:number):{time:number;frame:number};
+export type EventClockTiming = {
+  clock_version?: number;
+  base_hz: number;
+  total_ticks?: number;
+  hold_ticks: number[];
+  frame_durations?: number[];
+};
+export function cumulativeTickBoundaries(holdTicks: number[]): number[];
+export function eventClockTiming(count: number, fps: number, timing?: EventClockTiming | null): {
+  variable: boolean;
+  clockVersion: number;
+  baseHz: number;
+  totalTicks: number;
+  holdTicks: number[];
+  boundaries: number[];
+  totalDuration: number;
+};
+export function slotStartSeconds(slot: number, count: number, fps: number, timing?: EventClockTiming | null): number;
+export function interactionClock(count:number,fps:number,seconds:number,timing?:EventClockTiming|null):{time:number;frame:number;tick?:number;totalDuration?:number;boundaries?:number[]};
 export type Placement = {position:Point;origin:Point;scale:number;flip_x:boolean;facing:'left'|'right'|'unknown';depth:number};
 export type Anchor = {id:string;name:string;part:string;provenance:'manual'|'confirmed_structure';evidence:string;samples:{frame:number;state:'visible'|'inferred'|'unknown'|'occluded';point:Point|null}[]};
 export type ObjectFrame = {raw_index:number;sha256:string;png_base64:string;duration:number;width:number;height:number;region:{x:number;y:number;width:number;height:number}|null};

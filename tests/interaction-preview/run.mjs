@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import './import.mjs';
-import { worldPoint, localPoint, sampleAt, evaluateInteraction } from '../../features/interaction-preview/model.mjs';
+import {
+  worldPoint,
+  localPoint,
+  sampleAt,
+  evaluateInteraction,
+  interactionClock,
+  cumulativeTickBoundaries,
+  eventClockTiming,
+  slotStartSeconds,
+} from '../../features/interaction-preview/model.mjs';
 
 const p={position:{x:30,y:50},origin:{x:10,y:20},scale:2,flip_x:true,depth:0};
 assert.deepEqual(worldPoint({x:13,y:17},p),{x:24,y:44});
@@ -57,3 +66,58 @@ assert.equal(evaluateInteraction(source,atEnd)[0].status,'unknown','out-of-range
 atEnd.relations[0].window={start:.7,end:.6};
 assert.equal(evaluateInteraction(source,atEnd)[0].status,'unknown','unfinished UI range must not invent an interval');
 console.log('Exclusive-end and invalid draft-window checks passed.');
+
+// coip-dual-track-v2 variable-hold cumulative tick boundaries & seeking tests
+const hold2s = [4, 6, 5, 8, 7, 5, 6, 7];
+const expectedBounds2s = [0, 4, 10, 15, 23, 30, 35, 41, 48];
+assert.deepEqual(cumulativeTickBoundaries(hold2s), expectedBounds2s);
+const timing2s = {
+  clock_version: 1,
+  base_hz: 24,
+  total_ticks: 48,
+  hold_ticks: hold2s,
+  frame_durations: [...hold2s],
+};
+const resolved2s = eventClockTiming(8, 24, timing2s);
+assert.equal(resolved2s.variable, true);
+assert.equal(resolved2s.totalDuration, 2.0);
+assert.deepEqual(resolved2s.boundaries, expectedBounds2s);
+for (let slot = 0; slot < hold2s.length; slot++) {
+  const startSec = expectedBounds2s[slot] / 24;
+  assert.equal(slotStartSeconds(slot, 8, 24, timing2s), startSec);
+  assert.equal(interactionClock(8, 24, startSec, timing2s).frame, slot, `exact boundary start for slot ${slot}`);
+  if (slot > 0) {
+    assert.equal(
+      interactionClock(8, 24, (expectedBounds2s[slot] - 0.01) / 24, timing2s).frame,
+      slot - 1,
+      `just before boundary belongs to slot ${slot - 1}`,
+    );
+  }
+  const midSec = (expectedBounds2s[slot] + hold2s[slot] * 0.5) / 24;
+  assert.equal(interactionClock(8, 24, midSec, timing2s).frame, slot, `midpoint for slot ${slot}`);
+}
+assert.equal(interactionClock(8, 24, 2.0, timing2s).frame, 7, 'end clamps to last slot');
+assert.equal(interactionClock(8, 24, 5.0, timing2s).frame, 7, 'overshoot clamps to last slot');
+assert.equal(interactionClock(8, 24, -0.5, timing2s).frame, 0, 'negative time clamps to slot 0');
+
+// 1s fixture [2,4,2,4,4,2,3,3] @ 24 Hz
+const hold1s = [2, 4, 2, 4, 4, 2, 3, 3];
+assert.deepEqual(cumulativeTickBoundaries(hold1s), [0, 2, 6, 8, 12, 16, 18, 21, 24]);
+const timing1s = { clock_version: 1, base_hz: 24, total_ticks: 24, hold_ticks: hold1s, frame_durations: [...hold1s] };
+assert.equal(eventClockTiming(8, 24, timing1s).totalDuration, 1.0);
+assert.equal(interactionClock(8, 24, 16 / 24, timing1s).frame, 5);
+assert.equal(interactionClock(8, 24, 15.99 / 24, timing1s).frame, 4);
+
+// Uniform v1 clock remains 100% identical
+assert.equal(interactionClock(8, 8, 0.0).frame, 0);
+assert.equal(interactionClock(8, 8, 0.375).frame, 3);
+assert.equal(interactionClock(8, 8, 0.999).frame, 7);
+assert.equal(slotStartSeconds(3, 8, 8), 0.375);
+
+// Malformed v2 clocks are rejected explicitly
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, clock_version: 2 }), /clock_version/);
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, total_ticks: 47 }), /total_ticks/);
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, frame_durations: [4, 6, 5, 8, 7, 5, 6, 6] }), /frame_durations/);
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, hold_ticks: [0, 6, 5, 8, 7, 5, 6, 11], frame_durations: [0, 6, 5, 8, 7, 5, 6, 11] }), /positive integers/);
+assert.throws(() => eventClockTiming(8, 24, { ...timing2s, base_hz: 24.5 }), /base_hz/);
+console.log('coip-dual-track-v2 cumulative tick clock and rejection checks passed.');

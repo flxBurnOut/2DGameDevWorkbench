@@ -55,9 +55,107 @@ export function objectAt(context, seconds) {
   return { state, frame, image: state.frames[frame], state_started: start };
 }
 
-export function interactionClock(count, fps, seconds) {
-  const time = Math.max(0, Math.min(seconds, count / fps - 1e-8));
-  return { time, frame: Math.floor(time * fps + 1e-9) };
+export function cumulativeTickBoundaries(holdTicks) {
+  if (!Array.isArray(holdTicks) || holdTicks.length === 0) {
+    throw new Error('hold_ticks must be a non-empty array of positive integers');
+  }
+  const boundaries = [0];
+  let acc = 0;
+  for (const ticks of holdTicks) {
+    if (!Number.isInteger(ticks) || ticks <= 0) {
+      throw new Error('hold_ticks entries must be positive integers');
+    }
+    acc += ticks;
+    boundaries.push(acc);
+  }
+  return boundaries;
+}
+
+export function eventClockTiming(count, fps, timing = null) {
+  if (!Number.isInteger(count) || count <= 0) {
+    throw new Error('count must be a positive integer');
+  }
+  if (!timing) {
+    if (!Number.isFinite(fps) || fps <= 0) {
+      throw new Error('fps must be a positive finite number');
+    }
+    return {
+      variable: false,
+      clockVersion: 0,
+      baseHz: fps,
+      totalTicks: count,
+      holdTicks: Array.from({ length: count }, () => 1),
+      boundaries: Array.from({ length: count + 1 }, (_, i) => i),
+      totalDuration: count / fps,
+    };
+  }
+  const clockVersion = timing.clock_version ?? timing.clockVersion;
+  if (clockVersion !== undefined && clockVersion !== 1) {
+    throw new Error(`Unsupported clock_version: ${String(clockVersion)}`);
+  }
+  const baseHz = timing.base_hz ?? timing.baseHz;
+  const holdTicks = timing.hold_ticks ?? timing.holdTicks;
+  const frameDurations = timing.frame_durations ?? timing.frameDurations;
+  const totalTicksDeclared = timing.total_ticks ?? timing.totalTicks;
+  if (!Number.isInteger(baseHz) || baseHz <= 0 || baseHz > 240) {
+    throw new Error('base_hz must be a positive integer <= 240');
+  }
+  if (!Array.isArray(holdTicks) || holdTicks.length !== count) {
+    throw new Error('hold_ticks length must match frame count');
+  }
+  const boundaries = cumulativeTickBoundaries(holdTicks);
+  const totalTicks = boundaries[boundaries.length - 1];
+  if (totalTicksDeclared !== undefined && (!Number.isInteger(totalTicksDeclared) || totalTicksDeclared !== totalTicks)) {
+    throw new Error('total_ticks must equal sum(hold_ticks)');
+  }
+  if (frameDurations !== undefined) {
+    if (
+      !Array.isArray(frameDurations) ||
+      frameDurations.length !== count ||
+      frameDurations.some((value, i) => !Number.isInteger(value) || value !== holdTicks[i])
+    ) {
+      throw new Error('frame_durations must match positive integer hold_ticks');
+    }
+  }
+  return {
+    variable: true,
+    clockVersion: clockVersion ?? 1,
+    baseHz,
+    totalTicks,
+    holdTicks: [...holdTicks],
+    boundaries,
+    totalDuration: totalTicks / baseHz,
+  };
+}
+
+export function slotStartSeconds(slot, count, fps, timing = null) {
+  const clock = eventClockTiming(count, fps, timing);
+  const clamped = Math.max(0, Math.min(count - 1, Math.trunc(slot)));
+  return clock.boundaries[clamped] / clock.baseHz;
+}
+
+export function interactionClock(count, fps, seconds, timing = null) {
+  if (!timing) {
+    const time = Math.max(0, Math.min(seconds, count / fps - 1e-8));
+    return { time, frame: Math.floor(time * fps + 1e-9) };
+  }
+  const clock = eventClockTiming(count, fps, timing);
+  const time = Math.max(0, Math.min(seconds, clock.totalDuration - 1e-8));
+  const tick = time * clock.baseHz + 1e-9;
+  let frame = count - 1;
+  for (let i = 0; i < count; i++) {
+    if (tick < clock.boundaries[i + 1]) {
+      frame = i;
+      break;
+    }
+  }
+  return {
+    time,
+    frame,
+    tick: Math.min(clock.totalTicks - 1, Math.floor(tick)),
+    totalDuration: clock.totalDuration,
+    boundaries: clock.boundaries,
+  };
 }
 
 export function sampleAt(source, context, seconds) {

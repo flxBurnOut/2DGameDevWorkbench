@@ -4,8 +4,10 @@ import { constants as fsConstants } from 'node:fs';
 import { mkdtemp, mkdir, readFile, writeFile, cp, access } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import JSZip from 'jszip';
 import sharp from 'sharp';
 import { getConversationGuidance } from '../../lib/workbench/agent-api.mjs';
+import { inspectAssetPackage } from '../../lib/workbench/asset-packages.mjs';
 
 const root = process.cwd();
 const skill = '.agents/skills/forge-game-engineering';
@@ -116,14 +118,255 @@ console.log(await run(python, ['-X', 'utf8', 'tests/game-engineering/test_stagin
 const stage = `${skill}/scripts/stage_assets.py`;
 const spriteOut = path.join(dir, 'sprite');
 await run(python, ['-X', 'utf8', stage, 'sprite', path.join(fixtures, 'sprite.json'), '--output', spriteOut, '--resource-root', 'Assets/Hero']);
+
+// Build fresh private replay=None outer 7-file Forge event archive fixtures (shared across JS, Python staging, and Godot 4.7.2)
+async function makeRectRgbaPng(width, height, rect, rgba, marker = null) {
+  const buf = Buffer.alloc(width * height * 4, 0);
+  const [x0, y0, x1, y1] = rect;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = (y * width + x) * 4;
+      buf[idx] = rgba[0];
+      buf[idx + 1] = rgba[1];
+      buf[idx + 2] = rgba[2];
+      buf[idx + 3] = rgba[3];
+    }
+  }
+  if (marker) {
+    const [mx, my, mrgba] = marker;
+    const idx = (my * width + mx) * 4;
+    buf[idx] = mrgba[0];
+    buf[idx + 1] = mrgba[1];
+    buf[idx + 2] = mrgba[2];
+    buf[idx + 3] = mrgba[3];
+  }
+  return await sharp(buf, { raw: { width, height, channels: 4 } }).png().toBuffer();
+}
+
+async function buildEventOuterArchive({
+  filename,
+  entryKey,
+  format = 'coip-dual-track-v2',
+  verdict = 'PASS_DUAL_TRACK',
+  baseHz = 24,
+  holdTicks = [4, 6, 5, 8, 7, 5, 6, 7],
+  actorDelta = [8, -4],
+}) {
+  const isV2 = format === 'coip-dual-track-v2';
+  const count = holdTicks.length;
+  const totalTicks = holdTicks.reduce((a, b) => a + b, 0);
+  const stageFps = isV2 ? baseHz : 8;
+  const width = 32;
+  const height = 32;
+  const actorIdlePng = await makeRectRgbaPng(width, height, [10, 10, 22, 22], [255, 255, 0, 255]);
+  const propStartPng = await makeRectRgbaPng(width, height, [2, 2, 30, 30], [0, 255, 255, 255]);
+  const propEndPng = await makeRectRgbaPng(width, height, [2, 2, 30, 30], [255, 0, 255, 255]);
+  const sweepPng = await makeRectRgbaPng(width, height, [2, 2, 30, 30], [255, 255, 255, 255]);
+  const gifBytes = Buffer.from('GIF89a');
+
+  const actorFrames = [];
+  const propFrames = [];
+  const mergedFrames = [];
+  for (let i = 0; i < count; i++) {
+    // Prop z=0 BLUE (2..30), Actor z=2 RED (10..22), unique pixel marker at (i, 0)
+    propFrames.push(await makeRectRgbaPng(width, height, [2, 2, 30, 30], [0, 0, 255, 255], [i, 0, [0, 200, 255, 255]]));
+    actorFrames.push(await makeRectRgbaPng(width, height, [10, 10, 22, 22], [255, 0, 0, 255], [i, 1, [255, 200, 0, 255]]));
+    mergedFrames.push(await makeRectRgbaPng(width, height, [2, 2, 30, 30], [255, 136, 0, 255], [i, 0, [255, 255, 255, 255]]));
+  }
+
+  const inner = new JSZip();
+  const roleRefs = {};
+  for (const { role, stream } of [
+    { role: 'actor', stream: actorFrames },
+    { role: 'prop', stream: propFrames },
+    { role: 'merged', stream: mergedFrames },
+  ]) {
+    const frames = [];
+    for (let i = 0; i < count; i++) {
+      const rel = `frames/${String(i + 1).padStart(4, '0')}.png`;
+      inner.file(`${role}/${rel}`, stream[i]);
+      frames.push({ path: rel, sha256: hash(stream[i]) });
+    }
+    inner.file(`${role}/spritesheet.png`, stream[0]);
+    inner.file(`${role}/preview.gif`, gifBytes);
+    const roleManifest = Buffer.from(JSON.stringify({
+      format: isV2 ? 'coip-role-playback-v2' : 'coip-role-playback-v1',
+      role,
+      width,
+      height,
+      fps: stageFps,
+      ...(isV2 ? {
+        clock_version: 1,
+        base_hz: baseHz,
+        total_ticks: totalTicks,
+        hold_ticks: holdTicks,
+        frame_durations: [...holdTicks],
+      } : {}),
+      frames,
+      spritesheet: { path: 'spritesheet.png', sha256: hash(stream[0]) },
+      preview: { path: 'preview.gif', sha256: hash(gifBytes) },
+    }));
+    inner.file(`${role}/manifest.json`, roleManifest);
+    roleRefs[role] = { path: `${role}/manifest.json`, sha256: hash(roleManifest) };
+  }
+
+  const uncertainty = [];
+  for (let i = 0; i < count; i++) {
+    const rel = `uncertainty/${String(i + 1).padStart(4, '0')}.png`;
+    inner.file(rel, sweepPng);
+    uncertainty.push({ path: rel, sha256: hash(sweepPng) });
+  }
+  inner.file('prop-terminal.png', propEndPng);
+  inner.file('sweep.png', sweepPng);
+  const stageJson = Buffer.from(JSON.stringify({
+    size: [width, height],
+    fps: stageFps,
+    source_indices: Array.from({ length: count }, (_, i) => i * 6),
+    pts_seconds: Array.from({ length: count }, (_, i) => (i * 6) / 24),
+    actor_origin_start: [0, 0],
+    actor_origin_end: actorDelta,
+    actor_delta: actorDelta,
+    sweep: { path: 'sweep.png', sha256: hash(sweepPng) },
+    ...(isV2 ? {
+      clock_version: 1,
+      base_hz: baseHz,
+      total_ticks: totalTicks,
+      hold_ticks: holdTicks,
+      frame_durations: [...holdTicks],
+    } : {}),
+  }));
+  inner.file('stage.json', stageJson);
+  const isPass = verdict === 'PASS_DUAL_TRACK';
+  inner.file('manifest.json', Buffer.from(JSON.stringify({
+    format,
+    verdict,
+    applied_to_measured_tracks: false,
+    merged_source: isPass ? 'recomposited_dual_tracks' : 'purified_merged_fallback',
+    dual_tracks_playable: isPass,
+    actor_track_status: isPass ? 'playable' : 'diagnostic_only',
+    prop_track_status: isPass ? 'playable' : 'diagnostic_only',
+    uncertainty_semantics: 'ownership_audit_only',
+    terminal_requires_actor_restore: true,
+    ...(isV2 ? {
+      clock_version: 1,
+      base_hz: baseHz,
+      total_ticks: totalTicks,
+      hold_ticks: holdTicks,
+      frame_durations: [...holdTicks],
+    } : {}),
+    F_A: roleRefs.actor,
+    F_P: roleRefs.prop,
+    merged_comparator: roleRefs.merged,
+    uncertainty,
+    P_S1: { path: 'prop-terminal.png', sha256: hash(propEndPng) },
+    S: { path: 'stage.json', sha256: hash(stageJson) },
+  })));
+
+  const dualZipBytes = await inner.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  const measBytes = Buffer.from(JSON.stringify({
+    applied_to_measured_tracks: false,
+    replay: null,
+    accounts: { Pre_Calibration: [], Post_L1: [], after_local_repair: [] },
+    reasons: isPass ? [] : ['endpoint silhouette IoU below 0.88'],
+  }));
+
+  const prefix = `${entryKey}/`;
+  const outerFiles = [
+    { name: 'dual-track.zip', data: dualZipBytes, role: 'package', mime: 'application/zip' },
+    { name: 'preview.gif', data: gifBytes, role: 'preview', mime: 'image/gif' },
+    { name: 'measurements.json', data: measBytes, role: 'measurements', mime: 'application/json' },
+    { name: 'actor-start.png', data: actorIdlePng, role: 'anchor', mime: 'image/png' },
+    { name: 'actor-end.png', data: actorIdlePng, role: 'anchor', mime: 'image/png' },
+    { name: 'prop-start.png', data: propStartPng, role: 'anchor', mime: 'image/png' },
+    { name: 'prop-end.png', data: propEndPng, role: 'anchor', mime: 'image/png' },
+  ];
+  const outer = new JSZip();
+  for (const file of outerFiles) outer.file(prefix + file.name, file.data);
+  outer.file('forge-assets.json', Buffer.from(JSON.stringify({
+    format: 'forge-asset-archive',
+    version: 1,
+    packageId: `pkg-${entryKey.replaceAll('/', '-')}`,
+    exportedAt: '2026-12-22T00:00:00Z',
+    entries: [{
+      key: entryKey,
+      kind: 'event',
+      title: entryKey,
+      files: outerFiles.map((file) => ({
+        path: prefix + file.name,
+        role: file.role,
+        bytes: file.data.length,
+        mime: file.mime,
+        sha256: hash(file.data),
+      })),
+    }],
+  })));
+  const outerBytes = await outer.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  const archivePath = path.join(fixtures, filename);
+  await writeFile(archivePath, outerBytes);
+  return { archivePath, outerBytes };
+}
+
+const passV2 = await buildEventOuterArchive({
+  filename: 'pass-event-v2.zip',
+  entryKey: 'event/pass-v2-12345678',
+  format: 'coip-dual-track-v2',
+  verdict: 'PASS_DUAL_TRACK',
+  baseHz: 24,
+  holdTicks: [4, 6, 5, 8, 7, 5, 6, 7],
+  actorDelta: [8, -4],
+});
+const fallbackV2 = await buildEventOuterArchive({
+  filename: 'fallback-event-v2.zip',
+  entryKey: 'event/fallback-v2-12345678',
+  format: 'coip-dual-track-v2',
+  verdict: 'FALLBACK_MERGED',
+  baseHz: 24,
+  holdTicks: [4, 6, 5, 8, 7, 5, 6, 7],
+  actorDelta: [6, 0],
+});
+const passV1 = await buildEventOuterArchive({
+  filename: 'pass-event-v1.zip',
+  entryKey: 'event/pass-v1-12345678',
+  format: 'coip-dual-track-v1',
+  verdict: 'PASS_DUAL_TRACK',
+  baseHz: 8,
+  holdTicks: [1, 1, 1, 1, 1, 1, 1, 1],
+  actorDelta: [4, 0],
+});
+
+// Cross-consumer check: same outer 7-file archives validate in JS inspectAssetPackage
+const jsInspectRoot = path.join(dir, 'js-inspect');
+await mkdir(jsInspectRoot, { recursive: true });
+const jsManifest = { workspace: { importedAssetDirectory: 'work/imported-assets', packageImportDirectory: 'work/asset-package-imports' } };
+const jsPassV2 = await inspectAssetPackage(jsInspectRoot, jsManifest, { bytes: passV2.outerBytes, filename: 'pass-event-v2.zip' });
+assert.equal(jsPassV2.candidates[0]?.status, 'material');
+assert.equal(jsPassV2.candidates[0]?.metadata.format, 'coip-dual-track-v2');
+assert.deepEqual(jsPassV2.candidates[0]?.metadata.hold_ticks, [4, 6, 5, 8, 7, 5, 6, 7]);
+const jsFallbackV2 = await inspectAssetPackage(jsInspectRoot, jsManifest, { bytes: fallbackV2.outerBytes, filename: 'fallback-event-v2.zip' });
+assert.equal(jsFallbackV2.candidates[0]?.status, 'material');
+assert.equal(jsFallbackV2.candidates[0]?.metadata.verdict, 'FALLBACK_MERGED');
+const jsPassV1 = await inspectAssetPackage(jsInspectRoot, jsManifest, { bytes: passV1.outerBytes, filename: 'pass-event-v1.zip' });
+assert.equal(jsPassV1.candidates[0]?.status, 'material');
+
+// Stage the exact same outer 7-file archives via stage_assets.py event
+const passEventOut = path.join(dir, 'event-pass-v2');
+const fallbackEventOut = path.join(dir, 'event-fallback-v2');
+const passV1EventOut = path.join(dir, 'event-pass-v1');
+await run(python, ['-X', 'utf8', stage, 'event', passV2.archivePath, '--output', passEventOut, '--resource-root', 'Assets/PassEvent']);
+await run(python, ['-X', 'utf8', stage, 'event', fallbackV2.archivePath, '--output', fallbackEventOut, '--resource-root', 'Assets/FallbackEvent']);
+await run(python, ['-X', 'utf8', stage, 'event', passV1.archivePath, '--output', passV1EventOut, '--resource-root', 'Assets/PassEventV1']);
+console.log('PASS outer 7-file event archives validated across JS inspectAssetPackage and Python stage_assets.py event');
 const requireGodot = process.env.REQUIRE_GODOT_47 === '1' || process.env.REQUIRE_GODOT_47 === 'true';
 const report = {
   staging: 'passed',
+  eventStaging: 'passed',
   discovery: 'passed',
   engine: 'not-run',
+  eventEngine: 'not-run',
   engineRequired: requireGodot,
   directory: path.relative(root, dir),
   fixturesOnly: true,
+  replay: null,
   offlineIsolation: {
     enforced: true,
     forgeCoipOffline: '1',
@@ -150,8 +393,12 @@ if (godot) {
   const project = path.join(dir, 'project');
   await mkdir(project);
   await cp(path.join(spriteOut, 'Assets'), path.join(project, 'Assets'), { recursive: true });
+  await cp(path.join(passEventOut, 'Assets'), path.join(project, 'Assets'), { recursive: true });
+  await cp(path.join(fallbackEventOut, 'Assets'), path.join(project, 'Assets'), { recursive: true });
+  await cp(path.join(passV1EventOut, 'Assets'), path.join(project, 'Assets'), { recursive: true });
   await cp(`${skill}/assets/sprite_frames_merge.gd`, path.join(project, 'sprite_frames_merge.gd'));
   await cp('tests/game-engineering/probe.gd', path.join(project, 'probe.gd'));
+  await cp('tests/game-engineering/probe_coip_event.gd', path.join(project, 'probe_coip_event.gd'));
   await writeFile(path.join(project, 'project.godot'), '[application]\nconfig/name="Forge engineering acceptance fixture"\nconfig/features=PackedStringArray("4.7", "GL Compatibility")\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n');
   if (process.platform === 'darwin') {
     await writeFile(path.join(project, 'override.cfg'), '[network]\ntls/certificate_bundle_override="/etc/ssl/cert.pem"\n');
@@ -163,8 +410,22 @@ if (godot) {
   await writeFile(path.join(dir, 'godot-runtime.log'), played);
   assert.doesNotMatch(played, /SCRIPT ERROR|Parse Error|ERROR:/);
   assert.match(played, /ENGINEERING_ENGINE_OK/);
-  report.engine = 'passed'; report.godotVersion = version;
+  // Run COIP event probe with real OpenGL3 rendering driver for actual SubViewport framebuffer 3-layer pixel overlap readback.
+  const eventPlayed = await run(
+    godot,
+    ['--path', project, '--script', 'res://probe_coip_event.gd', '--audio-driver', 'Dummy', '--rendering-driver', 'opengl3', '--windowed', '--resolution', '64x64', '--position', '-2000,-2000'],
+    godotEnv,
+  );
+  await writeFile(path.join(dir, 'godot-event-runtime.log'), eventPlayed);
+  assert.doesNotMatch(eventPlayed, /SCRIPT ERROR|Parse Error|ERROR:/);
+  assert.match(eventPlayed, /COIP_EVENT_ENGINE_OK/);
+  report.engine = 'passed';
+  report.eventEngine = 'passed';
+  report.spriteProbeMarker = 'ENGINEERING_ENGINE_OK';
+  report.eventProbeMarker = 'COIP_EVENT_ENGINE_OK';
+  report.godotVersion = version;
   console.log(played);
+  console.log(eventPlayed);
 } else if (requireGodot) {
   throw new Error('REQUIRE_GODOT_47 is set, but GODOT_47_BIN is unset. Refusing to silently skip Godot 4.7 validation.');
 } else {

@@ -1,7 +1,12 @@
 'use client';
 /* oxlint-disable next/no-img-element -- All playback planes use the same native transparent grid. */
-import { useEffect, useState, useRef } from 'react';
-import { interactionClock } from '@/features/interaction-preview/model.mjs';
+import { useEffect, useState, useRef, useMemo } from 'react';
+import {
+  eventClockTiming,
+  interactionClock,
+  slotStartSeconds,
+  type EventClockTiming,
+} from '@/features/interaction-preview/model.mjs';
 import { InterruptionReview } from './interruption-review';
 import {
   downloadEvent,
@@ -64,16 +69,37 @@ export function Playback({
   const [prop, setProp] = useState(true);
   const [compare, setCompare] = useState(false);
   const [rawCompare, setRawCompare] = useState(false);
+  const stageWithClock = result.stage as NonNullable<EventData['result']>['stage'] &
+    Partial<EventClockTiming>;
   const {
     fps,
     size,
     actor_delta: delta,
     source_indices: order,
     pts_seconds: pts,
-  } = result.stage;
+    clock_version: clockVersion,
+    base_hz: baseHz,
+    total_ticks: totalTicks,
+    hold_ticks: holdTicks,
+    frame_durations: frameDurations,
+  } = stageWithClock;
   const [width, height] = size;
   const fallback = result.verdict !== 'PASS_DUAL_TRACK' || result.dual_tracks_playable === false;
   const count = order.length;
+  const variableTiming = useMemo<EventClockTiming | null>(() => {
+    if (!Array.isArray(holdTicks) || typeof baseHz !== 'number') return null;
+    return {
+      clock_version: clockVersion,
+      base_hz: baseHz,
+      total_ticks: totalTicks,
+      hold_ticks: holdTicks,
+      frame_durations: frameDurations,
+    };
+  }, [clockVersion, baseHz, totalTicks, holdTicks, frameDurations]);
+  const clockSpec = useMemo(
+    () => eventClockTiming(count, fps, variableTiming),
+    [count, fps, variableTiming],
+  );
   useEffect(() => {
     const ctrl = new AbortController();
     void eventCall<Media>({ operation: 'playback', id: event.id }, ctrl.signal)
@@ -96,17 +122,24 @@ export function Playback({
   useEffect(() => {
     if (!playing || !media) return;
     let raf = 0;
-    const start = performance.now() - (cursor.current * 1000) / fps;
+    const initialOffsetSeconds = slotStartSeconds(
+      cursor.current,
+      count,
+      fps,
+      variableTiming,
+    );
+    const totalDuration = clockSpec.totalDuration;
+    const start = performance.now() - initialOffsetSeconds * 1000;
     const tick = (now: number) => {
-      const elapsed = (Math.max(0, now - start) / 1000) % (count / fps);
-      cursor.current = interactionClock(count, fps, elapsed).frame;
+      const elapsed = (Math.max(0, now - start) / 1000) % totalDuration;
+      cursor.current = interactionClock(count, fps, elapsed, variableTiming).frame;
       setFrame(cursor.current);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
     // Frame changes belong to this clock. Seeking always pauses it first.
-  }, [count, fps, playing, media]);
+  }, [count, fps, playing, media, variableTiming, clockSpec.totalDuration]);
   const title = fallback ? '合体播放 · 已降级' : '双轨联合预览';
   const messages: Record<string, string> = {
     'endpoint silhouette IoU below 0.88': '首末帧轮廓与原图的重合度低于 88%。',
@@ -133,7 +166,9 @@ export function Playback({
       <div className="ev-line">
         <h2>{title}</h2>
         <span>
-          {count} 帧 · {fps} FPS
+          {clockSpec.variable
+            ? `${count} 帧 · ${clockSpec.baseHz} Hz · ${clockSpec.totalTicks} ticks`
+            : `${count} 帧 · ${fps} FPS`}
         </span>
       </div>
       {fallback && (

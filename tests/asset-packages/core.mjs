@@ -413,5 +413,173 @@ try {
   const inspectedBadKr = await inspect(await zipBytes(badMeasZip), 'bad-kr-event.zip');
   assert.notEqual(inspectedBadKr.candidates[0]?.status, 'material');
 
-  console.log('Package core passed: mixed/legacy archives, missing parameters/media, grouped objects, exact playback, source/Godot wrappers, hash/path/duplicate/link defenses, atomic/idempotent commit, interrupted lock recovery, and event raw_observed_comparator.');
+  // coip-dual-track-v2 validation (2s fixture [4,6,5,8,7,5,6,7] @ 24 Hz, total_ticks=48) + malformed rejections
+  async function buildV2OuterEvent({
+    verdict = 'PASS_DUAL_TRACK',
+    clockVersion = 1,
+    baseHz = 24,
+    totalTicks = 48,
+    holdTicks = [4, 6, 5, 8, 7, 5, 6, 7],
+    frameDurations = [4, 6, 5, 8, 7, 5, 6, 7],
+    stageFps = 24,
+    roleClockOverride = null,
+    omitExplicitCapabilities = false,
+    format = 'coip-dual-track-v2',
+    roleFormat = 'coip-role-playback-v2',
+  } = {}) {
+    const count = holdTicks.length;
+    const inner = new JSZip();
+    const roleRefs = {};
+    for (const role of ['actor', 'prop', 'merged']) {
+      const frames = [];
+      for (let i = 0; i < count; i++) {
+        const frameBytes = i % 2 === 0 ? png : frame2;
+        const rel = `frames/${String(i + 1).padStart(4, '0')}.png`;
+        inner.file(`${role}/${rel}`, frameBytes);
+        frames.push({ path: rel, sha256: sha(frameBytes) });
+      }
+      inner.file(`${role}/spritesheet.png`, png);
+      inner.file(`${role}/preview.gif`, gifBytes);
+      const roleClock = roleClockOverride?.[role] ?? {
+        clock_version: clockVersion,
+        base_hz: baseHz,
+        total_ticks: totalTicks,
+        hold_ticks: holdTicks,
+        frame_durations: frameDurations,
+      };
+      const rm = Buffer.from(JSON.stringify({
+        format: roleFormat,
+        role,
+        width: 16,
+        height: 16,
+        fps: stageFps,
+        ...(format === 'coip-dual-track-v2' || roleClockOverride?.[role] ? roleClock : {}),
+        frames,
+        spritesheet: { path: 'spritesheet.png', sha256: sha(png) },
+        preview: { path: 'preview.gif', sha256: sha(gifBytes) },
+      }));
+      inner.file(`${role}/manifest.json`, rm);
+      roleRefs[role] = { path: `${role}/manifest.json`, sha256: sha(rm) };
+    }
+    const uncertainty = [];
+    for (let i = 0; i < count; i++) {
+      const rel = `uncertainty/${String(i + 1).padStart(4, '0')}.png`;
+      inner.file(rel, png);
+      uncertainty.push({ path: rel, sha256: sha(png) });
+    }
+    inner.file('prop-terminal.png', frame2);
+    inner.file('sweep.png', png);
+    const stageObj = {
+      size: [16, 16],
+      fps: stageFps,
+      source_indices: Array.from({ length: count }, (_, i) => i * 6),
+      pts_seconds: Array.from({ length: count }, (_, i) => (i * 6) / 24),
+      actor_origin_start: [0, 0],
+      actor_origin_end: [8, -4],
+      actor_delta: [8, -4],
+      sweep: { path: 'sweep.png', sha256: sha(png) },
+      clock_version: clockVersion,
+      base_hz: baseHz,
+      total_ticks: totalTicks,
+      hold_ticks: holdTicks,
+      frame_durations: frameDurations,
+    };
+    const stageBuf = Buffer.from(JSON.stringify(stageObj));
+    inner.file('stage.json', stageBuf);
+    const isPass = verdict === 'PASS_DUAL_TRACK';
+    const manifestObj = {
+      format,
+      verdict,
+      applied_to_measured_tracks: false,
+      merged_source: isPass ? 'recomposited_dual_tracks' : 'purified_merged_fallback',
+      clock_version: clockVersion,
+      base_hz: baseHz,
+      total_ticks: totalTicks,
+      hold_ticks: holdTicks,
+      frame_durations: frameDurations,
+      F_A: roleRefs.actor,
+      F_P: roleRefs.prop,
+      merged_comparator: roleRefs.merged,
+      uncertainty,
+      P_S1: { path: 'prop-terminal.png', sha256: sha(frame2) },
+      S: { path: 'stage.json', sha256: sha(stageBuf) },
+      ...(omitExplicitCapabilities ? {} : {
+        dual_tracks_playable: isPass,
+        actor_track_status: isPass ? 'playable' : 'diagnostic_only',
+        prop_track_status: isPass ? 'playable' : 'diagnostic_only',
+        uncertainty_semantics: 'ownership_audit_only',
+        terminal_requires_actor_restore: true,
+      }),
+    };
+    inner.file('manifest.json', Buffer.from(JSON.stringify(manifestObj)));
+    const innerBytes = await zipBytes(inner);
+    const measBuf = Buffer.from(JSON.stringify({
+      applied_to_measured_tracks: false,
+      accounts: { Pre_Calibration: [], Post_L1: [], after_local_repair: [] },
+      reasons: isPass ? [] : ['endpoint silhouette IoU below 0.88'],
+    }));
+    const prefix = 'event/v2-event-12345678/';
+    const outerFiles = [
+      ['dual-track.zip', innerBytes, 'package', 'application/zip'],
+      ['preview.gif', gifBytes, 'preview', 'image/gif'],
+      ['measurements.json', measBuf, 'measurements', 'application/json'],
+      ['actor-start.png', png, 'anchor', 'image/png'],
+      ['actor-end.png', png, 'anchor', 'image/png'],
+      ['prop-start.png', png, 'anchor', 'image/png'],
+      ['prop-end.png', frame2, 'anchor', 'image/png'],
+    ];
+    const outer = new JSZip();
+    for (const [name, data] of outerFiles) outer.file(prefix + name, data);
+    outer.file('forge-assets.json', Buffer.from(JSON.stringify({
+      format: 'forge-asset-archive',
+      version: 1,
+      packageId: 'pkg-event-v2',
+      exportedAt: '2026-12-22T00:00:00Z',
+      entries: [{
+        key: 'event/v2-event-12345678',
+        kind: 'event',
+        title: 'v2-event',
+        files: outerFiles.map(([name, data, fileRole, fileMime]) => ({
+          path: prefix + name,
+          role: fileRole,
+          bytes: data.length,
+          mime: fileMime,
+          sha256: sha(data),
+        })),
+      }],
+    })));
+    return (await inspect(await zipBytes(outer), 'v2-event.zip')).candidates[0];
+  }
+
+  const v2Pass = await buildV2OuterEvent();
+  assert.equal(v2Pass.kind, 'event');
+  assert.equal(v2Pass.status, 'material');
+  assert.equal(v2Pass.metadata.format, 'coip-dual-track-v2');
+  assert.equal(v2Pass.metadata.clock_version, 1);
+  assert.equal(v2Pass.metadata.base_hz, 24);
+  assert.equal(v2Pass.metadata.total_ticks, 48);
+  assert.deepEqual(v2Pass.metadata.hold_ticks, [4, 6, 5, 8, 7, 5, 6, 7]);
+  assert.deepEqual(v2Pass.metadata.frame_durations, [4, 6, 5, 8, 7, 5, 6, 7]);
+
+  const v2Fallback = await buildV2OuterEvent({ verdict: 'FALLBACK_MERGED' });
+  assert.equal(v2Fallback.status, 'material');
+  assert.equal(v2Fallback.metadata.verdict, 'FALLBACK_MERGED');
+  assert.equal(v2Fallback.metadata.dual_tracks_playable, false);
+
+  for (const { label, opts } of [
+    { label: 'unknown clock_version', opts: { clockVersion: 2 } },
+    { label: 'mismatched frame_durations', opts: { frameDurations: [4, 6, 5, 8, 7, 5, 6, 6] } },
+    { label: 'normalized float frame_durations', opts: { frameDurations: [0.5, 1, 1, 1, 1, 1, 1, 1.5] } },
+    { label: 'wrong total_ticks sum', opts: { totalTicks: 47 } },
+    { label: 'non-positive hold_ticks', opts: { holdTicks: [0, 6, 5, 8, 7, 5, 6, 11], frameDurations: [0, 6, 5, 8, 7, 5, 6, 11] } },
+    { label: 'stage fps != base_hz', opts: { stageFps: 8 } },
+    { label: 'missing explicit capabilities in v2', opts: { omitExplicitCapabilities: true } },
+    { label: 'role track clock mismatch', opts: { roleClockOverride: { prop: { clock_version: 1, base_hz: 24, total_ticks: 48, hold_ticks: [6, 4, 5, 8, 7, 5, 6, 7], frame_durations: [6, 4, 5, 8, 7, 5, 6, 7] } } } },
+    { label: 'v1 mixing v2 clock fields rejected', opts: { format: 'coip-dual-track-v1', roleFormat: 'coip-role-playback-v1' } },
+  ]) {
+    const bad = await buildV2OuterEvent(opts);
+    assert.notEqual(bad?.status, 'material', `expected rejection for: ${label}`);
+  }
+
+  console.log('Package core passed: mixed/legacy archives, missing parameters/media, grouped objects, exact playback, source/Godot wrappers, hash/path/duplicate/link defenses, atomic/idempotent commit, interrupted lock recovery, event raw_observed_comparator, and coip-dual-track-v2 validation.');
 } finally { await rm(root, { recursive: true, force: true }); }

@@ -150,20 +150,16 @@ def _build_split_video_fixture(
         frame_refs.append({"path": rel, "sha256": digest})
         sam_masks.append((af.getchannel("A"), pf.getchannel("A")))
 
-    pts_sec = [round(i / 24.0, 6) for i in range(num_frames)]
-    fake_source_digest = hashlib.sha256(f"source-{token}".encode()).hexdigest()
-    clock = trd.build_rational_clock(
-        Fraction(1, 12288),
-        [i * 512 for i in range(num_frames)],
-        frame_durations_ticks=[512] * num_frames,
-        cfr_frame_rate=Fraction(24, 1),
-    )
-    trd.publish_clock_sidecar(root, fake_source_digest, clock)
+    source_mp4 = media_dir / f"{token}.mp4"
+    _make_mp4(source_mp4, num_frames=num_frames, fps=24, width=size[0], height=size[1])
+    source_ref = FileRef.capture(root, source_mp4)
+    clock = extract_video_clock(root, source_ref, allow_cfr_inference=False, allow_vfr=False, publish=True)
+    pts_sec = [round(t, 6) for t in clock.pts_floats]
 
     atomic_write_json(
         root / "coip-video" / f"{token}.json",
         {
-            "source": {"path": "coip-media/fake.mp4", "sha256": fake_source_digest},
+            "source": source_ref.model_dump(),
             "width": size[0],
             "height": size[1],
             "fps": 24.0,
@@ -188,6 +184,7 @@ def _build_split_video_fixture(
         "target_box": list(p0_box),
         "effector_part": "hand",
         "target_part": "crate",
+        "delivery_total_ticks": 24 if num_frames <= 25 else 48,
         "interaction": {
             "version": 1,
             "contact": [0.16, 0.76],
@@ -465,12 +462,28 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
         "kinematic_reconstruction": {
             "applied_to_measured_tracks": False,
             "package_verdict": delivery.PASS,
+            "merged_source": "recomposited_dual_tracks",
             "package_source_indices": indices_2s,
+            "temporal_rd": {
+                "clock_version": 1,
+                "base_hz": 24,
+                "total_ticks": 48,
+                "hold_ticks": holds_2s,
+                "frame_durations": holds_2s,
+            },
+            "sampling": {
+                "indices": indices_2s,
+                "clock_version": 1,
+                "base_hz": 24,
+                "total_ticks": 48,
+                "hold_ticks": holds_2s,
+                "frame_durations": holds_2s,
+            },
         },
         "interaction_quality": {
             "applied_to_measured_tracks": False,
             "source_indices": indices_2s,
-            "interruption": clock_unsupported(indices_2s, hold_ticks=holds_2s, base_hz=24, total_ticks=48),
+            "interruption": clock_unsupported(indices_2s, hold_ticks=holds_2s, base_hz=24, total_ticks=48, clock_version=1),
         },
     }
     (outer_dir / "measurements.json").write_text(json.dumps(measurements), encoding="utf-8")
@@ -521,13 +534,19 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
         "const bytes = await fs.readFile(process.argv[1]);\n"
         "const res = await inspectAssetPackage(process.argv[2], manifest, { bytes, filename: 'event-v2-outer.zip' });\n"
         "const cand = res.candidates[0];\n"
-        "console.log(JSON.stringify({ kind: cand.kind, status: cand.status, count: res.candidates.length, format: cand.metadata?.format, verdict: cand.metadata?.verdict, hold_ticks: cand.metadata?.hold_ticks, total_ticks: cand.metadata?.total_ticks }));\n"
+        "console.log(JSON.stringify({ kind: cand.kind, status: cand.status, missing: cand.missing, count: res.candidates.length, format: cand.metadata?.format, verdict: cand.metadata?.verdict, hold_ticks: cand.metadata?.hold_ticks, total_ticks: cand.metadata?.total_ticks }));\n"
     )
-    env = {**os.environ, "WORKBENCH_TEST_RUN": "route-a-p2w-js-check"}
+    # CR-H1: Strict minimal env allowlist for child Node subprocess (never leak host credentials).
+    node_env = {
+        k: os.environ[k]
+        for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL")
+        if k in os.environ
+    }
+    node_env["WORKBENCH_TEST_RUN"] = "route-a-p2w-js-check"
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", js_script, str(outer_zip), str(js_root)],
         cwd=repo_root,
-        env=env,
+        env=node_env,
         capture_output=True,
         text=True,
         timeout=30,
@@ -675,3 +694,255 @@ def test_interruption_observer_gates_variable_hold_and_non_1s_before_running(mon
     assert res_2s["decision"] == "unavailable"
     assert res_2s["reason"] == "unsupported_clock"
     assert res_2s["synchronization"] == {"action": "review", "reason": "unsupported_clock"}
+
+    # CR-L1: Genuine 24-frame 24fps 1s clip (span = 23/24 s) MUST NOT be falsely rejected as unsupported_clock,
+    # while an equal-hold v2 clock (clock_version=1) MUST be rejected!
+    pts_24f_1s = [i / 24.0 for i in range(24)]
+    assert clock_unsupported([0, 3, 6, 9, 12, 16, 20, 23], pts=pts_24f_1s) is None
+    v2_equal = clock_unsupported(indices, pts=pts_1s, hold_ticks=[3] * 8, base_hz=24, total_ticks=24, clock_version=1)
+    assert v2_equal is not None and v2_equal["reason"] == "unsupported_clock"
+
+
+# ---------------------------------------------------------------------------
+# 7. Codex Review Remediation Regression Tests (CR-H4..CR-H9, CR-M5, CR-L1)
+# ---------------------------------------------------------------------------
+
+
+def test_cr_h5_explicit_total_ticks_and_scalar_research_duration(tmp_path: Path):
+    """CR-H5: sample_branch_rd rejects missing/mismatched total_ticks; scalar research generates 49f@24Hz for 2s."""
+    from sprite_pipeline.coip.event_sampling import sample_branch_rd
+
+    clock_1s = trd.build_rational_clock(
+        Fraction(1, 12288), [i * 512 for i in range(25)], frame_durations_ticks=[512] * 25, cfr_frame_rate=Fraction(24, 1),
+    )
+    frames_1s = [_solid_box((16, 16), (2, 2, 10, 10), (40, 120, 220, 255)) for _ in range(25)]
+
+    # Missing total_ticks / delivery_total_ticks MUST fail (no heuristic guessing from source length).
+    with pytest.raises(ValueError, match="total_ticks"):
+        sample_branch_rd(clock_1s, frames_1s, None, None, {}, {"motion": "in_place"})
+
+    # Mismatched 1s source vs 48-tick (2s) delivery MUST fail!
+    with pytest.raises(ValueError, match="incompatible"):
+        sample_branch_rd(clock_1s, frames_1s, None, None, {}, {"motion": "in_place"}, total_ticks=48)
+
+    # Unsupported 3s (72-tick) delivery MUST fail!
+    with pytest.raises(ValueError, match="unsupported RD total_ticks"):
+        sample_branch_rd(clock_1s, frames_1s, None, None, {}, {"motion": "in_place"}, total_ticks=72)
+
+
+def test_cr_h6_unknown_contact_vetoes_rd_to_fallback_merged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """CR-H6: Unbound silhouette references (100% unknown contact) + required window MUST veto to FALLBACK_MERGED."""
+    root = tmp_path / "unknown_contact"
+    root.mkdir()
+    tok, anchors, kin, masks = _build_split_video_fixture(root, early_motion_before_contact=False)
+    # Remove effector/target part bindings so inspect_sequence() yields 100% unknown contact!
+    kin.pop("effector_box", None)
+    kin.pop("target_box", None)
+    kin["interaction"]["contact_first"] = False
+    _patch_sam(monkeypatch, root, masks)
+
+    res = delivery.split_video(root, tok, anchors, ground=28, actor_delta=(4, 0), kinematics=kin)
+    kr = res["kinematic_reconstruction"]
+    assert kr["package_verdict"] == delivery.FALLBACK
+    assert kr["merged_source"] == "purified_merged_fallback"
+    assert kr["temporal_rd"]["dual_track_feasible"] is False
+    assert any("contact" in r for r in res["reasons"])
+
+
+def test_cr_h7_hinge_envelope_exclusions_enforced_on_rd_path():
+    """CR-H7: Invalid hinge_envelope interior frames from order_risks() are excluded on RD path (<8 safe -> fallback)."""
+    from sprite_pipeline.coip.event_sampling import sample_branch_rd
+
+    n = 25
+    clock = trd.build_rational_clock(
+        Fraction(1, 12288), [i * 512 for i in range(n)], frame_durations_ticks=[512] * n, cfr_frame_rate=Fraction(24, 1),
+    )
+    frames = [_solid_box((16, 16), (2, 2, 10, 10), (40, 120, 220, 255)) for _ in range(n)]
+    # Synthetic hinge observation where order_risks reports hinge_envelope = [1..23] (<8 safe frames remain!).
+    obs_frames = [
+        {
+            "index": i,
+            "scope": "part_edge",
+            "position": -6.0 if i == 0 else (6.0 if i == n - 1 else (-6.0 + 12.0 * i / (n - 1))),
+            "span": (-6, 0) if i == 0 else ((0, 6) if i == n - 1 else (-5, 5)),
+            "activation": None,
+            "contact": {"valid": True, "status": "adjacent" if 4 <= i <= 18 else "separated", "shared_edge": 8},
+        }
+        for i in range(n)
+    ]
+    obs = {
+        "frames": obs_frames,
+        "failures": [],
+        "required": list(range(4, 19)),
+        "response": None,
+        "order": {"contact_first": True, "first_possible": 4, "before_contact": [], "hinge_envelope": list(range(1, 24))},
+    }
+    kin = {
+        "motion": "hinge_swing",
+        "amount": 12,
+        "delivery_total_ticks": 24,
+        "interaction": {"version": 1, "contact": [0.16, 0.76], "contact_first": True, "sampling": "rd_variable_hold"},
+    }
+    res = sample_branch_rd(clock, frames, obs, obs, {"delivered_prop_mode": "sam_fallback"}, kin)
+    assert res["dual_track_feasible"] is False
+    assert res["hinge_envelope"] == list(range(1, 24))
+    assert set(range(1, 24)).issubset(set(res["risks"]))
+
+
+def test_cr_h8_fallback_resolves_against_purified_reference_and_reports_delivered_distortion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """CR-H8: Temporal fallback clears candidate dual-track witnesses, preserves diagnostics, and logs RGB+Alpha distortion."""
+    fb_root = tmp_path / "fallback_h8"
+    fb_root.mkdir()
+    tok_fb, anchors_fb, kin_fb, masks_fb = _build_split_video_fixture(fb_root, early_motion_before_contact=True)
+    _patch_sam(monkeypatch, fb_root, masks_fb)
+
+    res_fb = delivery.split_video(fb_root, tok_fb, anchors_fb, ground=28, actor_delta=(4, 0), kinematics=kin_fb)
+    kr = res_fb["kinematic_reconstruction"]
+    trd_meta = kr["temporal_rd"]
+    samp = kr["sampling"]
+
+    assert kr["package_verdict"] == delivery.FALLBACK
+    assert kr["merged_source"] == "purified_merged_fallback"
+    assert trd_meta["rejected_candidate_diagnostics"] is not None
+    assert trd_meta["fallback_schedule_audit"]["schedule_ok"] is True
+    # Merged fallback MUST NOT retain candidate dual-track contact witnesses!
+    assert samp["contact_coverage"]["retained"] == []
+    assert samp["contact_coverage"]["witnessed"] == []
+    # Delivered distortion computed from decoded PNGs reports both RGB L1 and Alpha L1!
+    dd = trd_meta["delivered_distortion"]
+    assert set(("total_rgb_l1", "mean_rgb_l1", "total_alpha_l1", "mean_alpha_l1")).issubset(dd.keys())
+    assert dd["mean_rgb_l1"] >= 0.0 and dd["mean_alpha_l1"] >= 0.0
+
+
+def test_cr_h9_and_m5_inspect_delivery_rejects_mixed_v1_role_non24hz_mismatch_measurements_and_unsafe_dirs(tmp_path: Path):
+    """CR-H9 & CR-M5: Freeze canonical v2 schema, measurement hold parity, and safe ZIP directory policy."""
+    size = (16, 16)
+    holds_2s = [4, 6, 5, 8, 7, 5, 6, 7]
+    indices_2s = [0, 6, 12, 18, 25, 32, 40, 48]
+    pts_2s = [round(i / 24.0, 6) for i in indices_2s]
+    tracks = []
+    merged = []
+    blank_u = Image.new("L", size, 0)
+    for k in range(8):
+        a = _solid_box(size, (1 + k, 4, 5 + k, 12), (40 + k * 20, 120, 220, 255))
+        p = _solid_box(size, (6 + k // 2, 6, 10 + k // 2, 12), (220, 180 - k * 15, 40, 255))
+        tracks.append(VisibleLayers(actor=a, prop=p, unresolved=blank_u))
+        merged.append(Image.alpha_composite(p, a))
+    p_end = tracks[-1].prop
+    sweep = dual.alpha_sweep(merged)
+
+    pkg_dir = tmp_path / "v2_strict"
+    dual.export_dual_tracks(
+        pkg_dir, tracks, merged, p_end, native_size=(32, 32),
+        source_indices=indices_2s, pts_seconds=pts_2s, fps=24, ground_y=12,
+        actor_origins=((1, 4), (8, 4)), sweep=sweep, clean_native_sweep=sweep,
+        verdict=delivery.PASS, merged_source="recomposited_dual_tracks",
+        hold_ticks=holds_2s, base_hz=24, clock_version=1,
+    )
+    base_zip = tmp_path / "base.zip"
+    with ZipFile(base_zip, "w", ZIP_DEFLATED) as zf:
+        for file in sorted(pkg_dir.rglob("*")):
+            if file.is_file():
+                zf.write(file, file.relative_to(pkg_dir).as_posix())
+
+    def _rebuild_with_edits(out_zip: Path, mutator, *, extra_dirs: tuple[str, ...] = ()) -> Path:
+        with ZipFile(base_zip) as zin:
+            blobs = {item.filename: zin.read(item.filename) for item in zin.infolist() if not item.is_dir()}
+        mutator(blobs)
+        # Refresh manifest hashes for edited JSONs
+        manifest = json.loads(blobs["manifest.json"])
+        manifest["S"]["sha256"] = hashlib.sha256(blobs["stage.json"]).hexdigest()
+        for role, key in (("actor", "F_A"), ("prop", "F_P"), ("merged", "merged_comparator")):
+            manifest[key]["sha256"] = hashlib.sha256(blobs[f"{role}/manifest.json"]).hexdigest()
+        blobs["manifest.json"] = json.dumps(manifest).encode("utf-8")
+        with ZipFile(out_zip, "w", ZIP_DEFLATED) as zout:
+            for d in extra_dirs:
+                zout.writestr(d, b"")
+            for name, data in sorted(blobs.items()):
+                zout.writestr(name, data)
+        return out_zip
+
+    # 1) CR-H9: Actor manifest declaring coip-role-playback-v1 inside v2 MUST be rejected!
+    def _mut_mixed_v1(blobs):
+        actor = json.loads(blobs["actor/manifest.json"])
+        actor["format"] = "coip-role-playback-v1"
+        blobs["actor/manifest.json"] = json.dumps(actor).encode("utf-8")
+
+    with pytest.raises(ValueError, match="轨道顺序与共享时钟不匹配"):
+        delivery.inspect_delivery(_rebuild_with_edits(tmp_path / "mixed_v1.zip", _mut_mixed_v1))
+
+    # 2) CR-H9: Changing all clocks to 12 Hz (48 ticks -> 4.0s) MUST be rejected!
+    def _mut_12hz(blobs):
+        for key in ("manifest.json", "stage.json", "actor/manifest.json", "prop/manifest.json", "merged/manifest.json"):
+            obj = json.loads(blobs[key])
+            if "base_hz" in obj:
+                obj["base_hz"] = 12
+            if "fps" in obj:
+                obj["fps"] = 12
+            blobs[key] = json.dumps(obj).encode("utf-8")
+
+    with pytest.raises(ValueError, match="变拍时钟"):
+        delivery.inspect_delivery(_rebuild_with_edits(tmp_path / "hz12.zip", _mut_12hz))
+
+    # 3) CR-H9: Mismatched measurement holds [6,4,5,8,7,5,6,7] vs canonical stage MUST be rejected!
+    bad_measurements = {
+        "kinematic_reconstruction": {
+            "package_verdict": delivery.PASS,
+            "merged_source": "recomposited_dual_tracks",
+            "package_source_indices": indices_2s,
+            "temporal_rd": {
+                "clock_version": 1,
+                "base_hz": 24,
+                "total_ticks": 48,
+                "hold_ticks": [6, 4, 5, 8, 7, 5, 6, 7],
+                "frame_durations": [6, 4, 5, 8, 7, 5, 6, 7],
+            },
+        }
+    }
+    with pytest.raises(ValueError, match="不一致"):
+        delivery.inspect_delivery(base_zip, measurements=bad_measurements)
+
+    # 4) CR-M5: Validated parent directory entries (actor/, actor/frames/, etc.) are accepted,
+    #    while traversal "../" or stray directories are rejected!
+    ok_dirs_zip = _rebuild_with_edits(
+        tmp_path / "ok_dirs.zip", lambda _b: None,
+        extra_dirs=("actor/", "actor/frames/", "prop/", "prop/frames/", "merged/", "merged/frames/", "uncertainty/"),
+    )
+    ok_contract, _, _ = delivery.inspect_delivery(ok_dirs_zip)
+    assert ok_contract["format"] == "coip-dual-track-v2"
+
+    bad_dir_zip = _rebuild_with_edits(tmp_path / "bad_dir.zip", lambda _b: None, extra_dirs=("../escape/",))
+    with pytest.raises(ValueError, match="交互包路径"):
+        delivery.inspect_delivery(bad_dir_zip)
+
+    # 5) CR-L1: Legacy v1 package omits "format" key from inspect_delivery() contract dict.
+    v1_dir = tmp_path / "v1_legacy"
+    dual.export_dual_tracks(
+        v1_dir, tracks, merged, p_end, native_size=(32, 32),
+        source_indices=indices_2s, pts_seconds=pts_2s, fps=8.0, ground_y=12,
+        actor_origins=((1, 4), (8, 4)), sweep=sweep, clean_native_sweep=sweep,
+        verdict=delivery.PASS, merged_source="recomposited_dual_tracks",
+    )
+    v1_zip = tmp_path / "v1.zip"
+    with ZipFile(v1_zip, "w", ZIP_DEFLATED) as zf:
+        for file in sorted(v1_dir.rglob("*")):
+            if file.is_file():
+                zf.write(file, file.relative_to(v1_dir).as_posix())
+    v1_contract, _, _ = delivery.inspect_delivery(v1_zip)
+    assert "format" not in v1_contract
+
+
+def test_cr_h4_extract_video_frames_surfaces_clock_value_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """CR-H4: extract_video_frames MUST propagate RationalClock.from_ffprobe ValueError rather than swallowing it."""
+    clip = tmp_path / "clip.mp4"
+    _make_mp4(clip, num_frames=8, fps=24, width=16, height=16)
+    ref = FileRef.capture(tmp_path, clip)
+
+    def _bad_clock(*args, **kwargs):
+        raise ValueError("contradictory stream.duration vs duration_ts")
+
+    monkeypatch.setattr(trd.RationalClock, "from_ffprobe", classmethod(_bad_clock))
+    with pytest.raises(ValueError, match="contradictory"):
+        extract_video_frames(tmp_path, ref, strict_clock=True)

@@ -705,8 +705,14 @@ def boundary_foreground_plate(
     exp_h_end = max(exp_h_start + (1 if has_horizon else 0), min(dh, exp_h_end))
     exp_h_center = 0.5 * (exp_h_start + exp_h_end - 1) if has_horizon else float(dh)
 
-    max_shift_hd = max(1, int(math.ceil(key_cfg.horizon_shift_px * max(1.0, scale_y))))
-    aa_band_hd = max(1, int(math.ceil(key_cfg.horizon_aa_band_px * max(1.0, scale_y * 0.5))))
+    max_shift_hd = (
+        0 if key_cfg.horizon_shift_px == 0
+        else max(1, int(math.ceil(key_cfg.horizon_shift_px * max(1.0, scale_y))))
+    )
+    aa_band_hd = (
+        0 if key_cfg.horizon_aa_band_px == 0
+        else max(1, int(math.ceil(key_cfg.horizon_aa_band_px * max(1.0, scale_y * 0.5))))
+    )
 
     # Sample left and right border strips to estimate bounded per-region drift & horizon position
     border_w = max(1, min(4, dw // 16))
@@ -868,13 +874,18 @@ def boundary_foreground_plate(
     exterior_bg = _exterior_mask_bool(bg_candidate)
     fg_mask_bool = ~exterior_bg
 
-    # 8. Confidence & status assessment
+    # 8. Confidence & status assessment (incl. foreground-survival & unresolved palette collision guard, CR-M3)
     perim = np.zeros((dh, dw), dtype=bool)
     perim[0, :] = True
     perim[-1, :] = True
     perim[:, 0] = True
     perim[:, -1] = True
     border_support = float(np.sum(exterior_bg & perim) / max(1, int(np.sum(perim))))
+
+    fg_pixel_count = int(np.sum(fg_mask_bool))
+    unresolved_palette_collision = (
+        pal.min_palette_gap_after is not None and pal.min_palette_gap_after < 3
+    )
 
     max_raw_drift = max(wall_raw_drift, floor_raw_drift)
     excessive_drift = max_raw_drift > key_cfg.max_drift_rgb
@@ -885,22 +896,32 @@ def boundary_foreground_plate(
     if excessive_drift:
         drift_penalty = min(0.65, (max_raw_drift - key_cfg.max_drift_rgb) / 48.0)
     horizon_penalty = 0.45 if (horizon_excessive_shift and not global_excessive_drift) else 0.0
-    confidence = max(0.0, min(1.0, border_support - drift_penalty - horizon_penalty))
-
-    if global_excessive_drift and (confidence < key_cfg.min_confidence or max_raw_drift > key_cfg.max_drift_rgb + 12):
-        status: Literal["separated", "drift_compensated", "horizon_displaced", "low_confidence", "excessive_drift"] = "excessive_drift"
-    elif horizon_excessive_shift:
-        status = "horizon_displaced"
-    elif excessive_drift and (confidence < key_cfg.min_confidence or max_raw_drift > key_cfg.max_drift_rgb + 12):
-        status = "excessive_drift"
-    elif confidence < key_cfg.min_confidence:
-        status = "low_confidence"
-    elif max(wall_used_drift, floor_used_drift) > 0 or horizon_shift_px != 0:
-        status = "drift_compensated"
+    if fg_pixel_count == 0:
+        # Complete foreground loss MUST NEVER be certified as confident separation (CR-M3).
+        confidence = 0.0
+        status: Literal["separated", "drift_compensated", "horizon_displaced", "low_confidence", "excessive_drift"] = "low_confidence"
     else:
-        status = "separated"
+        collision_penalty = 0.35 if unresolved_palette_collision else 0.0
+        confidence = max(0.0, min(1.0, border_support - drift_penalty - horizon_penalty - collision_penalty))
+        if global_excessive_drift and (confidence < key_cfg.min_confidence or max_raw_drift > key_cfg.max_drift_rgb + 12):
+            status = "excessive_drift"
+        elif horizon_excessive_shift:
+            status = "horizon_displaced"
+        elif excessive_drift and (confidence < key_cfg.min_confidence or max_raw_drift > key_cfg.max_drift_rgb + 12):
+            status = "excessive_drift"
+        elif confidence < key_cfg.min_confidence or unresolved_palette_collision:
+            status = "low_confidence"
+        elif max(wall_used_drift, floor_used_drift) > 0 or horizon_shift_px != 0:
+            status = "drift_compensated"
+        else:
+            status = "separated"
 
-    sufficient = (confidence >= key_cfg.min_confidence) and (status in ("separated", "drift_compensated"))
+    sufficient = (
+        fg_pixel_count > 0
+        and not unresolved_palette_collision
+        and (confidence >= key_cfg.min_confidence)
+        and (status in ("separated", "drift_compensated"))
+    )
     fg_img = Image.fromarray(fg_mask_bool.astype(np.uint8) * 255, mode="L")
 
     diagnostics = {

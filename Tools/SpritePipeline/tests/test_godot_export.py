@@ -183,27 +183,33 @@ def test_package_preserves_irregular_order_alias_alpha_and_is_deterministic(tmp_
         build_godot_package(sheet, target, recipe, anchor_x=30, ground_y=60, facing='left')
 
 
-_STRIPPED_CREDENTIAL_VARS = frozenset({
-    'PIXELLAB_API_KEY',
-    'TOKENHUB_API_KEY',
-    'VIDU_API_KEY',
-    'OPENAI_API_KEY',
-    'ANTHROPIC_API_KEY',
-    'GEMINI_API_KEY',
-    'GOOGLE_API_KEY',
-    'FAL_KEY',
-    'REPLICATE_API_TOKEN',
-    'HF_TOKEN',
-    'HUGGING_FACE_HUB_TOKEN',
+_ALLOWED_SUBPROCESS_ENV_VARS = frozenset({
+    'PATH',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'USER',
+    'LOGNAME',
+    'LANG',
+    'LC_ALL',
+    'LC_CTYPE',
+    'TERM',
+    'SYSTEMROOT',
+    'COMSPEC',
+    'WINDIR',
+    'XDG_RUNTIME_DIR',
+    'DISPLAY',
 })
 
 
 def _isolated_godot_env(tmp_path: Path, project: Path | None = None) -> dict[str, str]:
     godot_home = tmp_path / 'godot-home'
     godot_home.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_CREDENTIAL_VARS}
+    env = {k: v for k, v in os.environ.items() if k in _ALLOWED_SUBPROCESS_ENV_VARS}
     env.update({
         'HOME': str(godot_home),
+        'XDG_CONFIG_HOME': str(godot_home / '.config'),
+        'XDG_CACHE_HOME': str(godot_home / '.cache'),
         'GRADIO_ANALYTICS_ENABLED': 'False',
         'HF_HUB_DISABLE_TELEMETRY': '1',
         'HF_HUB_OFFLINE': '1',
@@ -241,7 +247,10 @@ def test_package_import_and_playback_in_godot_47(tmp_path):
     project.mkdir()
     godot_env = _isolated_godot_env(tmp_path, project)
     version = subprocess.check_output([godot, '--version'], text=True, env=godot_env, timeout=30).strip()
-    assert version.startswith('4.7.'), version
+    if require_godot:
+        assert version.startswith('4.7.2'), f'acceptance mode requires Godot 4.7.2, got {version}'
+    else:
+        assert version.startswith('4.7.'), version
     results = []
     for loop, candidate in ((False, 1), (True, 2)):
         _sheet, archive, _recipe, result = package_fixture(tmp_path, loop=loop, candidate_index=candidate)

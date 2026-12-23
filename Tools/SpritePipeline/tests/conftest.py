@@ -11,12 +11,34 @@ import pytest
 
 from sprite_pipeline import macos_keychain
 
-os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
-os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-os.environ.setdefault("SPRITE_PIPELINE_IMPORT_USER_CREDENTIALS", "0")
-os.environ.setdefault("SPRITE_PIPELINE_IMPORT_USER_ASSETS", "0")
+os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+os.environ["SPRITE_PIPELINE_IMPORT_USER_CREDENTIALS"] = "0"
+os.environ["SPRITE_PIPELINE_IMPORT_USER_ASSETS"] = "0"
+# Neutralize inherited host home/credential overrides so tests stay strictly isolated (CR-H1).
+for _inherited_var in (
+    "SPRITE_PIPELINE_HOME",
+    "PIXELLAB_API_KEY",
+    "TOKENHUB_API_KEY",
+    "VIDU_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "FAL_KEY",
+    "REPLICATE_API_TOKEN",
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+):
+    os.environ.pop(_inherited_var, None)
 
 _SITECUSTOMIZE_SOURCE = """\
 import base64

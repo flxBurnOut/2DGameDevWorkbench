@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import base64
+from fractions import Fraction
 import hashlib
 import io
 import json
@@ -988,3 +989,333 @@ def test_hinge_swing_research_preview_and_prepare(tmp_path):
     assert len(prompt) <= DEFAULT_MAX_PROMPT_CHARS
     assert preview["research_conditioning"]["plate_contract"]["ground_y"] == 40
 
+
+# ---------------------------------------------------------------------------
+# 8. Codex Review Remediation Regression Tests (CR-H2, CR-H3, CR-M1..M3, CR-L1)
+# ---------------------------------------------------------------------------
+
+
+def _solid_rgba_box(size: tuple[int, int], box: tuple[int, int, int, int], rgba: tuple[int, int, int, int]) -> Image.Image:
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(im).rectangle([box[0], box[1], box[2] - 1, box[3] - 1], fill=rgba)
+    return im
+
+
+def test_cr_h2_rd_variable_hold_requires_research_offline_and_mock_video(tmp_path, capsys):
+    """CR-H2: CLI vidu preview MUST reject rd_variable_hold without --research-offline + --mock-video."""
+    root = tmp_path / "cli_rd_guard"
+    root.mkdir()
+    a0 = _solid_rgba_box((32, 32), (8, 12, 16, 28), (220, 40, 40, 255))
+    a1 = _solid_rgba_box((32, 32), (14, 12, 22, 28), (220, 40, 40, 255))
+    start_p = root / "start.png"
+    end_p = root / "end.png"
+    a0.save(start_p)
+    a1.save(end_p)
+    rd_policy = InteractionPolicy(version=1, contact=(0.3, 0.8), sampling="rd_variable_hold")
+
+    # Direct dispatch raises ValueError before touching live TokenHubVideoBackend.
+    with pytest.raises(ValueError, match="rd_variable_hold"):
+        event_video.execute(
+            root, "preview", "rd-unguarded",
+            [
+                "--first", "start.png", "--last", "end.png",
+                "--prompt", "push crate", "--duration", "2", "--seed", "2101",
+                "--interaction", rd_policy.canonical_json(),
+            ],
+        )
+
+    # Full CLI entry point returns exit code 1 with the exact research-guard error (not argparse exit 2).
+    rc = cli.main([
+        "--root", str(root), "vidu", "preview", "--id", "rd-unguarded",
+        "--first", "start.png", "--last", "end.png",
+        "--prompt", "push crate", "--duration", "2", "--seed", "2101",
+        "--interaction", rd_policy.canonical_json(),
+    ])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "rd_variable_hold" in err
+
+
+@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
+                    reason="FFmpeg required")
+def test_cr_h2_and_h3_fixture_reverification_accounting_and_fail_closed_delivery(tmp_path):
+    """CR-H2/CR-H3: Fixture re-verification on submit/poll, completed CLI poll tamper rejection, and fail-closed split_video."""
+    _, ws, draft = _setup_workspace_and_draft(tmp_path)
+    req = RouteAResearchConditioningRequest(
+        spec=draft,
+        conditioning=RouteAResearchConditioningOptions(
+            prompt_template="T",
+            background_mode="neutral_studio",
+            duration=2,
+            seed=2101,
+        ),
+    )
+    images, preview = stage_research_preview(ws.refs, req)
+    run_root = tmp_path / "studio_fail_closed"
+    run_root.mkdir()
+    for key, im in images.items():
+        im.save(run_root / f"{key}.png")
+
+    prepared = event_video.prepare_research(run_root, "fc-event", req, images, preview)
+    token = prepared["approval_token"]
+
+    # CR-H2: Tampering mock video fixture before submit MUST fail verification immediately!
+    session, _ = vidu_cli._read_job(run_root, "fc-event")
+    mock_file = run_root / session.mock_video.path
+    orig_mock_bytes = mock_file.read_bytes()
+    mock_file.write_bytes(b"corrupted-video-fixture")
+    with pytest.raises((ValueError, LedgerConflict)):
+        event_video.execute(run_root, "submit", "fc-event", ["--approve", token])
+    mock_file.write_bytes(orig_mock_bytes)
+
+    assert event_video.execute(run_root, "submit", "fc-event", ["--approve", token])["steps"][0]["state"] == "submitted"
+    assert event_video.execute(run_root, "poll", "fc-event")["steps"][0]["state"] == "completed"
+
+    # CR-H3: Completed CLI poll MUST reject a tampered plate PNG + upload.json (cannot bypass via cached preview)!
+    upload_path = run_root / "coip-vidu" / token / "upload.json"
+    orig_upload = upload_path.read_bytes()
+    upload_data = json.loads(orig_upload)
+    plate_ref = FileRef.model_validate(upload_data["plate_png"])
+    plate_file = run_root / plate_ref.path
+    orig_plate = plate_file.read_bytes()
+    plate_file.write_bytes(b"tampered-plate-after-completion")
+    with pytest.raises(LedgerConflict):
+        event_video.execute(run_root, "poll", "fc-event")
+    plate_file.write_bytes(orig_plate)
+
+    # CR-H3: Deleting ledger.db MUST cause split_video() to fail closed (never trust replaceable upload.json)!
+    ledger_path = run_root / "ledger.db"
+    orig_ledger = ledger_path.read_bytes()
+    ledger_path.unlink()
+    with pytest.raises(LedgerConflict):
+        event_delivery.split_video(
+            run_root, token, images, preview["ground"], (req.spec.actor_dx, req.spec.actor_dy),
+            kinematics=preview["kinematics"],
+        )
+
+    # Even if attacker also removes plate metadata from upload.json, expect_studio=True still fails closed!
+    stripped = {k: v for k, v in upload_data.items() if k not in ("plate_contract", "plate_png")}
+    upload_path.write_bytes(json.dumps(stripped).encode())
+    with pytest.raises(LedgerConflict):
+        event_delivery.split_video(
+            run_root, token, images, preview["ground"], (req.spec.actor_dx, req.spec.actor_dy),
+            kinematics=preview["kinematics"], expect_studio=True,
+        )
+    upload_path.write_bytes(orig_upload)
+    ledger_path.write_bytes(orig_ledger)
+
+    # CR-M2: Disagreement between delivery ground_y and frozen studio plate ground_y MUST be rejected!
+    with pytest.raises(ValueError, match="ground_y"):
+        event_delivery.split_video(
+            run_root, token, images, preview["ground"] - 4, (req.spec.actor_dx, req.spec.actor_dy),
+            kinematics=preview["kinematics"],
+        )
+
+
+def test_cr_m1_narrow_rd_policy_apply_and_expanded_wire_duplicate_cue(tmp_path):
+    """CR-M1: RD narrow window passes InteractionPolicy.apply(); expanded wire duplicate cue is rejected."""
+    from types import SimpleNamespace
+
+    root = tmp_path / "m1_root"
+    root.mkdir()
+    _solid_rgba_box((32, 32), (2, 12, 10, 28), (220, 40, 40, 255)).save(root / "first.png")
+    _solid_rgba_box((32, 32), (14, 12, 22, 28), (220, 40, 40, 255)).save(root / "last.png")
+    args = SimpleNamespace(id="m1-event", first="first.png", last="last.png", prompt="push crate", frames=8, fps=8.0)
+
+    # CR-M1: Narrow [0.48, 0.52] RD policy works in both slots(8) and apply(), while uniform still rejects it.
+    narrow_rd = InteractionPolicy(version=1, contact=(0.48, 0.52), sampling="rd_variable_hold", send_timing=True)
+    assert narrow_rd.slots(8) == [3, 4]
+    with pytest.raises(ValueError, match="接触时窗未覆盖任何播放槽"):
+        InteractionPolicy(version=1, contact=(0.48, 0.52), sampling="uniform").slots(8)
+    base_plan = vidu_cli._direct_plan(root, args, canonical_ground=28)
+    assert base_plan.choreography.stage.ground_y == 28
+    applied = narrow_rd.apply(base_plan, literal=False)
+    assert applied.spec.prompt.count(narrow_rd.cue()) == 1
+
+    # Inject duplicate cue into phase actor_motion so expanded wire prompt duplicates it.
+    dup_phase = applied.choreography.phases[0].model_copy(
+        update={"actor_motion": f"{applied.choreography.phases[0].actor_motion}. {narrow_rd.cue()}"}
+    )
+    dup_plan = applied.model_copy(
+        update={"choreography": applied.choreography.model_copy(update={"phases": (dup_phase, *applied.choreography.phases[1:])})}
+    )
+    backend = TokenHubVideoBackend(
+        root,
+        model=VIDU,
+        duration=2,
+        resolution="720p",
+        audio=False,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+        conditioning=ConditioningProfile(prompt_template="T", background_mode="neutral_studio", research_offline=True),
+        ground_y=28,
+    )
+    req = dup_plan.for_track(request_id="req-m1", arm="coupled_merged", track="merged", seed=2101)
+    with pytest.raises(ValueError, match="timing cue"):
+        backend.compile_request(req)
+
+
+def test_cr_m3_empty_foreground_collision_zero_horizon_tolerance_and_canvas_digest(tmp_path):
+    """CR-M3/CR-L1: Wall-colored foreground with fallback disabled -> low_confidence; horizon_shift_px=0 is strict."""
+    wall_rgba = (*DEFAULT_STUDIO_WALL, 255)
+    anchor = _solid_rgba_box((32, 32), (10, 4, 15, 9), wall_rgba)
+
+    contract, native_plate, _, _ = build_studio_plate_contract(
+        [anchor, anchor],
+        ground_y=24,
+        allow_palette_fallback=False,
+    )
+    composed = compose_anchor_on_plate(anchor, native_plate, scale=contract.decode_transform.scale)
+    res = boundary_foreground_plate(composed, contract, native_plate)
+    assert res.foreground_mask.getbbox() is None
+    assert res.sufficient_confidence is False
+    assert res.confidence == 0.0
+    assert res.status == "low_confidence"
+
+    # Zero horizon tolerance MUST reject even a 1-decoded-pixel displaced horizon (not accept as drift_compensated)!
+    strict_contract = contract.model_copy(
+        update={
+            "keying": contract.keying.model_copy(
+                update={"horizon_shift_px": 0, "horizon_aa_band_px": 0}
+            )
+        }
+    )
+    solid_anchor = _solid_rgba_box((32, 32), (10, 8, 18, 22), (220, 40, 40, 255))
+    exact_frame = compose_anchor_on_plate(solid_anchor, native_plate, scale=contract.decode_transform.scale).convert("RGBA")
+    arr = np.asarray(exact_frame, dtype=np.uint8).copy()
+    # Shift entire frame up by 1 HD decoded pixel (row y -> y - 1, fill bottom with floor color)
+    arr[:-1] = arr[1:]
+    arr[-1, :, :3] = contract.palette.floor
+    arr[-1, :, 3] = 255
+    shifted_1px = Image.fromarray(arr, mode="RGBA")
+    res_zero = boundary_foreground_plate(shifted_1px, strict_contract, native_plate)
+    assert res_zero.status == "horizon_displaced"
+    assert res_zero.sufficient_confidence is False
+
+
+@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
+                    reason="FFmpeg required")
+def test_cr_h1_h2_h3_m2_l1_fixture_accounting_runner_guard_joint_tamper_ground_alignment_and_emitted_conditioning(tmp_path):
+    """CR-H1/H2/H3/M2/L1: LocalVideoFixture accounting, VideoSession.runner guard, joint tamper, studio ground alignment, emitted canvas conditioning."""
+    import os
+    from types import SimpleNamespace
+    import tests.coip.conftest as coip_conftest
+
+    # CR-H1: No shadowed _isolated_macos_keychain in tests/coip/conftest.py; SPRITE_PIPELINE_HOME neutralized.
+    assert not hasattr(coip_conftest, "_isolated_macos_keychain")
+    assert "SPRITE_PIPELINE_HOME" not in os.environ
+
+    root = tmp_path / "h1_h2_m2"
+    root.mkdir()
+    a0 = _solid_rgba_box((32, 32), (4, 10, 12, 30), (220, 40, 40, 255))
+    a1 = _solid_rgba_box((32, 32), (16, 10, 24, 30), (220, 40, 40, 255))
+    a0.save(root / "first.png")
+    a1.save(root / "last.png")
+    clip_path = _encode_rgb_clip(root / "clip.mp4", [a0.convert("RGB")] * 4 + [a1.convert("RGB")] * 4, fps=8)
+
+    # CR-M2: Studio mode with NO explicit --ground-y aligns choreography ground_y == plate ground_y == 30 (exclusive, not 29 vs 30)!
+    cond_prof = ConditioningProfile(prompt_template="T", background_mode="neutral_studio", research_offline=True)
+    prep_out = event_video.execute(
+        root, "preview", "m2-align",
+        [
+            "--first", "first.png", "--last", "last.png",
+            "--prompt", "push crate", "--duration", "2", "--seed", "2101",
+            "--research-offline", "--mock-video", str(clip_path),
+            "--conditioning", cond_prof.canonical_json(),
+        ],
+    )
+    assert prep_out["id"] == "m2-align"
+    session, _ = vidu_cli._read_job(root, "m2-align")
+    assert session.ground_y == 30
+
+    # CR-H1: Direct LocalVideoFixture.accounting() verifies paid_calls == 0 and exact submit/poll/download counts.
+    args = SimpleNamespace(id="m2-align", first="first.png", last="last.png", prompt="push crate", frames=8, fps=8.0)
+    plan = vidu_cli._direct_plan(root, args, studio_exclusive_ground=True)
+    assert plan.choreography.stage.ground_y == 30
+    ledger = ExperimentLedger(root / "ledger.db")
+    fixture_backend = vidu_cli.LocalVideoFixture(
+        root, session.mock_video, model=VIDU, duration=2, resolution="540p",
+        audio=False, conditioning=cond_prof, ground_y=30,
+    )
+    req = plan.for_track(request_id="req-acc", arm="coupled_merged", track="merged", seed=2101)
+    compiled = fixture_backend.compile_request(req)
+    # CR-L1: Emitted canvas condition includes conditioning metadata.
+    canvas_cond = next(c.applied for c in compiled.condition_report.conditions if c.name == "canvas")
+    canvas_obj = json.loads(canvas_cond)
+    assert canvas_obj["conditioning_sha256"] == cond_prof.fingerprint()
+    assert canvas_obj["background_mode"] == "neutral_studio"
+    assert canvas_obj["prompt_template"] == "T"
+    assert canvas_obj["research_offline"] is True
+    assert canvas_obj["ground_y"] == 30
+
+    receipt = fixture_backend.submit(compiled, ledger, authorized=True)
+    assert receipt.job_id is not None
+    polled = fixture_backend.poll(receipt.job_id)
+    assert polled.status == "succeeded"
+    acc = fixture_backend.accounting()
+    assert acc["paid_calls"] == 0
+    assert acc["paid_calls_measured"] is True
+    assert acc["submit"] == 1
+    assert acc["poll"] == 1
+    assert acc["download"] == 1
+    assert acc["total_mock_calls"] == 3
+
+    # CR-H2: VideoSession.runner() directly rejects rd_variable_hold without mock_video/research_offline!
+    bad_session = session.model_copy(
+        update={
+            "id": "rd-escape",
+            "conditioning": None,
+            "ground_y": None,
+            "mock_video": None,
+            "interaction": InteractionPolicy(version=1, contact=(0.3, 0.8), sampling="rd_variable_hold"),
+        }
+    )
+    with pytest.raises(ValueError, match="rd_variable_hold"):
+        bad_session.runner(root, ledger, plan)
+
+    # CR-H3: Joint consistent replacement of BOTH upload.json and plate.png is rejected by completed CLI poll!
+    submit_out = event_video.execute(root, "submit", "m2-align", ["--approve", prep_out["steps"][0]["approval_token"]])
+    assert submit_out["steps"][0]["state"] == "submitted"
+    poll_out = event_video.execute(root, "poll", "m2-align")
+    assert poll_out["steps"][0]["state"] == "completed"
+
+    token = prep_out["steps"][0]["approval_token"]
+    upload_path = root / "coip-vidu" / token / "upload.json"
+    upload_data = json.loads(upload_path.read_bytes())
+    alt_contract, _, alt_plate_raw, _ = build_studio_plate_contract([a0, a1], ground_y=25)
+    alt_ref = vidu_cli._blob(root, alt_plate_raw, "png")
+    upload_data["plate_contract"] = alt_contract.model_dump(mode="json")
+    upload_data["plate_png"] = alt_ref.model_dump(mode="json")
+    upload_path.write_bytes(json.dumps(upload_data).encode())
+    with pytest.raises(LedgerConflict):
+        event_video.execute(root, "poll", "m2-align")
+
+
+@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
+                    reason="FFmpeg required")
+def test_cr_h5_scalar_research_local_clip_matches_requested_duration_24hz(tmp_path):
+    """CR-H5: Scalar research _local_clip emits 25/49-frame 24Hz clips matching opts.duration (not 8f@8fps)."""
+    from sprite_pipeline.coip.backends.tokenhub_video import extract_video_clock
+
+    for dur, expected_frames, expected_ticks in ((1, 25, 24), (2, 49, 48)):
+        _, ws, draft = _setup_workspace_and_draft(tmp_path / f"dur_{dur}")
+        req = RouteAResearchConditioningRequest(
+            spec=draft,
+            conditioning=RouteAResearchConditioningOptions(
+                prompt_template="T",
+                background_mode="legacy_scalar",
+                duration=dur,
+                seed=2101,
+            ),
+        )
+        images, preview = stage_research_preview(ws.refs, req)
+        run_root = tmp_path / f"scalar_{dur}"
+        run_root.mkdir()
+        for key, im in images.items():
+            im.save(run_root / f"{key}.png")
+        prepared = event_video.prepare_research(run_root, f"sc-{dur}", req, images, preview)
+        assert prepared["expected_total_ticks"] == expected_ticks
+        session, _ = vidu_cli._read_job(run_root, f"sc-{dur}")
+        clk = extract_video_clock(run_root, session.mock_video, allow_cfr_inference=False, allow_vfr=False, publish=False)
+        assert clk.num_frames == expected_frames
+        assert clk.is_vfr is False
+        assert clk.duration_seconds == Fraction(expected_frames, 24)

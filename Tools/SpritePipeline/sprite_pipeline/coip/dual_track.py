@@ -606,15 +606,22 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
         if type(cv) is not int or cv != 1:
             raise ValueError("coip-dual-track-v2 requires clock_version=1")
         hz = int(fps) if base_hz is None else base_hz
-        if type(hz) is not int or not 0 < hz <= 240 or float(fps) != float(hz):
-            raise ValueError("coip-dual-track-v2 requires positive integer base_hz == fps <= 240")
+        if type(hz) is not int or hz != 24 or float(fps) != float(hz):
+            raise ValueError("coip-dual-track-v2 requires canonical base_hz == fps == 24")
         holds = list(hold_ticks)
         if len(holds) != len(tracks) or any(type(h) is not int or h < 1 for h in holds):
             raise ValueError("coip-dual-track-v2 requires positive integer hold_ticks matching frame count")
+        total = sum(holds)
+        if total not in (24, 48):
+            raise ValueError("coip-dual-track-v2 requires canonical total_ticks in {24, 48}")
+        if any(b <= a for a, b in zip(source_indices, source_indices[1:])):
+            raise ValueError("coip-dual-track-v2 requires strictly increasing source_indices")
+        if any(b <= a for a, b in zip(pts_seconds, pts_seconds[1:])):
+            raise ValueError("coip-dual-track-v2 requires strictly increasing pts_seconds")
         v2_clock = dict(
             clock_version=1,
             base_hz=hz,
-            total_ticks=sum(holds),
+            total_ticks=total,
             hold_ticks=holds,
             frame_durations=list(holds),
         )

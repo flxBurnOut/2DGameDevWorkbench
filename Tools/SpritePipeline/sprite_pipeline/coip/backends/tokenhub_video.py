@@ -34,7 +34,7 @@ from ..contracts import (BackendCapabilities, BackendRequest, BackendResult, Com
                          Contract, FailureEvidence, FileRef, Rate, Size)
 from ..conditioning import (BackgroundPlateContract, ConditioningProfile, boundary_foreground_plate,
                             build_studio_plate_contract, compose_anchor_on_plate, despill_edge_plate,
-                            verify_native_plate_bytes)
+                            has_duplicate_cue, verify_native_plate_bytes)
 from ..ledger import LedgerConflict
 from ..pixelize import pixelize_frames
 from ..prompt_compiler import MotionProgram, phase_cue
@@ -415,6 +415,7 @@ class SpriteVideo(Contract):
     foreground_masks: tuple[FileRef | None, ...] | None
     processing: SpriteDerivation | None = None
     plate_contract_sha256: str | None = None
+    plate_low_confidence_indices: tuple[int, ...] | None = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
@@ -423,6 +424,8 @@ class SpriteVideo(Contract):
             data.pop("processing", None)  # Preserve the original manifest bytes and fingerprints.
         if self.plate_contract_sha256 is None:
             data.pop("plate_contract_sha256", None)
+        if self.plate_low_confidence_indices is None:
+            data.pop("plate_low_confidence_indices", None)
         return data
 
 
@@ -503,6 +506,8 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
             plate_cache[i] = res
         return res
 
+    plate_low_conf: list[int] = []
+
     def ownership(i, frame, method, key):
         if method == "sam":
             return read_mask(foreground_masks[i])
@@ -510,7 +515,13 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
             # Leave existing alpha intact when pixelize_frames multiplies it by this mask.
             return frame.getchannel("A").point([0] + [255]*255)
         if plate_contract is not None:
-            return plate_key(i, frame).foreground_mask
+            pres = plate_key(i, frame)
+            if not pres.sufficient_confidence:
+                if i not in plate_low_conf:
+                    plate_low_conf.append(i)
+                # Propagate insufficient separation rather than silently applying a broken mask (CR-M3).
+                return frame.getchannel("A").point([0] + [255]*255)
+            return pres.foreground_mask
         if method == "border":
             return boundary_foreground(frame, key.border_rgb, key.safe_tolerance)
         return boundary_foreground(frame, background, key_tolerance)
@@ -601,7 +612,10 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
                        key_tolerance=key_tolerance, palette=tuple(palette) if palette is not None else None,
                        foreground_masks=tuple(foreground_masks) if foreground_masks is not None else None,
                        processing=processing,
-                       plate_contract_sha256=plate_contract.fingerprint() if plate_contract is not None else None)
+                       plate_contract_sha256=plate_contract.fingerprint() if plate_contract is not None else None,
+                       plate_low_confidence_indices=(
+                           tuple(sorted(plate_low_conf)) if plate_contract is not None and plate_low_conf else None
+                       ))
 
 
 def _run(args: list[str], folder: Path) -> bytes:
@@ -617,7 +631,8 @@ def _run(args: list[str], folder: Path) -> bytes:
 
 def extract_video_frames(root: Path, source: FileRef, *, max_frames: int = 600,
                          ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe",
-                         max_total_pixels: int = _TOTAL_PIXELS) -> VideoFrames:
+                         max_total_pixels: int = _TOTAL_PIXELS,
+                         strict_clock: bool = False) -> VideoFrames:
     """Extract native presentation-order frames to verified PNGs without scaling or fps conversion."""
     if any(type(n) is not int or n < 1 for n in (max_frames, max_total_pixels)):
         raise ValueError("frame and pixel budgets must be positive integers")
@@ -674,14 +689,32 @@ def extract_video_frames(root: Path, source: FileRef, *, max_frames: int = 600,
                     raise ValueError("decoded canvas changed within the clip")
                 image.verify()
             frames.append(_blob(root, file.read_bytes(), "png"))
-        # Publish independent source-digest rational clock sidecar without touching VideoFrames.
+        # Publish independent source-digest rational clock sidecar without breaking legacy MKV ms-rounded
+        # extraction (CR-H4). Strict Route A extraction (`strict_clock=True`) and RD delivery (`extract_video_clock`)
+        # never swallow clock ValueError and never fabricate float-us clocks.
         if "time_base" in stream:
-            try:
-                rational_clock = RationalClock.from_ffprobe(stream, timing["frames"], allow_cfr_inference=True)
-            except ValueError:
-                rational_clock = None
-            if rational_clock is not None:
+            if strict_clock:
+                rational_clock = RationalClock.from_ffprobe(
+                    stream,
+                    timing["frames"],
+                    allow_cfr_inference=False,
+                    allow_vfr=False,
+                )
                 publish_clock_sidecar(root, source.sha256, rational_clock)
+            else:
+                try:
+                    rational_clock = RationalClock.from_ffprobe(
+                        stream,
+                        timing["frames"],
+                        allow_cfr_inference=True,
+                        allow_vfr=False,
+                    )
+                except ValueError:
+                    rational_clock = None
+                if rational_clock is not None:
+                    publish_clock_sidecar(root, source.sha256, rational_clock)
+        elif strict_clock:
+            raise ValueError("strict clock extraction requires stream time_base")
     return VideoFrames(source=source, width=width, height=height, fps=fps, frames=frames, pts_seconds=times)
 
 
@@ -691,6 +724,7 @@ def extract_video_clock(
     *,
     ffprobe: str = "ffprobe",
     allow_cfr_inference: bool = False,
+    allow_vfr: bool = False,
     publish: bool = True,
 ) -> RationalClock:
     """Strictly probe and optionally publish the versioned rational clock sidecar for `source`."""
@@ -719,7 +753,11 @@ def extract_video_clock(
         timing = json.loads(_run([*probe, "-show_frames", "-show_entries",
                                   "frame=pts,best_effort_timestamp,duration,pkt_duration",
                                   *input_args], folder))
-        clock = RationalClock.from_ffprobe(stream, timing.get("frames", ()), allow_cfr_inference=allow_cfr_inference)
+        clock = RationalClock.from_ffprobe(
+            stream, timing.get("frames", ()),
+            allow_cfr_inference=allow_cfr_inference,
+            allow_vfr=allow_vfr,
+        )
     if publish:
         publish_clock_sidecar(root, source.sha256, clock)
     return clock
@@ -924,10 +962,16 @@ class TokenHubVideoBackend(_RecordedBackend):
             if req.prompt != self.literal_prompt and not req.prompt.startswith(self.literal_prompt + "\n"):
                 raise ValueError("literal prompt differs from the registered event")
             prompt = self.literal_prompt
-        if self.conditioning is not None and len(prompt) > self.conditioning.max_prompt_chars:
-            raise ValueError(
-                f"compiled Vidu prompt length ({len(prompt)}) exceeds limit {self.conditioning.max_prompt_chars}"
-            )
+        # Detect duplicate timing cues on the final expanded wire prompt (after phase projection, CR-M1).
+        if has_duplicate_cue(prompt, None) or (
+            "Maintain contact during " in prompt and prompt.count("Maintain contact during ") > 1
+        ):
+            raise ValueError("compiled Vidu wire prompt contains duplicated interaction timing cue")
+        if self.conditioning is not None:
+            if len(prompt) > self.conditioning.max_prompt_chars:
+                raise ValueError(
+                    f"compiled Vidu prompt length ({len(prompt)}) exceeds limit {self.conditioning.max_prompt_chars}"
+                )
         native = {"prompt":prompt}
         if req.seed is not None:
             native["seed"] = str(req.seed)
@@ -935,6 +979,14 @@ class TokenHubVideoBackend(_RecordedBackend):
                 "scale": matte.scale, "background": "#%02x%02x%02x" % matte.background,
                 "key_tolerance": matte.tolerance, "target_grid": [req.target_width,req.target_height],
                 "resolution": self.resolution, "palette_sha256": hashlib.sha256(_json_bytes(self._output_palette(matte))).hexdigest()}
+        if self.conditioning is not None:
+            # Bind conditioning contract into the emitted `canvas` condition so it is never dropped (CR-L1).
+            grid.update(
+                conditioning_sha256=self.conditioning.fingerprint(),
+                background_mode=self.conditioning.background_mode,
+                prompt_template=self.conditioning.prompt_template,
+                research_offline=self.conditioning.research_offline,
+            )
         if plate_contract is not None:
             grid.update(
                 background_mode=plate_contract.mode,
@@ -947,9 +999,6 @@ class TokenHubVideoBackend(_RecordedBackend):
                   "frames": (f"span [{start},{stop}); duration={self.duration}s; audio={self.audio}; delivery={stop-start}",
                              "duration on wire; nearest-PTS sampling only in the separate sprite copy"),
                   "fps": (str(req.fps), "delivery FPS only; the native video retains its decoded clock")}
-        if self.conditioning is not None:
-            approx["conditioning"] = (self.conditioning.canonical_json(),
-                                      "Route A offline research conditioning contract")
         for name,ref in refs:
             approx[name] = (ref.sha256, "verified native reference composited and enlarged for the wire")
         if req.choreography and self.literal_prompt is None:
@@ -1291,7 +1340,8 @@ class TokenHubVideoBackend(_RecordedBackend):
                 pixels = {"540p":960*540,"720p":1280*720,"1080p":1920*1080}[self.resolution]
                 slots = self.duration*60+1
                 batch = extract_video_frames(self.root,clip.source,max_frames=max(600,slots),
-                                             max_total_pixels=max(_TOTAL_PIXELS,pixels*slots))
+                                             max_total_pixels=max(_TOTAL_PIXELS,pixels*slots),
+                                             strict_clock=self.conditioning is not None)
         except ValueError:
             return self._save_poll(compiled, PollResult(job_id=job_id, status="failed",
                                    failure_evidence=FailureEvidence(files=(clip.source,), cost_usd=clip.cost_usd)))

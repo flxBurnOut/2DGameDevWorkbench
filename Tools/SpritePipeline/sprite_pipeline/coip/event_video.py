@@ -45,32 +45,37 @@ def sample_data(key, refs):
     return folder, spec
 
 
-def _local_clip(root, anchors):
+def _local_clip(root, anchors, *, fps: int = 8, duration: int = 1, include_terminal: bool = False):
     """A deterministic local camera fixture. Never used for a Vidu submission."""
     first, last = (anchors[key] for key in ("merged-start","merged-end"))
     matte = sprite_matte([first, last])
     images = [opaque_anchor(im, matte) for im in (first,last)]
     target = root / "fixture.mp4"
+    total = fps * duration + (1 if include_terminal else 0)
+    half = max(1, total // 2)
+    rest = max(1, total - half)
+    extra = ["-video_track_timescale", "12288"] if include_terminal else []
     subprocess.run(["ffmpeg","-nostdin","-v","error","-f","rawvideo","-pix_fmt","rgb24",
-                    "-s",f"{images[0].width}x{images[0].height}","-framerate","8","-i","pipe:0",
-                    "-an","-c:v","libx264","-pix_fmt","yuv444p","-y",str(target)],
+                    "-s",f"{images[0].width}x{images[0].height}","-framerate",str(fps),"-i","pipe:0",
+                    "-an","-c:v","libx264","-pix_fmt","yuv444p",*extra,"-y",str(target)],
                    check=True, timeout=60, capture_output=True,
-                   input=b"".join(im.convert("RGB").tobytes()*4 for im in images))
+                   input=images[0].convert("RGB").tobytes()*half + images[1].convert("RGB").tobytes()*rest)
     return target
 
 
-def _local_clip_plate(root, anchors, plate_contract, native_plate, *, fps: int = 8, duration: int = 2):
+def _local_clip_plate(root, anchors, plate_contract, native_plate, *, fps: int = 24, duration: int = 2, include_terminal: bool = True):
     """A deterministic local studio-plate camera fixture rendered onto the single frozen plate."""
     first, last = (anchors[key] for key in ("merged-start", "merged-end"))
     scale = plate_contract.decode_transform.scale
     images = [compose_anchor_on_plate(im, native_plate, scale=scale) for im in (first, last)]
-    half = max(1, (fps * duration) // 2)
-    rest = max(1, fps * duration - half)
+    total = fps * duration + (1 if include_terminal else 0)
+    half = max(1, total // 2)
+    rest = max(1, total - half)
     target = root / "fixture-studio.mp4"
     subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
          "-s", f"{images[0].width}x{images[0].height}", "-framerate", str(fps), "-i", "pipe:0",
-         "-an", "-c:v", "libx264rgb", "-crf", "0", "-y", str(target)],
+         "-an", "-c:v", "libx264rgb", "-crf", "0", "-video_track_timescale", "12288", "-y", str(target)],
         check=True, timeout=60, capture_output=True,
         input=images[0].convert("RGB").tobytes() * half + images[1].convert("RGB").tobytes() * rest,
     )
@@ -134,6 +139,8 @@ def prepare_research(root, identity, request: RouteAResearchConditioningRequest,
         raise ValueError("Route A research conditioning requires research_offline=True")
     spec = request.spec
     opts = request.conditioning
+    if spec.interaction is not None and spec.interaction.sampling == "rd_variable_hold" and opts.duration not in (1, 2):
+        raise ValueError("Route A rd_variable_hold research requests only support 1s or 2s delivery duration")
     ground_y = opts.ground_y if opts.ground_y is not None else preview["ground"]
     if type(ground_y) is not int or not 0 <= ground_y <= spec.size[1]:
         raise ValueError("ground_y must be an integer within 0..stage_height")
@@ -168,9 +175,13 @@ def prepare_research(root, identity, request: RouteAResearchConditioningRequest,
     elif replay is not None:
         clip = Path(replay) / "clip.mp4"
     elif plate_contract is not None:
-        clip = _local_clip_plate(root, anchors, plate_contract, native_plate, duration=opts.duration)
+        clip = _local_clip_plate(
+            root, anchors, plate_contract, native_plate,
+            fps=24, duration=opts.duration, include_terminal=True,
+        )
     else:
-        clip = _local_clip(root, anchors)
+        # Match requested research duration on a 24 Hz 25/49-frame clock (CR-H5).
+        clip = _local_clip(root, anchors, fps=24, duration=opts.duration, include_terminal=True)
     first, last = root / "merged-start.png", root / "merged-end.png"
     args = [
         "--first", str(first), "--last", str(last), "--prompt=" + compiled_prompt,
@@ -196,6 +207,7 @@ def prepare_research(root, identity, request: RouteAResearchConditioningRequest,
         compiled_prompt=compiled_prompt,
         conditioning=profile.model_dump(mode="json"),
         ground_y=ground_y,
+        expected_total_ticks=opts.duration * 24 if opts.duration in (1, 2) else None,
         plate_contract=plate_contract.model_dump(mode="json") if plate_contract is not None else None,
         offline=result["offline_fixture"],
         max_paid_calls=0,

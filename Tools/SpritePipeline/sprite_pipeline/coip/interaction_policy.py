@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 import itertools
+import math
 from typing import Annotated, Literal, Sequence
 
 from pydantic import Field, StrictBool, StrictInt, field_validator, model_serializer, model_validator
@@ -111,6 +112,10 @@ class InteractionPolicy(Contract):
     def slots(self, frames):
         active = window_indices(self.contact, range(frames))
         if not active:
+            if self.sampling == "rd_variable_hold":
+                a = max(0, min(frames - 1, int(math.floor(float(self.contact[0]) * frames))))
+                b = max(a + 1, min(frames, int(math.ceil(float(self.contact[1]) * frames))))
+                return list(range(a, b))
             raise ValueError("接触时窗未覆盖任何播放槽")
         return active
 
@@ -118,22 +123,35 @@ class InteractionPolicy(Contract):
         """Derive a fresh plan. Never alter a stored research plan or its images."""
         body = plan.model_dump()
         n = plan.spec.total_frames
-        active = self.slots(n)
         c = body["choreography"]
-        if literal:
-            a, b = active[0], active[-1]+1
-            c.update(contact_frame=a, release_frame=b if b < n else None)
-            c["phases"] = [
-                dict(phase_id=key, label=key, start_frame=start, end_frame=end,
-                     contact_active=key == "motion", actor_motion=plan.spec.prompt,
-                     prop_motion="Unspecified")
-                for key, start, end in [("approach", 0, a), ("motion", a, b), ("release", b, n)]
-                if start < end]
+        if self.sampling == "rd_variable_hold":
+            # Defer narrow contact-window feasibility to native-time RD observation/selection (CR-M1).
+            if literal:
+                a = max(0, min(n - 1, int(math.floor(float(self.contact[0]) * n))))
+                b = max(a + 1, min(n, int(math.ceil(float(self.contact[1]) * n))))
+                c.update(contact_frame=a, release_frame=b if b < n else None)
+                c["phases"] = [
+                    dict(phase_id=key, label=key, start_frame=start, end_frame=end,
+                         contact_active=key == "motion", actor_motion=plan.spec.prompt,
+                         prop_motion="Unspecified")
+                    for key, start, end in [("approach", 0, a), ("motion", a, b), ("release", b, n)]
+                    if start < end]
         else:
-            expected = [i for p in plan.choreography.phases if p.contact_active
-                        for i in range(p.start_frame, p.end_frame)]
-            if expected != active:
-                raise ValueError("接触时窗与研究计划的既有接触阶段不一致")
+            active = self.slots(n)
+            if literal:
+                a, b = active[0], active[-1]+1
+                c.update(contact_frame=a, release_frame=b if b < n else None)
+                c["phases"] = [
+                    dict(phase_id=key, label=key, start_frame=start, end_frame=end,
+                         contact_active=key == "motion", actor_motion=plan.spec.prompt,
+                         prop_motion="Unspecified")
+                    for key, start, end in [("approach", 0, a), ("motion", a, b), ("release", b, n)]
+                    if start < end]
+            else:
+                expected = [i for p in plan.choreography.phases if p.contact_active
+                            for i in range(p.start_frame, p.end_frame)]
+                if expected != active:
+                    raise ValueError("接触时窗与研究计划的既有接触阶段不一致")
         if self.send_timing:
             body["spec"]["prompt"] += "\n" + self.cue()
         return InteractionEventPlan.model_validate(body)

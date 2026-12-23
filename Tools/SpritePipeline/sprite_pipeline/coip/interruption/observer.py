@@ -99,6 +99,8 @@ class InterruptionObserver:
             hold_ticks=sampling.get("hold_ticks"),
             base_hz=sampling.get("base_hz"),
             total_ticks=sampling.get("total_ticks"),
+            clock_version=sampling.get("clock_version"),
+            duration_seconds=sampling.get("clock_duration_seconds"),
         )
         if gated is not None:
             return gated

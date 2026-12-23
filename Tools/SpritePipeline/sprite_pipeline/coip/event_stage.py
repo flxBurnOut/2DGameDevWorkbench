@@ -548,15 +548,16 @@ def stage_research_preview(refs: References, request):
         request = RouteAResearchConditioningRequest.model_validate(request)
     if request.research_offline is not True:
         raise ValueError("Route A research preview requires research_offline=True")
-    images, preview = stage_preview(refs, request.spec)
+    opts = request.conditioning
+    spec = request.spec
+    if opts.ground_y is not None:
+        # Resolve canonical exclusive ground_y BEFORE stage placement (CR-M2).
+        canonical_ground_y(opts.ground_y, spec.size[1])
+        spec = spec.model_copy(update={"ground": opts.ground_y})
+    images, preview = stage_preview(refs, spec)
     if not preview.get("valid") or not images:
         return images, preview
-    spec = request.spec
-    opts = request.conditioning
-    ground_y = canonical_ground_y(
-        opts.ground_y if opts.ground_y is not None else preview["ground"],
-        spec.size[1],
-    )
+    ground_y = canonical_ground_y(preview["ground"], spec.size[1])
     pair = preview["contact"]["closest_pair"]
     target = tuple(pair[1]) if pair else None
     compiled_prompt = compile_conditioning_prompt(

@@ -59,12 +59,17 @@ def clock_unsupported(
     hold_ticks=None,
     base_hz=None,
     total_ticks=None,
+    clock_version=None,
+    duration_seconds=None,
 ):
-    """Gate non-1s or variable-hold clocks before invoking the legacy 1s observer (R2-M1).
+    """Gate non-1s or variable-hold / v2 clocks before invoking the legacy 1s observer (R2-M1, CR-L1).
 
     Always returns `status="experimental"` + `unavailable(indices, "unsupported_clock")`
     for compatibility with `asset-packages.mjs` and `client.ts`.
     """
+    # Any v2 variable-clock package (even with equal holds) is outside the legacy 1s scalar observer.
+    if clock_version is not None:
+        return unavailable(indices, "unsupported_clock")
     if hold_ticks is not None:
         holds = list(hold_ticks)
         if not holds or len(holds) != 8 or len(set(holds)) > 1:
@@ -72,8 +77,18 @@ def clock_unsupported(
         ticks = sum(holds) if total_ticks is None else int(total_ticks)
         if base_hz is not None and ticks != int(base_hz):
             return unavailable(indices, "unsupported_clock")
-    if pts is not None:
-        if len(pts) < 2 or abs((float(pts[-1]) - float(pts[0])) - 1.0) > 1e-3:
+    if duration_seconds is not None:
+        # Genuine 1s 24Hz clips present as 24/24 s (1.0s) or 25/24 s (1.0417s).
+        dur = float(duration_seconds)
+        if not (0.95 <= dur <= 1.10):
+            return unavailable(indices, "unsupported_clock")
+    elif pts is not None:
+        if len(pts) < 2:
+            return unavailable(indices, "unsupported_clock")
+        span = float(pts[-1]) - float(pts[0])
+        step = span / max(1, len(pts) - 1)
+        # Allow both 24-frame 1s clips (span=23/24 s) and 25-frame 1s clips (span=1.0 s), while rejecting 2s clips.
+        if not (1.0 - step - 1e-3 <= span <= 1.0 + step + 1e-3):
             return unavailable(indices, "unsupported_clock")
     return None
 

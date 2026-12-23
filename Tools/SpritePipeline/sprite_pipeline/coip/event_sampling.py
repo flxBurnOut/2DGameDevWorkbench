@@ -9,10 +9,16 @@ from .contact_order import order_risks
 from .interaction_policy import cumulative_tick_boundaries, slot_boundaries_seconds, window_indices
 from .temporal_rd import (
     DEFAULT_BASE_HZ,
+    ExposureSheet,
     RationalClock,
     TemporalRDParams,
+    TemporalTimeline,
     V2TemporalAdapter,
     build_interval_distortion_tables,
+    check_declarative_feasibility,
+    evaluate_delivered_frames_against_clip,
+    solve_cap_matched_rd,
+    solve_unconstrained_rd,
     solve_with_honest_fallback,
 )
 
@@ -177,6 +183,165 @@ def contact_coverage(
                 display=display)
 
 
+def collect_v2_frame_risks(
+    source,
+    actual,
+    audit: dict[str, Any],
+    kin: dict[str, Any],
+    *,
+    allow_hinge_panel_waiver: bool = True,
+) -> dict[str, Any]:
+    """Shared V2 frame-risk collector used by both legacy event sampling and RD sampling (CR-H7).
+
+    Combines contact/part failures, parametric recovery exclusions, source & delivered
+    `order_risks()` (`before_contact`, `hinge_envelope`), `in_place` pre-onset/flash risks,
+    and `translate` geometry-proxy risks while preserving the independently evidenced
+    `projecting_handle` exception.
+    """
+    risks: set[int] = set()
+    if audit.get("delivered_prop_mode") == "parametric":
+        fb = audit.get("fallback_audit", {})
+        risks.update(fb.get("oom_frames", ()))
+        risks.update(fb.get("appearance_error_frames", ()))
+
+    if actual is None:
+        early: set[int] = set()
+        envelope: set[int] = set()
+        if source is not None and source.get("frames"):
+            src_order = source.get("order") or order_risks(source["frames"], kin)
+            early.update(src_order["before_contact"])
+            envelope.update(src_order["hinge_envelope"])
+            risks.update(v["index"] for v in source.get("failures", ()))
+        risks.update(early)
+        risks.update(envelope)
+        return dict(
+            risks=risks,
+            geometry_risks=set(risks),
+            before_contact=early,
+            hinge_envelope=sorted(envelope),
+            explained=set(),
+            order=None,
+        )
+
+    rows = actual["frames"]
+    motion = kin.get("motion")
+    risks.update(v["index"] for v in actual.get("failures", ()))
+    order = actual.get("order") or order_risks(rows, kin)
+    early = set(order["before_contact"])
+    envelope = set(order["hinge_envelope"])
+    explained: set[int] = set()
+    if (
+        allow_hinge_panel_waiver
+        and source
+        and motion == "hinge_swing"
+        and kin.get("experiments", {}).get("hinge_panel")
+        and kin.get("target_box")
+        and len(source["frames"]) == len(rows)
+    ):
+        # Require independent agreement on both layers. Never waive early motion,
+        # contact failures, out-of-range extents or reconstruction warnings.
+        limit = max(abs(rows[0]["position"] or 0), abs(rows[-1]["position"] or 0))
+
+        def supported(track, i):
+            row = track[i]
+            if not (
+                row.get("projecting_handle") is True
+                and row["span"]
+                and min(row["span"]) > 1
+                and max(row["span"]) <= limit
+            ):
+                return False
+            first, last = track[0]["position"], track[-1]["position"]
+            x, previous = row["position"], track[i - 1]["position"]
+            return (
+                None not in (first, last, x, previous)
+                and first < 0 < last
+                and abs(x - previous) <= 0.5 * (last - first)
+            )
+
+        # An isolated match can be a stray second handle at an abrupt cut.
+        evidence = {
+            i
+            for i in envelope
+            if 0 < i < len(rows) - 1 and supported(rows, i) and supported(source["frames"], i)
+        }
+        explained = {i for i in evidence if i - 1 in evidence or i + 1 in evidence}
+
+    geometry_risks = risks | (envelope - explained)
+    if source and source.get("frames"):
+        early.update((source.get("order") or order_risks(source["frames"], kin))["before_contact"])
+    risks.update(early)
+    risks.update(envelope - explained)
+
+    if motion == "in_place" and actual.get("response") is not None:
+        onset = actual["response"]
+        risks.update(i for i in range(onset) if (rows[i].get("activation") or 0) >= 0.5)
+    elif motion == "in_place" and not (kin.get("interaction") or {}).get("reversible"):
+        risks.update(i for i in range(1, len(rows) - 1) if (rows[i].get("activation") or 0) >= 0.5)
+
+    if motion == "translate" and not actual.get("required"):
+        risks.update(
+            v["index"]
+            for v in rows[1:-1]
+            if v["contact"]["valid"] and v["contact"]["shared_edge"] < 2
+        )
+
+    return dict(
+        risks=risks,
+        geometry_risks=geometry_risks,
+        before_contact=early,
+        hinge_envelope=list(order["hinge_envelope"]),
+        explained=explained,
+        order=order,
+    )
+
+
+def _resolve_rd_total_ticks(
+    clock: RationalClock,
+    kin: dict[str, Any],
+    *,
+    total_ticks: int | None,
+    base_hz: int,
+) -> int:
+    """Resolve frozen delivery total_ticks without guessing from source duration (CR-H5)."""
+    if type(base_hz) is not int or base_hz != DEFAULT_BASE_HZ:
+        raise ValueError(f"RD delivery requires canonical base_hz={DEFAULT_BASE_HZ}, got {base_hz!r}")
+
+    if total_ticks is not None:
+        if type(total_ticks) is not int:
+            raise ValueError(f"total_ticks must be an integer, got {total_ticks!r}")
+        ticks = total_ticks
+    elif kin.get("delivery_total_ticks") is not None:
+        raw_ticks = kin["delivery_total_ticks"]
+        if type(raw_ticks) is not int:
+            raise ValueError(f"kin['delivery_total_ticks'] must be an integer, got {raw_ticks!r}")
+        ticks = raw_ticks
+    elif kin.get("duration_seconds") is not None:
+        dur = Fraction(str(kin["duration_seconds"]))
+        ticks_frac = dur * base_hz
+        if ticks_frac.denominator != 1:
+            raise ValueError(f"kin['duration_seconds']={dur} does not map to integral {base_hz} Hz ticks")
+        ticks = int(ticks_frac)
+    else:
+        raise ValueError(
+            "sample_branch_rd requires explicit total_ticks (24 or 48) or frozen kin['delivery_total_ticks']"
+        )
+
+    if ticks not in (24, 48):
+        raise ValueError(f"unsupported RD total_ticks={ticks}; expected 24 (1s) or 48 (2s)")
+
+    dur_s = clock.duration_seconds
+    if ticks == 24 and not (Fraction(1, 2) <= dur_s <= Fraction(3, 2)):
+        raise ValueError(
+            f"source clock duration ({float(dur_s):.4f}s) is incompatible with 24-tick (1s) RD delivery"
+        )
+    if ticks == 48 and not (Fraction(3, 2) < dur_s <= Fraction(5, 2)):
+        raise ValueError(
+            f"source clock duration ({float(dur_s):.4f}s) is incompatible with 48-tick (2s) RD delivery"
+        )
+    return ticks
+
+
 def sample_branch_rd(
     clock: RationalClock,
     frames_rgba,
@@ -191,25 +356,25 @@ def sample_branch_rd(
     params: TemporalRDParams | None = None,
     v2_vetoes: Sequence[str] = (),
     frame_eligible: Sequence[bool] | None = None,
+    fallback_frames_rgba=None,
 ) -> dict[str, Any]:
     """Opt-in Phase 2 constrained RD variable-hold sampling on the rational presentation clock."""
+    if clock.is_vfr:
+        raise ValueError("Route A RD sampling does not accept variable-frame-rate (VFR) clocks")
     pts = list(clock.pts_floats)
-    ticks = total_ticks if total_ticks is not None else (48 if clock.duration_seconds > Fraction(3, 2) else 24)
+    ticks = _resolve_rd_total_ticks(clock, kin, total_ticks=total_ticks, base_hz=base_hz)
     rd_params = params if params is not None else (
         TemporalRDParams.for_2s() if ticks >= 48 else TemporalRDParams.for_1s()
     )
     uniform = resample_indices(pts, k)
 
-    # Combine V2 parametric recovery frame exclusions monotonically into frame_eligible.
+    # Combine V2 geometry/order/contact/recovery exclusions monotonically into frame_eligible (CR-H7).
     n = clock.num_frames
     elig = [True] * n if frame_eligible is None else [bool(v) for v in frame_eligible]
-    risks: set[int] = set()
-    if actual_obs is not None:
-        risks.update(v["index"] for v in actual_obs.get("failures", ()))
-    if audit.get("delivered_prop_mode") == "parametric":
-        fb = audit.get("fallback_audit", {})
-        risks.update(fb.get("oom_frames", ()))
-        risks.update(fb.get("appearance_error_frames", ()))
+    risk_info = collect_v2_frame_risks(
+        source_obs, actual_obs, audit, kin, allow_hinge_panel_waiver=True,
+    )
+    risks: set[int] = set(risk_info["risks"])
     for r in risks:
         if 0 <= r < n:
             elig[r] = False
@@ -218,11 +383,14 @@ def sample_branch_rd(
     dist = tables["pairwise_rgb_l1"]
     tick_cost = tables["tick_rgb_l1"]
 
-    if source_obs is None:
-        # No SAM/part observations (e.g., merged-only fallback): solve merged RD with V2 vetoes preserved.
-        from .temporal_rd import TemporalTimeline
+    effective_vetoes = list(v2_vetoes)
+    if source_obs is None and "missing_source_observation" not in effective_vetoes:
+        effective_vetoes.append("missing_source_observation")
+    if actual_obs is None and "missing_delivered_observation" not in effective_vetoes:
+        effective_vetoes.append("missing_delivered_observation")
 
-        placeholder = TemporalTimeline(
+    if source_obs is None:
+        timeline = TemporalTimeline(
             clock=clock,
             motion=str(kin.get("motion", "in_place")),
             q=(0.0,) * n,
@@ -243,10 +411,7 @@ def sample_branch_rd(
             on=None,
             done=None,
             release=None,
-            v2_vetoes=tuple(dict.fromkeys([*v2_vetoes, "missing_source_observation"])),
-        )
-        solved = solve_with_honest_fallback(
-            placeholder, dist, tick_cost, k=k, m=ticks, base_hz=base_hz, params=rd_params, eligible=elig,
+            v2_vetoes=tuple(dict.fromkeys(effective_vetoes)),
         )
     else:
         adapter = V2TemporalAdapter(rd_params)
@@ -256,16 +421,138 @@ def sample_branch_rd(
             source_obs,
             delivered_observation=actual_obs,
             frame_eligible=elig,
-            v2_vetoes=v2_vetoes,
-        )
-        solved = solve_with_honest_fallback(
-            timeline, dist, tick_cost, k=k, m=ticks, base_hz=base_hz, params=rd_params, eligible=elig,
+            v2_vetoes=effective_vetoes,
         )
 
-    sheet = solved["sheet"]
-    indices = list(sheet.source_indices)
-    holds = list(sheet.hold_ticks)
+    solved = solve_with_honest_fallback(
+        timeline, dist, tick_cost, k=k, m=ticks, base_hz=base_hz, params=rd_params, eligible=elig,
+    )
+
+    cand_sheet = solved["sheet"]
+    cand_indices = list(cand_sheet.source_indices)
+    cand_holds = list(cand_sheet.hold_ticks)
+    cand_reasons = list(solved["reasons"])
+    cand_audit = solved["audit"]
+    window = (kin.get("interaction") or {}).get("contact")
+
+    cand_report: dict[str, Any] | None = None
+    contact_ok = True
+    if window is not None:
+        if source_obs is not None and actual_obs is not None:
+            cand_report = contact_coverage(
+                window, pts, cand_indices, float(cand_sheet.base_hz), actual_obs, source_obs,
+                hold_ticks=cand_holds, base_hz=cand_sheet.base_hz,
+            )
+            contact_ok = bool(cand_report["retained"]) and cand_report["status"] not in (
+                "unobservable",
+                "no_part_evidence",
+                "sampling_loss",
+            )
+        else:
+            contact_ok = False
+        if not contact_ok and "missing_required_contact_coverage" not in cand_reasons:
+            cand_reasons.append("missing_required_contact_coverage")
+
+    candidate_passed = (
+        bool(solved["dual_track_feasible"])
+        and bool((cand_audit or {}).get("causal_ok"))
+        and contact_ok
+    )
+
+    rejected_candidate_diagnostics: dict[str, Any] | None = None
+    fallback_schedule_audit: dict[str, Any] | None = None
+    final_report: dict[str, Any] | None = cand_report
     missing: list[str] = []
+
+    if candidate_passed:
+        sheet = cand_sheet
+        indices = cand_indices
+        holds = cand_holds
+        final_reasons: list[str] = []
+        final_audit = cand_audit
+        fallback_mode = None
+        delivered_distortion = evaluate_delivered_frames_against_clip(
+            [frames_rgba[i] for i in indices], holds, frames_rgba, clock, ticks,
+        )
+    else:
+        # CR-H8: Keep rejected candidate diagnostics separate and re-solve fallback against
+        # the independent purified merged reference (never rejected dual-track pixels).
+        rejected_candidate_diagnostics = {
+            "candidate_indices": cand_indices,
+            "candidate_hold_ticks": cand_holds,
+            "candidate_objective_cost": float(cand_sheet.objective_cost),
+            "candidate_reasons": sorted(set(cand_reasons)),
+            "candidate_audit": cand_audit,
+            "candidate_contact_coverage": cand_report,
+        }
+        merged_ref = fallback_frames_rgba if fallback_frames_rgba is not None else frames_rgba
+        fb_tables = build_interval_distortion_tables(merged_ref, clock, ticks)
+        fb_dist = fb_tables["pairwise_rgb_l1"]
+        fb_tick_cost = fb_tables["tick_rgb_l1"]
+
+        fb_raw = solve_cap_matched_rd(
+            timeline, fb_dist, fb_tick_cost, k, ticks, base_hz=base_hz, params=rd_params,
+        )
+        fallback_mode = "cap_matched_merged"
+        enforce_caps = True
+        if fb_raw is None:
+            fb_raw = solve_unconstrained_rd(
+                timeline, fb_dist, fb_tick_cost, k, ticks, base_hz=base_hz, params=rd_params,
+            )
+            fallback_mode = "unconstrained_merged"
+            enforce_caps = False
+        if fb_raw is None:
+            raise ValueError("No feasible merged fallback exposure sheet exists")
+
+        sheet = ExposureSheet.from_schedule(
+            source_indices=fb_raw.source_indices,
+            hold_ticks=fb_raw.hold_ticks,
+            pts_seconds=fb_raw.pts_seconds,
+            base_hz=fb_raw.base_hz,
+            objective_cost=fb_raw.objective_cost,
+            mode="merged_fallback",
+        )
+        fb_ok, fb_violations = check_declarative_feasibility(
+            timeline,
+            fb_dist,
+            sheet.source_indices,
+            sheet.hold_ticks,
+            expected_k=k,
+            expected_total_ticks=ticks,
+            expected_base_hz=base_hz,
+            params=rd_params,
+            health=False,
+            causal=False,
+            merged=True,
+            endpoint_policy="pinned",
+            enforce_hold_cap=enforce_caps,
+            enforce_source_gap=enforce_caps,
+        )
+        if not fb_ok:
+            raise ValueError(f"Merged fallback exposure sheet failed schedule audit: {fb_violations}")
+        fallback_schedule_audit = {
+            "mode": fallback_mode,
+            "schedule_ok": True,
+            "violations": [],
+            "expected_k": k,
+            "expected_total_ticks": ticks,
+            "expected_base_hz": base_hz,
+        }
+        indices = list(sheet.source_indices)
+        holds = list(sheet.hold_ticks)
+        final_reasons = sorted(set(cand_reasons or ["infeasible_causal_sheet"]))
+        final_audit = None
+        if window is not None:
+            # Rebuild coverage against actual=None so merged fallback never claims dual-track witnesses.
+            final_report = contact_coverage(
+                window, pts, indices, float(sheet.base_hz), None, source_obs,
+                hold_ticks=holds, base_hz=sheet.base_hz,
+            )
+            missing.append("contact")
+        delivered_distortion = evaluate_delivered_frames_against_clip(
+            [merged_ref[i] for i in indices], holds, merged_ref, clock, ticks,
+        )
+
     result: dict[str, Any] = dict(
         indices=indices,
         uniform=list(uniform),
@@ -277,34 +564,33 @@ def sample_branch_rd(
         base_hz=sheet.base_hz,
         total_ticks=sheet.total_ticks,
         clock_version=sheet.clock_version,
+        clock_duration_seconds=float(clock.duration_seconds),
         objective_cost=sheet.objective_cost,
-        reason="rd_variable_hold" if solved["dual_track_feasible"] else "rd_temporal_fallback",
-        dual_track_feasible=bool(solved["dual_track_feasible"]),
-        temporal_reasons=list(solved["reasons"]),
-        temporal_audit=solved["audit"],
-        fallback_mode=solved["fallback_mode"],
+        delivered_distortion=delivered_distortion,
+        reason="rd_variable_hold" if candidate_passed else "rd_temporal_fallback",
+        dual_track_feasible=bool(candidate_passed),
+        temporal_reasons=final_reasons,
+        temporal_audit=final_audit,
+        fallback_mode=fallback_mode,
+        fallback_schedule_audit=fallback_schedule_audit,
+        rejected_candidate_diagnostics=rejected_candidate_diagnostics,
         missing=missing,
         strategy="rd_variable_hold",
         radius=None,
         risks=sorted(risks),
+        before_contact=sorted(risk_info["before_contact"]),
+        hinge_envelope=list(risk_info["hinge_envelope"]),
         events={},
         selected_risks=sorted(set(indices) & risks),
         playback_slots=k,
         held_slots=[],
-        needs_review=not bool(solved["dual_track_feasible"]),
+        needs_review=not bool(candidate_passed),
         sheet=sheet,
     )
-    window = (kin.get("interaction") or {}).get("contact")
-    if window is not None and source_obs is not None:
-        report = contact_coverage(
-            window, pts, indices, float(sheet.base_hz), actual_obs, source_obs,
-            hold_ticks=holds, base_hz=sheet.base_hz,
-        )
-        result["contact_coverage"] = report
-        if not report["retained"]:
-            if "contact" not in result["missing"]:
-                result["missing"].append("contact")
-            result["needs_review"] = True
+    if risk_info["explained"]:
+        result["projecting_handle"] = sorted(risk_info["explained"])
+    if final_report is not None:
+        result["contact_coverage"] = final_report
     return result
 
 
@@ -330,12 +616,8 @@ def _select_branch(pts, actual, audit, kin, *, source=None):
         return result
     rows = actual["frames"]
     positions = [v["position"] for v in rows]
-    risks = {v["index"] for v in actual["failures"]}
     events = {}
     motion = kin.get("motion")
-    if audit["delivered_prop_mode"] == "parametric":
-        risks.update(audit["fallback_audit"].get("oom_frames", []))
-        risks.update(audit["fallback_audit"].get("appearance_error_frames", []))
     required = actual["required"]
     missing_contact = False
     if required:
@@ -345,34 +627,14 @@ def _select_branch(pts, actual, audit, kin, *, source=None):
             events["hold"] = [valid[-1]]
         elif enabled:
             missing_contact = True
-    order = actual.get("order") or order_risks(rows, kin)
-    early = set(order["before_contact"])
-    envelope = set(order["hinge_envelope"])
-    explained = set()
-    if (enabled and source and motion == "hinge_swing" and kin.get("experiments", {}).get("hinge_panel")
-            and kin.get("target_box") and len(source["frames"]) == len(rows)):
-        # Require independent agreement on both layers. Never waive early motion,
-        # contact failures, out-of-range extents or reconstruction warnings.
-        limit = max(abs(rows[0]["position"] or 0), abs(rows[-1]["position"] or 0))
-        def supported(track, i):
-            row = track[i]
-            if not (row.get("projecting_handle") is True and row["span"]
-                    and min(row["span"]) > 1 and max(row["span"]) <= limit):
-                return False
-            first, last = track[0]["position"], track[-1]["position"]
-            x, previous = row["position"], track[i-1]["position"]
-            return (None not in (first, last, x, previous) and first < 0 < last
-                    and abs(x-previous) <= .5 * (last-first))
-
-        # An isolated match can be a stray second handle at an abrupt cut.
-        evidence = {i for i in envelope if 0 < i < len(rows)-1
-                    and supported(rows, i) and supported(source["frames"], i)}
-        explained = {i for i in evidence if i-1 in evidence or i+1 in evidence}
-    geometry_risks = risks | (envelope - explained)
-    if source:
-        early.update((source.get("order") or order_risks(source["frames"], kin))["before_contact"])
-    risks.update(early)
-    risks.update(envelope - explained)
+    risk_info = collect_v2_frame_risks(
+        source, actual, audit, kin, allow_hinge_panel_waiver=bool(enabled),
+    )
+    risks = set(risk_info["risks"])
+    geometry_risks = set(risk_info["geometry_risks"])
+    early = set(risk_info["before_contact"])
+    explained = set(risk_info["explained"])
+    order = risk_info["order"]
     # Without part evidence prefer the uniform pose. Smoothness alone must never
     # promote an unverified hinge/lever transition over the original time slot.
     proxy_turn = motion in ("hinge_swing", "rotate_2d") and not events

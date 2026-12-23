@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import base64
 from contextlib import closing
-from fractions import Fraction
 import hashlib
 import json
 import shutil
 import sqlite3
+import unicodedata
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -17,7 +17,12 @@ from PIL import Image, ImageChops
 
 from ..jsonio import read_json, sha256_file
 from . import dual_track as dual
-from .backends.tokenhub_video import TokenHubVideoBackend, boundary_foreground, load_video_clock, resample_indices
+from .backends.tokenhub_video import (
+    TokenHubVideoBackend,
+    boundary_foreground,
+    extract_video_clock,
+    load_video_clock,
+)
 from .conditioning import BackgroundPlateContract, boundary_foreground_plate, verify_native_plate_bytes
 from .contracts import CompiledRequest, FileRef
 from .gates import palette as extract_palette
@@ -34,37 +39,97 @@ from .render_quality import handoff
 from .kinematic_recovery import purify_merged_sequence, run_kinematic_recovery
 from .sam_bridge import SamBridge, VisibleLayers
 from .stage_ops import visible_mask
-from .temporal_rd import RationalClock, build_rational_clock
+from .temporal_rd import DEFAULT_BASE_HZ, RationalClock, evaluate_delivered_frames_against_clip
 
 _V2_CLOCK_KEYS = ("clock_version", "base_hz", "total_ticks", "hold_ticks", "frame_durations")
+_MAX_DELIVERY_BYTES = 128 * 1024 * 1024
 
 ACCOUNTS = ("Pre_Calibration", "Post_L1", "after_local_repair")
 PASS = "PASS_DUAL_TRACK"
 FALLBACK = "FALLBACK_MERGED"
 
 
-def inspect_delivery(path: Path, *, playback=False):
+def _validate_zip_member_path(raw_name: str, *, is_dir: bool) -> str:
+    """Validate relative ZIP path for traversal, drive prefixes, backslashes and normalization (CR-M5)."""
+    if not raw_name or "\x00" in raw_name or "\\" in raw_name or raw_name.startswith("/"):
+        raise ValueError("交互包路径无效")
+    trimmed = raw_name[:-1] if is_dir and raw_name.endswith("/") else raw_name
+    if not trimmed or trimmed.endswith("/"):
+        raise ValueError("交互包路径无效")
+    parts = trimmed.split("/")
+    if any(part in ("", ".", "..") or ":" in part for part in parts):
+        raise ValueError("交互包路径越界")
+    if str(PurePosixPath(trimmed)) != trimmed:
+        raise ValueError("交互包路径未规范化")
+    return trimmed
+
+
+def _read_bounded_zip_member(archive: ZipFile, name: str, remaining_bytes: int) -> bytes:
+    """Stream-read a ZIP entry while enforcing a strict expanded byte cap (CR-M5)."""
+    chunks: list[bytes] = []
+    total = 0
+    with archive.open(name, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > remaining_bytes:
+                raise ValueError("交互包解压体积超过限制")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def inspect_delivery(path: Path, *, playback=False, measurements=None):
     """Read only referenced members. Resolve nested FileRefs relative to their own manifest."""
+    if path.stat().st_size > _MAX_DELIVERY_BYTES:
+        raise ValueError("交互包文件重复或过大")
     with ZipFile(path) as archive:
         entries = archive.infolist()
-        names = {entry.filename.casefold() for entry in entries}
-        if (len(entries) != len(names) or len(entries) > 1024
-                or sum(entry.file_size for entry in entries) > 128 * 1024 * 1024):
+        if len(entries) > 1024 or sum(entry.file_size for entry in entries) > _MAX_DELIVERY_BYTES:
             raise ValueError("交互包文件重复或过大")
+        seen_norm: set[str] = set()
+        file_entries: set[str] = set()
+        dir_entries: set[str] = set()
+        for entry in entries:
+            if entry.flag_bits & 0x1:
+                raise ValueError("交互包不允许加密成员")
+            if ((entry.external_attr >> 16) & 0o170000) == 0o120000:
+                raise ValueError("交互包不允许符号链接成员")
+            is_dir = entry.is_dir()
+            trimmed = _validate_zip_member_path(entry.filename, is_dir=is_dir)
+            norm_key = unicodedata.normalize("NFC", trimmed).casefold()
+            if norm_key in seen_norm:
+                raise ValueError("交互包文件重复或过大")
+            seen_norm.add(norm_key)
+            if is_dir:
+                dir_entries.add(trimmed)
+            else:
+                file_entries.add(entry.filename)
+
+        bytes_read = 0
         seen = {"manifest.json"}
+        if "manifest.json" not in file_entries:
+            raise ValueError("交互包缺少 manifest.json")
+
+        def read_member(name: str) -> bytes:
+            nonlocal bytes_read
+            data = _read_bounded_zip_member(archive, name, _MAX_DELIVERY_BYTES - bytes_read)
+            bytes_read += len(data)
+            return data
 
         def get(ref, prefix=""):
             target = FileRef.model_validate(ref)
             name = prefix + target.path
-            if str(PurePosixPath(name)) != name or name in seen:
+            if str(PurePosixPath(name)) != name or name in seen or name not in file_entries:
                 raise ValueError("交互包路径冲突")
-            content = archive.read(name)
+            content = read_member(name)
             if hashlib.sha256(content).hexdigest() != target.sha256:
                 raise ValueError("交互包文件哈希不匹配")
             seen.add(name)
             return content
 
-        manifest = json.loads(archive.read("manifest.json"))
+        manifest = json.loads(read_member("manifest.json"))
         is_v1 = manifest.get("format") == "coip-dual-track-v1"
         is_v2 = manifest.get("format") == "coip-dual-track-v2"
         if (not (is_v1 or is_v2) or manifest["verdict"] not in (PASS, FALLBACK)
@@ -92,8 +157,8 @@ def inspect_delivery(path: Path, *, playback=False):
             if not isinstance(obj, dict):
                 raise ValueError("变拍时钟对象无效")
             if (type(obj.get("clock_version")) is not int or obj["clock_version"] != 1
-                    or type(obj.get("base_hz")) is not int or not 0 < obj["base_hz"] <= 240
-                    or type(obj.get("total_ticks")) is not int or obj["total_ticks"] < 1):
+                    or type(obj.get("base_hz")) is not int or obj["base_hz"] != DEFAULT_BASE_HZ
+                    or type(obj.get("total_ticks")) is not int or obj["total_ticks"] not in (24, 48)):
                 raise ValueError("变拍时钟版本、基准帧率或总拍数无效")
             holds = obj.get("hold_ticks")
             durs = obj.get("frame_durations")
@@ -121,6 +186,10 @@ def inspect_delivery(path: Path, *, playback=False):
             stage_clock = _validate_v2_clock(stage)
             if stage["fps"] != stage_clock["base_hz"]:
                 raise ValueError("coip-dual-track-v2 舞台 fps 必须等于 base_hz")
+            if any(b <= a for a, b in zip(indices, indices[1:])):
+                raise ValueError("coip-dual-track-v2 source_indices 必须严格递增")
+            if any(b <= a for a, b in zip(pts, pts[1:])):
+                raise ValueError("coip-dual-track-v2 pts_seconds 必须严格递增")
             if _has_any_v2_clock(manifest):
                 if "clock_version" in manifest and manifest["clock_version"] != stage_clock["clock_version"]:
                     raise ValueError("清单 clock_version 与舞台不一致")
@@ -181,11 +250,8 @@ def inspect_delivery(path: Path, *, playback=False):
             if not isinstance(ref, dict) or ref.get("path") != role + "/manifest.json":
                 raise ValueError("轨道路径无效")
             track = json.loads(get(ref))
-            valid_role_format = (
-                track.get("format") in ("coip-role-playback-v2", "coip-role-playback-v1")
-                if is_v2 else track.get("format") == "coip-role-playback-v1"
-            )
-            if (track["role"] != role or not valid_role_format
+            expected_role_format = "coip-role-playback-v2" if is_v2 else "coip-role-playback-v1"
+            if (track["role"] != role or track.get("format") != expected_role_format
                     or len(track["frames"]) != count or track["fps"] != stage["fps"]
                     or (track["width"], track["height"]) != size):
                 raise ValueError("轨道顺序与共享时钟不匹配")
@@ -225,11 +291,22 @@ def inspect_delivery(path: Path, *, playback=False):
                     tracks[role] = frames
         if expected_sweep is not None and ImageChops.difference(expected_sweep, actual_sweep).getbbox():
             raise ValueError("播放扫掠与合体播放帧不符")
-        if seen != set(archive.namelist()):
+        if seen != file_entries:
             raise ValueError("交互包包含未登记文件")
+        # Accept only validated parent directories of registered files (CR-M5).
+        allowed_parents: set[str] = set()
+        for member_name in seen:
+            parent = PurePosixPath(member_name).parent
+            while str(parent) not in ("", "."):
+                allowed_parents.add(str(parent))
+                parent = parent.parent
+        if not dir_entries.issubset(allowed_parents):
+            raise ValueError("交互包包含未登记目录")
         media = dict(tracks=tracks, terminal=terminal)
         if comparators:
             media["comparators"] = comparators
+        if is_v2 and "merged_source" not in manifest:
+            raise ValueError("coip-dual-track-v2 缺少合体轨来源标记")
         if "merged_source" in manifest:
             ms = manifest["merged_source"]
             if ms not in (
@@ -242,10 +319,51 @@ def inspect_delivery(path: Path, *, playback=False):
                 ms == "purified_merged_fallback" and manifest["verdict"] != FALLBACK
             ):
                 raise ValueError("合体轨来源标记与门禁判定不一致")
+            if is_v2 and ms == "legacy_observed_foreground":
+                raise ValueError("coip-dual-track-v2 不允许 legacy_observed_foreground")
             media["merged_source"] = ms
-        return dict(format=manifest["format"], verdict=manifest["verdict"], stage=stage,
-                    applied_to_measured_tracks=False, dual_tracks_playable=dual_playable,
-                    sha256=sha256_file(path), verified_files=len(seen)), preview, media
+
+        if is_v2 and measurements is not None:
+            kr = measurements.get("kinematic_reconstruction")
+            if not isinstance(kr, dict):
+                raise ValueError("coip-dual-track-v2 测量记录缺少 kinematic_reconstruction")
+            if "package_verdict" in kr and kr["package_verdict"] != manifest["verdict"]:
+                raise ValueError("测量记录 verdict 与交付包不一致")
+            if "merged_source" in kr and kr["merged_source"] != manifest.get("merged_source"):
+                raise ValueError("测量记录 merged_source 与交付包不一致")
+            if "package_source_indices" in kr and kr["package_source_indices"] != indices:
+                raise ValueError("测量记录 package_source_indices 与舞台不一致")
+            trd = kr.get("temporal_rd")
+            if not isinstance(trd, dict):
+                raise ValueError("coip-dual-track-v2 测量记录缺少 temporal_rd 时钟")
+            _validate_v2_clock(trd, stage_clock)
+            samp = kr.get("sampling")
+            if isinstance(samp, dict):
+                if samp.get("indices") != indices:
+                    raise ValueError("测量记录 sampling.indices 与舞台不一致")
+                _validate_v2_clock(samp, stage_clock)
+                exp_sheet = samp.get("exposure_sheet")
+                if isinstance(exp_sheet, dict):
+                    if exp_sheet.get("source_indices") != indices:
+                        raise ValueError("测量记录 exposure_sheet.source_indices 与舞台不一致")
+                    _validate_v2_clock(exp_sheet, stage_clock)
+            iq = measurements.get("interaction_quality")
+            if isinstance(iq, dict) and "source_indices" in iq and iq["source_indices"] != indices:
+                raise ValueError("测量记录 interaction_quality.source_indices 与舞台不一致")
+
+        contract = dict(
+            verdict=manifest["verdict"],
+            stage=stage,
+            applied_to_measured_tracks=False,
+            dual_tracks_playable=dual_playable,
+            sha256=sha256_file(path),
+            verified_files=len(seen),
+        )
+        if is_v2:
+            contract["format"] = manifest["format"]
+        if "merged_source" in manifest:
+            contract["merged_source"] = manifest["merged_source"]
+        return contract, preview, media
 
 
 def _count(mask):
@@ -313,43 +431,108 @@ def _load_plate_from_upload(
     root: Path,
     token: str,
     matte: dict,
+    *,
+    expected_plate_sha256: str | None = None,
+    expect_studio: bool = False,
 ) -> tuple[BackgroundPlateContract | None, Image.Image | None]:
-    """Validate optional studio plate contract against compiled ledger approval and frozen plate PNG."""
+    """Fail-closed validation of studio plate contract against immutable ledger approval (CR-H3)."""
     compiled = _compiled_for_digest(root, token)
     if compiled is not None:
-        return TokenHubVideoBackend.validate_plate_archive(root, compiled, require_sprites=False)
-    has_contract = "plate_contract" in matte
-    has_png = "plate_png" in matte
-    if not has_contract and not has_png:
-        return None, None
-    if has_contract != has_png:
-        raise LedgerConflict("upload.json studio plate metadata is incomplete")
-    try:
-        contract = BackgroundPlateContract.model_validate(matte["plate_contract"])
-        plate_ref = FileRef.model_validate(matte["plate_png"])
-    except Exception as exc:
-        raise LedgerConflict("invalid studio plate contract in upload.json") from exc
-    if plate_ref.sha256 != contract.native_plate_sha256:
-        raise LedgerConflict("upload.json plate_png SHA-256 differs from BackgroundPlateContract")
-    try:
-        native_plate = verify_native_plate_bytes(contract, plate_ref.read_bytes(root))
-    except Exception as exc:
-        raise LedgerConflict("frozen studio plate PNG is missing, corrupt, or tampered") from exc
-    return contract, native_plate
+        contract, native_plate = TokenHubVideoBackend.validate_plate_archive(
+            root, compiled, require_sprites=False,
+        )
+        if expect_studio and contract is None:
+            raise LedgerConflict("approved studio delivery requires a studio plate contract in ledger.db")
+        if expected_plate_sha256 is not None:
+            if contract is None or contract.fingerprint() != expected_plate_sha256:
+                raise LedgerConflict("verified studio plate contract digest does not match frozen approval")
+        return contract, native_plate
+
+    plate_file = root / "coip-vidu" / token / "plate.png"
+    if (
+        "plate_contract" in matte
+        or "plate_png" in matte
+        or matte.get("background_mode") == "neutral_studio"
+        or expected_plate_sha256 is not None
+        or expect_studio
+        or plate_file.exists()
+    ):
+        raise LedgerConflict(
+            "studio plate verification requires an immutable CompiledRequest binding in ledger.db"
+        )
+    return None, None
 
 
-def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
+def _resolve_verified_rd_clock(root: Path, native: dict, frame_count: int, manifest_pts: list[float]) -> RationalClock:
+    """Verify source FileRef and load or strictly reprobe exact CFR rational clock for RD (CR-H4)."""
+    raw_source = native.get("source")
+    if not isinstance(raw_source, dict):
+        raise ValueError("Route A RD delivery requires a verified native source FileRef")
+    source_ref = FileRef.model_validate(raw_source)
+    source_ref.verify(root)
+
+    rational_clock = load_video_clock(root, source_ref.sha256, expected_frame_count=frame_count)
+    if rational_clock is None:
+        rational_clock = extract_video_clock(
+            root,
+            source_ref,
+            allow_cfr_inference=False,
+            allow_vfr=False,
+            publish=True,
+        )
+    if rational_clock.num_frames != frame_count:
+        raise ValueError(
+            f"verified source clock frame count ({rational_clock.num_frames}) != extracted frames ({frame_count})"
+        )
+    if rational_clock.is_vfr:
+        raise ValueError("Route A RD delivery does not accept variable-frame-rate (VFR) source clocks")
+
+    # Ensure manifest PTS agrees with the verified normalized rational clock timeline.
+    clock_pts = rational_clock.pts_floats
+    t0 = float(manifest_pts[0])
+    if any(abs((float(t) - t0) - u) > 1e-5 for t, u in zip(manifest_pts, clock_pts, strict=True)):
+        raise ValueError("native manifest pts_seconds contradicts verified source RationalClock")
+    return rational_clock
+
+
+def split_video(
+    root,
+    token,
+    anchors,
+    ground,
+    actor_delta,
+    *,
+    kinematics=None,
+    expected_plate_sha256: str | None = None,
+    expect_studio: bool = False,
+):
     """Track at native resolution, retain measurement and L1, then repair only a copy."""
     native = read_json(root / "coip-video" / (token + ".json"))
     frames = [FileRef.model_validate(f) for f in native["frames"]]
     pts = native["pts_seconds"]
     validate_clock(pts, len(frames))
     kin = kinematics or {}
+    use_rd = (kin.get("interaction") or {}).get("sampling") == "rd_variable_hold"
+    rational_clock: RationalClock | None = None
+    if use_rd:
+        # CR-H4: Verify source media and use one exact normalized rational timeline everywhere.
+        rational_clock = _resolve_verified_rd_clock(root, native, len(frames), pts)
+        pts = list(rational_clock.pts_floats)
     a0, p0 = anchors["actor-start"], anchors["prop-start"]
     a1, p1 = anchors["actor-end"], anchors["prop-end"]
     size = a0.size
     matte = read_json(root / "coip-vidu" / token / "upload.json")
-    plate_contract, native_plate = _load_plate_from_upload(root, token, matte)
+    plate_contract, native_plate = _load_plate_from_upload(
+        root,
+        token,
+        matte,
+        expected_plate_sha256=expected_plate_sha256,
+        expect_studio=expect_studio,
+    )
+    if plate_contract is not None and ground != plate_contract.ground_y:
+        raise ValueError(
+            f"delivery ground_y ({ground}) disagrees with frozen studio plate ground_y ({plate_contract.ground_y})"
+        )
     fg_palette = (
         extract_palette(a0) | extract_palette(p0) | extract_palette(a1) | extract_palette(p1)
         if plate_contract is not None
@@ -520,7 +703,6 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
         if recovery is not None:
             kinematic_audit["delivered_source"] = "purified_merged_fallback"
 
-    use_rd = (kin.get("interaction") or {}).get("sampling") == "rd_variable_hold"
     rd_hold_ticks: list[int] | None = None
     rd_base_hz: int | None = None
     rd_total_ticks: int | None = None
@@ -575,22 +757,9 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             merged_native = purified_fgs
             merged_source = "purified_merged_fallback"
     else:
-        # Explicit 7-stage variable-hold RD pipeline (H15, H16, R2-H7):
-        # Stage 1: Freeze measured observations, rational clock, and V2 vetoes.
-        source_digest = (native.get("source") or {}).get("sha256")
-        rational_clock: RationalClock | None = None
-        if isinstance(source_digest, str) and len(source_digest) == 64:
-            rational_clock = load_video_clock(root, source_digest, expected_frame_count=len(frames))
-        if rational_clock is None:
-            pts_us = [int(round(float(t) * 1_000_000)) for t in pts]
-            fps_frac = Fraction(str(native.get("fps", 24.0)))
-            step_us = max(1, int(round(1_000_000 / float(fps_frac)))) if len(pts_us) == 1 else max(1, pts_us[-1] - pts_us[-2])
-            rational_clock = build_rational_clock(
-                Fraction(1, 1_000_000),
-                pts_us,
-                frame_durations_ticks=[*(b - a for a, b in zip(pts_us, pts_us[1:])), step_us],
-                cfr_frame_rate=fps_frac,
-            )
+        # Explicit 7-stage variable-hold RD pipeline (H15, H16, R2-H7, CR-H4..H8):
+        # Stage 1: Verified rational clock already frozen above; capture V2 vetoes.
+        assert rational_clock is not None
         v2_vetoes = list(reasons)
 
         # Stage 2: Build candidate dual tracks + independent purified merged reference.
@@ -655,14 +824,28 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             kin,
             v2_vetoes=v2_vetoes,
             frame_eligible=frame_eligible,
+            fallback_frames_rgba=purified_fgs,
         )
         sheet = sampling.pop("sheet")
         sampling["exposure_sheet"] = sheet.to_dict()
 
-        # Stage 5: Single authoritative final verdict combining V2 + temporal/C4 vetoes.
+        # Stage 5: Single authoritative final verdict combining V2 + temporal/C4 + mandatory contact vetoes (CR-H6).
         temporal_reasons = list(sampling.get("temporal_reasons", ()))
-        temporal_ok = bool(sampling["dual_track_feasible"]) and bool(
-            (sampling.get("temporal_audit") or {}).get("causal_ok")
+        contact_cov = sampling.get("contact_coverage")
+        contact_cov_ok = (
+            contact_cov is None
+            or (
+                bool(contact_cov.get("retained"))
+                and contact_cov.get("status") not in ("unobservable", "no_part_evidence", "sampling_loss")
+            )
+        )
+        if not contact_cov_ok and "missing_required_contact_coverage" not in temporal_reasons:
+            temporal_reasons.append("missing_required_contact_coverage")
+        temporal_ok = (
+            bool(sampling["dual_track_feasible"])
+            and bool((sampling.get("temporal_audit") or {}).get("causal_ok"))
+            and not bool(sampling.get("needs_review"))
+            and contact_cov_ok
         )
         if not temporal_ok:
             for tr in temporal_reasons:
@@ -695,6 +878,9 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             "boundaries_ticks": list(sheet.boundaries_ticks),
             "dual_track_feasible": bool(sampling["dual_track_feasible"]),
             "fallback_mode": sampling["fallback_mode"],
+            "fallback_schedule_audit": sampling.get("fallback_schedule_audit"),
+            "rejected_candidate_diagnostics": sampling.get("rejected_candidate_diagnostics"),
+            "delivered_distortion": sampling.get("delivered_distortion"),
             "temporal_reasons": temporal_reasons,
             "audit": sampling["temporal_audit"],
         }
@@ -757,13 +943,21 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
             for file in sorted(folder.rglob("*")):
                 if file.is_file():
                     z.write(file, file.relative_to(folder).as_posix())
-        verified, _, _ = inspect_delivery(folder.parent / "delivery.zip")
-        if verified["stage"]["source_indices"] != list(indices) or verified["verdict"] != verdict:
+        verified, _, _ = inspect_delivery(
+            folder.parent / "delivery.zip",
+            measurements={"kinematic_reconstruction": kinematic_audit} if use_rd else None,
+        )
+        if (
+            verified["stage"]["source_indices"] != list(indices)
+            or verified["verdict"] != verdict
+            or verified.get("merged_source") != merged_source
+        ):
             raise ValueError("交付包与候选分支或采样时钟不一致")
         if use_rd:
+            assert rational_clock is not None and rd_hold_ticks is not None and rd_total_ticks is not None
             st = verified["stage"]
             if (
-                verified["format"] != "coip-dual-track-v2"
+                verified.get("format") != "coip-dual-track-v2"
                 or st.get("hold_ticks") != rd_hold_ticks
                 or st.get("frame_durations") != rd_hold_ticks
                 or st.get("base_hz") != rd_base_hz
@@ -771,6 +965,21 @@ def split_video(root, token, anchors, ground, actor_delta, *, kinematics=None):
                 or verified["dual_tracks_playable"] != (verdict == PASS)
             ):
                 raise ValueError("交付包 v2 变拍时钟或分支身份与已审曝光表不一致")
+            # CR-H8: Evaluate decoded delivered PNGs against frozen reference clip (RGB L1 + Alpha L1).
+            with ZipFile(folder.parent / "delivery.zip") as dz:
+                decoded_merged = [
+                    Image.open(BytesIO(dz.read(f"merged/frames/{slot:04}.png"))).convert("RGBA")
+                    for slot in range(1, len(indices) + 1)
+                ]
+            delivered_dist = evaluate_delivered_frames_against_clip(
+                decoded_merged, rd_hold_ticks, merged_native, rational_clock, rd_total_ticks,
+            )
+            if verdict == PASS:
+                delivered_dist["vs_purified_reference"] = evaluate_delivered_frames_against_clip(
+                    decoded_merged, rd_hold_ticks, purified_fgs, rational_clock, rd_total_ticks,
+                )
+            kinematic_audit["temporal_rd"]["delivered_distortion"] = delivered_dist
+            sampling["delivered_distortion"] = delivered_dist
         quality["handoff"] = handoff(folder.parent / "delivery.zip", {
             "actor": [v.actor for v in delivered_tracks], "prop": [v.prop for v in delivered_tracks],
             "merged": merged_native}, anchors, list(indices), dual=verdict == PASS)
@@ -836,8 +1045,8 @@ def publish(root, record, replay=None):
         shutil.copyfile(replay / "dual-track.zip", pack)
         score = read_json(replay / "measurements.json")
     else:
-        kinematics = record.get("preview", {}).get("kinematics")
-        if kinematics is None:
+        kinematics = dict(record.get("preview", {}).get("kinematics") or {})
+        if not kinematics:
             kinematics = {
                 "motion": spec.get("motion", "in_place"),
                 "pivot": record.get("preview", {}).get("pivot"),
@@ -853,9 +1062,30 @@ def publish(root, record, replay=None):
                     else {}
                 ),
             }
-        score = split_video(root, record["request"]["approval_token"], anchors, record["preview"]["ground"],
-                            (spec["actor_dx"], spec["actor_dy"]), kinematics=kinematics)
-    contract, gif, _ = inspect_delivery(pack)
+        # CR-H5: Forward frozen request duration as explicit delivery_total_ticks for RD.
+        if (kinematics.get("interaction") or {}).get("sampling") == "rd_variable_hold":
+            gen_dur = (record.get("request") or {}).get("generation", {}).get("duration")
+            if gen_dur is not None and "delivery_total_ticks" not in kinematics:
+                kinematics["delivery_total_ticks"] = int(gen_dur) * DEFAULT_BASE_HZ
+        # CR-H3: Bind immutable studio plate expectation from frozen research preview into split_video().
+        rc = (record.get("preview") or {}).get("research_conditioning") or {}
+        expect_studio = rc.get("background_mode") == "neutral_studio" or bool(rc.get("plate_contract"))
+        expected_plate_sha256 = (
+            BackgroundPlateContract.model_validate(rc["plate_contract"]).fingerprint()
+            if rc.get("plate_contract")
+            else None
+        )
+        score = split_video(
+            root,
+            record["request"]["approval_token"],
+            anchors,
+            record["preview"]["ground"],
+            (spec["actor_dx"], spec["actor_dy"]),
+            kinematics=kinematics,
+            expected_plate_sha256=expected_plate_sha256,
+            expect_studio=expect_studio,
+        )
+    contract, gif, _ = inspect_delivery(pack, measurements=score)
     stage = contract["stage"]
     if (stage["size"] != spec["size"] or stage["actor_delta"] != [spec["actor_dx"], spec["actor_dy"]]
             or stage["ground_y_exclusive"] != record["preview"]["ground"]):

@@ -237,6 +237,8 @@ class RationalClock:
         frames: Sequence[Mapping[str, Any]],
         *,
         allow_cfr_inference: bool = False,
+        allow_vfr: bool = False,
+        duration_tolerance_s: Fraction = Fraction(1, 500),
     ) -> RationalClock:
         """Build an exact RationalClock from ffprobe stream + frame metadata dicts."""
         if not isinstance(stream, Mapping):
@@ -268,6 +270,13 @@ class RationalClock:
         duration_sec = _parse_optional_fraction(
             stream.get("duration"), "stream.duration", allow_zero=True, allow_negative=True,
         )
+        # Validate consistency between ffprobe's exact duration_ts and decimal stream.duration (CR-H4).
+        if duration_ts is not None and duration_sec is not None:
+            exact_dur_sec = Fraction(duration_ts) * tb
+            if abs(duration_sec - exact_dur_sec) > duration_tolerance_s:
+                raise ValueError(
+                    f"contradictory stream.duration ({duration_sec}s) vs duration_ts ({exact_dur_sec}s)"
+                )
         avg_rate = _parse_optional_fraction(
             stream.get("avg_frame_rate"), "stream.avg_frame_rate", allow_zero=True, allow_negative=False,
         )
@@ -283,10 +292,11 @@ class RationalClock:
             stream_start_ticks=start_pts,
             stream_duration_ticks=duration_ts,
             # ffprobe formats stream.duration as a 6-decimal float approximation of duration_ts * time_base.
-            # Prefer exact integer duration_ts whenever present to avoid false rounding contradictions.
+            # Prefer exact integer duration_ts whenever present after verifying tolerance agreement above.
             stream_duration_seconds=None if duration_ts is not None else duration_sec,
             cfr_frame_rate=chosen_rate,
             allow_cfr_inference=allow_cfr_inference,
+            allow_vfr=allow_vfr,
         )
 
 
@@ -300,6 +310,7 @@ def build_rational_clock(
     stream_duration_seconds: Fraction | str | int | float | None = None,
     cfr_frame_rate: Fraction | str | int | float | None = None,
     allow_cfr_inference: bool = False,
+    allow_vfr: bool = True,
 ) -> RationalClock:
     """Build exact presentation intervals I_i = [u_i, u_{i+1}) with strict validation.
 
@@ -431,6 +442,8 @@ def build_rational_clock(
     intervals = tuple((boundaries[i], boundaries[i + 1]) for i in range(n))
     durations_sec = {end - start for start, end in intervals}
     is_vfr = len(durations_sec) > 1
+    if is_vfr and not allow_vfr:
+        raise ValueError("variable-frame-rate (VFR) clip rejected under strict CFR delivery mode")
 
     return RationalClock(
         time_base=tb,
@@ -888,10 +901,10 @@ def evaluate_delivered_frames_against_clip(
 
 @dataclass(frozen=True)
 class TemporalRDParams:
-    """Exact rational ms timing bounds & kinematic thresholds (H14, R2-H6)."""
+    """Exact rational ms timing bounds & kinematic thresholds (H14, R2-H6, CR-M4)."""
 
     max_hold_ms: Fraction = Fraction(1000, 3)  # Exact 333 1/3 ms -> admits 8 ticks @ 24 Hz (2s fixture)
-    max_source_gap_ms: Fraction | None = None  # Source presentation time domain (ms)
+    max_source_gap_ms: Fraction | None = Fraction(625, 1)  # Explicit source-gap cap (ms) in presentation time
     max_source_gap_ticks: Fraction | None = None  # Optional mapped delivery tick domain
     timing_tolerance_ms: Fraction | None = None  # Delivery time domain (ms); None -> ceil(M/K) ticks
     max_jump: float = 0.51
@@ -925,15 +938,21 @@ class TemporalRDParams:
 
     @classmethod
     def for_1s(cls, **overrides: Any) -> TemporalRDParams:
-        """Preset for 1s clips (250 ms = 6 ticks @ 24 Hz)."""
-        defaults: dict[str, Any] = {"max_hold_ms": Fraction(250, 1)}
+        """Preset for 1s clips (250 ms = 6 ticks @ 24 Hz; 375 ms = 9 native frames source-gap cap)."""
+        defaults: dict[str, Any] = {
+            "max_hold_ms": Fraction(250, 1),
+            "max_source_gap_ms": Fraction(375, 1),
+        }
         defaults.update(overrides)
         return cls(**defaults)
 
     @classmethod
     def for_2s(cls, **overrides: Any) -> TemporalRDParams:
-        """Preset for 2s clips (333 1/3 ms = 8 ticks @ 24 Hz)."""
-        defaults: dict[str, Any] = {"max_hold_ms": Fraction(1000, 3)}
+        """Preset for 2s clips (333 1/3 ms = 8 ticks @ 24 Hz; 625 ms = 15 native frames source-gap cap)."""
+        defaults: dict[str, Any] = {
+            "max_hold_ms": Fraction(1000, 3),
+            "max_source_gap_ms": Fraction(625, 1),
+        }
         defaults.update(overrides)
         return cls(**defaults)
 
@@ -1030,10 +1049,11 @@ class TemporalTimeline:
 
 
 def _classify_v2_row_contact(row: Mapping[str, Any]) -> str:
-    """Map one V2 `inspect_sequence` frame row to strict tri-state contact.
+    """Map one V2 `inspect_sequence` frame row to strict tri-state part-edge contact (CR-H6).
 
     - `silhouette_proxy` or `missing_*` scopes NEVER certify contact or separation -> `"unknown"`.
-    - `"unknown"` NEVER collapses into `"separated"` or `"contact"`.
+    - Only confirmed `"adjacent"` part-edge status certifies `"contact"` (matching `_part_edge()`).
+    - `"overlap"` and `"unknown"` NEVER collapse into `"contact"` or `"separated"`.
     """
     scope = str(row.get("scope", "silhouette_proxy"))
     if scope == "silhouette_proxy" or scope.startswith("missing"):
@@ -1042,7 +1062,7 @@ def _classify_v2_row_contact(row: Mapping[str, Any]) -> str:
     if not isinstance(contact_info, Mapping):
         return "unknown"
     status = str(contact_info.get("status", "unknown"))
-    if status in ("adjacent", "overlap"):
+    if status == "adjacent":
         return "contact"
     if status == "separated":
         return "separated"
@@ -1050,18 +1070,13 @@ def _classify_v2_row_contact(row: Mapping[str, Any]) -> str:
 
 
 def _combine_measured_and_delivered_contact(measured: str, delivered: str) -> str:
-    """Preserve measured vs delivered evidence distinction (event_sampling.py:115-134).
+    """Preserve measured vs delivered evidence distinction (event_sampling.py:115-134, CR-H6).
 
-    Repaired/delivered pixels can NEVER invent contact not witnessed on measured tracks.
-    Unknown never collapses to separated.
+    Repaired/delivered pixels can NEVER invent contact OR separation where measured was unknown.
     """
     if measured == "contact" and delivered == "contact":
         return "contact"
     if measured == "separated" and delivered == "separated":
-        return "separated"
-    if measured == "separated" and delivered == "unknown":
-        return "separated"
-    if delivered == "separated" and measured == "unknown":
         return "separated"
     return "unknown"
 
@@ -1623,7 +1638,13 @@ class ConstrainedRDProblem:
         self.slack_ticks = _compute_slack_ticks(self.k, self.m, self.hz, params)
         self.delay_ticks = _compute_delay_ticks(timeline, self.u_ticks, self.m, self.hz, self.slack_ticks)
 
-        # Preflight mathematical feasibility checks (H14, R2-H6).
+        # Required contact coverage set (enforced independently of contact_first, CR-H6).
+        self.requires_contact_coverage = bool(self.causal and timeline.required_contact_frames)
+        self.required_contact_set = frozenset(
+            i for i in timeline.required_contact_frames if timeline.contact[i]
+        )
+
+        # Preflight mathematical feasibility checks (H14, R2-H6, CR-H6, CR-M4).
         errors: list[str] = []
         if self.causal:
             errors.extend(timeline.v2_vetoes)
@@ -1634,6 +1655,11 @@ class ConstrainedRDProblem:
             errors.append("unsafe_pinned_endpoint")
         if sum(self.allowed) < self.k:
             errors.append("insufficient_eligible_textures")
+        if self.requires_contact_coverage:
+            if not self.required_contact_set:
+                errors.append("missing_required_contact_evidence")
+            elif not any(self.allowed[i] for i in self.required_contact_set):
+                errors.append("no_eligible_required_contact")
         if self.causal and timeline.contact_first:
             if timeline.touch is None:
                 errors.append("missing_native_contact")
@@ -1652,7 +1678,6 @@ class ConstrainedRDProblem:
                 for i in range(timeline.release, self.n)
             ):
                 errors.append("no_eligible_release")
-        self.errors = tuple(dict.fromkeys(errors))
 
         # Precompute legal forward edges.
         self.next: dict[int, list[int]] = {}
@@ -1683,6 +1708,26 @@ class ConstrainedRDProblem:
                                 continue
                 candidates.append(j)
             self.next[i] = candidates
+
+        # Preflight reachability check under pinned endpoints & source-gap caps (CR-M4).
+        if not errors and self.endpoint_policy == "pinned":
+            reachable: set[int] = {0}
+            for _ in range(self.k - 1):
+                nxt_reach: set[int] = set()
+                for u in reachable:
+                    nxt_reach.update(self.next[u])
+                reachable = nxt_reach
+                if not reachable:
+                    break
+            if (self.n - 1) not in reachable:
+                if self.enforce_source_gap and (
+                    params.max_source_gap_ms is not None or params.max_source_gap_ticks is not None
+                ):
+                    errors.append("infeasible_source_gap_cap")
+                else:
+                    errors.append("infeasible_transition_graph")
+
+        self.errors = tuple(dict.fromkeys(errors))
 
         self._transition_cache: dict[tuple[int, int, int, int], tuple[int, int] | None] = {}
 
@@ -1803,7 +1848,7 @@ class ConstrainedRDProblem:
         return state[0] == expected
 
 
-_DPState = tuple[int, int, int, int]  # (elapsed_ticks, last_frame, phase, timer)
+_DPState = tuple[int, int, int, int, int]  # (elapsed_ticks, last_frame, phase, timer, req_contact_covered)
 
 
 def solve_constrained_rd_dp(problem: ConstrainedRDProblem, *, mode: str = "constrained_rd") -> ExposureSheet | None:
@@ -1811,27 +1856,31 @@ def solve_constrained_rd_dp(problem: ConstrainedRDProblem, *, mode: str = "const
     p = problem
     if p.errors:
         return None
-    frontier: dict[_DPState, float] = {(0, -1, PRE, -1): 0.0}
+    init_cov = 0 if p.requires_contact_coverage else 1
+    frontier: dict[_DPState, float] = {(0, -1, PRE, -1, init_cov): 0.0}
     parents: list[dict[_DPState, _DPState]] = []
 
     for slot in range(p.k):
         remaining = p.k - slot - 1
         incoming: dict[_DPState, tuple[float, _DPState]] = {}
         for prev, score in frontier.items():
-            m_cur, i, phase, timer = prev
+            m_cur, i, phase, timer, req_cov = prev
             for j in p.next[i]:
                 if j >= p.n - remaining:
                     break
                 if remaining == 0 and p.endpoint_policy == "pinned" and j != p.n - 1:
                     continue
-                key = (m_cur, j, phase, timer)
+                next_cov = 1 if (req_cov or j in p.required_contact_set) else 0
+                if remaining == 0 and next_cov == 0:
+                    continue
+                key = (m_cur, j, phase, timer, next_cov)
                 best = incoming.get(key)
                 if best is None or score < best[0] or (score == best[0] and prev < best[1]):
                     incoming[key] = (score, prev)
 
         nxt: dict[_DPState, float] = {}
         back: dict[_DPState, _DPState] = {}
-        for (m_cur, j, phase, timer), (score, prev) in incoming.items():
+        for (m_cur, j, phase, timer, next_cov), (score, prev) in incoming.items():
             prefix = p.prefix[j]
             for d in p.durations(slot, m_cur):
                 if m_cur + d + remaining * p.max_hold_ticks < p.m:
@@ -1839,7 +1888,7 @@ def solve_constrained_rd_dp(problem: ConstrainedRDProblem, *, mode: str = "const
                 state = p.advance(phase, timer, j, m_cur, d)
                 if state is None or (remaining == 0 and not p.accepts(state)):
                     continue
-                n_key = (m_cur + d, j, state[0], state[1])
+                n_key = (m_cur + d, j, state[0], state[1], next_cov)
                 value = score + (prefix[m_cur + d] - prefix[m_cur])
                 cur_best = nxt.get(n_key)
                 if cur_best is None or value < cur_best or (value == cur_best and prev < back[n_key]):
@@ -2102,6 +2151,12 @@ def audit_delivered_sheet(
             if (inside_window or needed) and not c:
                 reasons.append("required_contact_gap")
 
+    if timeline.required_contact_frames:
+        witnessed_req = {i for i in timeline.required_contact_frames if timeline.contact[i]}
+        if not witnessed_req:
+            reasons.append("missing_required_contact_evidence")
+        elif not any(j in witnessed_req for j in indices):
+            reasons.append("missing_required_contact_coverage")
     if timeline.contact_first:
         if touch_at is None:
             reasons.append("missing_initial_touch")
@@ -2282,6 +2337,9 @@ def check_declarative_feasibility(
     """
     violations: list[str] = []
     n = timeline.num_frames
+    # Strictly reject non-integer / fractional / bool indices or holds without int() coercion (CR-M4).
+    if any(not _is_int(v) for v in indices) or any(not _is_int(v) for v in holds):
+        return False, ["non_integer_schedule"]
     idx_list = [int(v) for v in indices]
     hold_list = [int(v) for v in holds]
 
@@ -2294,7 +2352,7 @@ def check_declarative_feasibility(
     if endpoint_policy == "pinned" and (idx_list[0] != 0 or idx_list[-1] != n - 1):
         violations.append("invalid_endpoints")
 
-    # Rational hold bound.
+    # Independent rational hold bound check.
     if enforce_hold_cap:
         for h in hold_list:
             if Fraction(h * 1000, expected_base_hz) > params.max_hold_ms:
@@ -2309,14 +2367,21 @@ def check_declarative_feasibility(
             violations.append("ineligible_frame")
             break
 
-    # Pairwise transition constraints.
-    u_ticks = timeline.mapped_ticks(expected_total_ticks)
+    # Independent rational mapping & pairwise transition checks (zero shared DP helper calls, CR-M4).
+    b_raw = timeline.clock.boundaries_seconds
+    span_sec = b_raw[-1] - b_raw[0]
+    u_ticks = tuple(Fraction(expected_total_ticks) * (b_raw[i] - b_raw[0]) / span_sec for i in range(n))
     blocked = {(int(a), int(b)) for a, b in blocked_transitions}
     for a, b in zip(idx_list, idx_list[1:]):
         if (a, b) in blocked:
             violations.append("blocked_transition")
-        if enforce_source_gap and _transition_exceeds_source_gap(timeline.clock, u_ticks, a, b, params):
-            violations.append("excess_source_gap")
+        if enforce_source_gap:
+            if params.max_source_gap_ms is not None:
+                if (timeline.clock.pts_seconds[b] - timeline.clock.pts_seconds[a]) * 1000 > params.max_source_gap_ms:
+                    violations.append("excess_source_gap")
+            if params.max_source_gap_ticks is not None:
+                if (u_ticks[b] - u_ticks[a]) > params.max_source_gap_ticks:
+                    violations.append("excess_source_gap")
         if causal and not merged:
             if float(distances[a, b]) > params.max_jump:
                 violations.append("jump_limit")
@@ -2337,10 +2402,28 @@ def check_declarative_feasibility(
     if any(not timeline.valid[j] for j in idx_list):
         violations.append("invalid_prop_observation")
 
+    # Required contact coverage (independent of contact_first, CR-H6).
+    if timeline.required_contact_frames:
+        witnessed_req = {i for i in timeline.required_contact_frames if timeline.contact[i]}
+        if not witnessed_req:
+            violations.append("missing_required_contact_evidence")
+        elif not any(j in witnessed_req for j in idx_list):
+            violations.append("missing_required_contact_coverage")
+
     starts = list(itertools.accumulate([0, *hold_list[:-1]]))
     ends = list(itertools.accumulate(hold_list))
-    slack_ticks = _compute_slack_ticks(expected_k, expected_total_ticks, expected_base_hz, params)
-    delay_ticks = _compute_delay_ticks(timeline, u_ticks, expected_total_ticks, expected_base_hz, slack_ticks)
+    if params.timing_tolerance_ms is not None:
+        slack_ticks = params.timing_tolerance_ms * Fraction(expected_base_hz, 1000)
+    else:
+        slack_ticks = Fraction((expected_total_ticks + expected_k - 1) // expected_k, 1)
+    if timeline.on is not None and timeline.touch is not None:
+        base_delay = max(Fraction(0, 1), u_ticks[timeline.on] - u_ticks[timeline.touch]) + slack_ticks
+    else:
+        base_delay = Fraction(expected_total_ticks, 1)
+    delay_ticks = (
+        min(base_delay, timeline.max_delay_ms * Fraction(expected_base_hz, 1000))
+        if timeline.max_delay_ms is not None else base_delay
+    )
 
     # Late regrasp / release separation check.
     if timeline.release is not None:

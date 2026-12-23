@@ -845,3 +845,165 @@ def test_gif_round_half_up_delays_and_62_5_tie_rule():
     delays_cs_1s = trd.build_gif_delays_cs(holds_1s, base_hz=24)
     assert sum(delays_cs_1s) == 100
     assert trd.gif_cumulative_boundary_error_ms(holds_1s, base_hz=24) <= Fraction(5, 1)
+
+
+# ---------------------------------------------------------------------------
+# 6. Codex Review Remediation Regression Tests (CR-H4, CR-H6, CR-M4)
+# ---------------------------------------------------------------------------
+
+
+def test_cr_h4_ffprobe_rejects_contradictory_stream_duration_and_vfr_when_disallowed():
+    """CR-H4: Reject contradictory stream.duration vs duration_ts, and reject VFR when allow_vfr=False."""
+    stream = {
+        "time_base": "1/24",
+        "start_pts": 0,
+        "duration_ts": 5,
+        "duration": "7.500000",
+    }
+    frames = [
+        {"pts": 0, "duration": 1},
+        {"pts": 1, "duration": 2},
+        {"pts": 3, "duration": 2},
+    ]
+    with pytest.raises(ValueError, match="contradictory"):
+        trd.RationalClock.from_ffprobe(stream, frames)
+
+    consistent_vfr = {**stream, "duration": "0.208333"}
+    # Default allow_vfr=False strictly rejects VFR clips on delivery path; allow_vfr=True is diagnostic-only.
+    with pytest.raises(ValueError, match="VFR"):
+        trd.RationalClock.from_ffprobe(consistent_vfr, frames)
+    vfr_clock = trd.RationalClock.from_ffprobe(consistent_vfr, frames, allow_vfr=True)
+    assert vfr_clock.is_vfr is True
+    with pytest.raises(ValueError, match="VFR"):
+        trd.RationalClock.from_ffprobe(consistent_vfr, frames, allow_vfr=False)
+
+
+def test_cr_h6_strict_part_edge_contact_unknown_preservation_and_required_contact_non_contact_first():
+    """CR-H6: Overlap is not certified contact; unknown+separated stays unknown; required contact applies even if contact_first=False."""
+    clock = trd.build_rational_clock(
+        Fraction(1, 12288),
+        [i * 512 for i in range(25)],
+        frame_durations_ticks=[512] * 25,
+        cfr_frame_rate=Fraction(24, 1),
+    )
+    # 1) Overlap-only contact MUST NOT classify as certified "contact".
+    overlap_row = {"scope": "part_edge", "contact": {"valid": True, "status": "overlap"}}
+    assert trd._classify_v2_row_contact(overlap_row) == "unknown"
+    # 2) Unknown measured + separated delivered MUST preserve "unknown".
+    assert trd._combine_measured_and_delivered_contact("unknown", "separated") == "unknown"
+    assert trd._combine_measured_and_delivered_contact("separated", "unknown") == "unknown"
+
+    # 3) Non-contact-first timeline with required_contact_frames and all-unknown contact MUST fail DP, C4, and declarative oracle!
+    n = 25
+    q = tuple(0.0 if i < 6 else min(1.0, (i - 5) / 14.0) for i in range(n))
+    tl = trd.TemporalTimeline(
+        clock=clock,
+        motion="translate",
+        q=q,
+        valid=(True,) * n,
+        contact_states=("unknown",) * n,
+        measured_contact_states=("unknown",) * n,
+        delivered_contact_states=None,
+        eligible=(True,) * n,
+        onset_floor=0.12,
+        completion_threshold=0.82,
+        appearance=False,
+        reversible=False,
+        contact_first=False,
+        contact_first_source="explicit_false",
+        continuous=False,
+        strict=False,
+        touch=None,
+        on=6,
+        done=19,
+        release=None,
+        required_contact_frames=(5, 6, 7, 8, 9, 10, 11, 12),
+    )
+    dist = np.zeros((n, n), dtype=np.float64)
+    tick_cost = np.zeros((n, 24), dtype=np.float64)
+    params = trd.TemporalRDParams.for_1s()
+
+    res = trd.solve_with_honest_fallback(tl, dist, tick_cost, k=8, m=24, params=params)
+    assert res["dual_track_feasible"] is False
+    assert "missing_required_contact_evidence" in res["reasons"]
+
+    # Independent C4 auditor & declarative oracle agree even on an otherwise valid sheet!
+    sheet = trd.ExposureSheet.from_schedule(
+        source_indices=[0, 3, 6, 9, 12, 16, 20, 24],
+        hold_ticks=[3] * 8,
+        pts_seconds=[float(clock.pts_seconds[i]) for i in [0, 3, 6, 9, 12, 16, 20, 24]],
+        base_hz=24,
+        objective_cost=0.0,
+    )
+    audit = trd.audit_delivered_sheet(tl, sheet, dist, expected_k=8, expected_total_ticks=24, params=params)
+    assert audit["causal_ok"] is False
+    assert "missing_required_contact_evidence" in audit["causal_errors"]
+    dec_ok, dec_reasons = trd.check_declarative_feasibility(
+        tl, dist, sheet.source_indices, sheet.hold_ticks,
+        expected_k=8, expected_total_ticks=24, params=params,
+    )
+    assert dec_ok is False
+    assert "missing_required_contact_evidence" in dec_reasons
+
+
+def test_cr_m4_default_source_gap_cap_and_strict_integer_declarative_oracle():
+    """CR-M4: Default 1s/2s presets enforce explicit source-gap caps; declarative oracle rejects fractional holds."""
+    p1 = trd.TemporalRDParams.for_1s()
+    p2 = trd.TemporalRDParams.for_2s()
+    assert p1.max_source_gap_ms == Fraction(375, 1)
+    assert p2.max_source_gap_ms == Fraction(625, 1)
+
+    clock = trd.build_rational_clock(
+        Fraction(1, 12288),
+        [i * 512 for i in range(25)],
+        frame_durations_ticks=[512] * 25,
+        cfr_frame_rate=Fraction(24, 1),
+    )
+    n = 25
+    q = tuple(0.0 if i < 6 else min(1.0, (i - 5) / 14.0) for i in range(n))
+    states = tuple("contact" if 5 <= i <= 18 else "separated" for i in range(n))
+    tl = trd.TemporalTimeline(
+        clock=clock,
+        motion="translate",
+        q=q,
+        valid=(True,) * n,
+        contact_states=states,
+        measured_contact_states=states,
+        delivered_contact_states=None,
+        eligible=(True,) * n,
+        onset_floor=0.12,
+        completion_threshold=0.82,
+        appearance=False,
+        reversible=False,
+        contact_first=True,
+        contact_first_source="explicit_true",
+        continuous=True,
+        strict=False,
+        touch=5,
+        on=6,
+        done=19,
+        release=20,
+    )
+    dist = np.zeros((n, n), dtype=np.float64)
+    # Tied zero cost where [0,1,2,3,4,6,7,24] has a 708ms jump (17/24 s > 375 ms).
+    tick_cost = np.zeros((n, 24), dtype=np.float64)
+    res = trd.solve_with_honest_fallback(tl, dist, tick_cost, k=8, m=24, params=p1)
+    assert res["dual_track_feasible"] is True
+    idx = res["sheet"].source_indices
+    max_gap_ms = max((clock.pts_seconds[b] - clock.pts_seconds[a]) * 1000 for a, b in zip(idx, idx[1:]))
+    assert max_gap_ms <= p1.max_source_gap_ms
+
+    # Unreachable tiny source-gap cap fails preflight explicitly with infeasible_source_gap_cap.
+    impossible_params = trd.TemporalRDParams(max_hold_ms=p1.max_hold_ms, max_source_gap_ms=Fraction(50, 1))
+    prob = trd.ConstrainedRDProblem(tl, dist, tick_cost, 8, 24, 24, params=impossible_params)
+    assert "infeasible_source_gap_cap" in prob.errors
+
+    # Declarative oracle MUST reject fractional holds without silent int() coercion!
+    valid_holds = list(res["sheet"].hold_ticks)
+    frac_holds = [h + 0.5 for h in valid_holds]
+    dec_ok, dec_reasons = trd.check_declarative_feasibility(
+        tl, dist, idx, frac_holds,  # type: ignore[arg-type]
+        expected_k=8, expected_total_ticks=24, params=p1,
+    )
+    assert dec_ok is False
+    assert "non_integer_schedule" in dec_reasons

@@ -514,14 +514,7 @@ def test_stone_pressure_plate_normal_entry_parity_and_localized_change_guards(wo
     from pathlib import Path
     import numpy as np
 
-    plate_dir = (
-        Path(__file__).resolve().parents[4]
-        / "docs"
-        / "问题清单"
-        / "2026-12-09-COIP帧处理丢弃运动学先验与运动信息丢失"
-        / "phase2-static-prototypes"
-        / "plate"
-    )
+    plate_dir = Path(__file__).resolve().parent / "fixtures" / "stone_pressure_plate"
     actor_start = Image.open(plate_dir / "actor-start.png").convert("RGBA")
     prop_start = Image.open(plate_dir / "prop-start.png").convert("RGBA")
     prop_end = Image.open(plate_dir / "prop-end.png").convert("RGBA")

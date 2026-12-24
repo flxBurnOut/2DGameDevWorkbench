@@ -110,30 +110,5 @@ __pycache__/
 .godot/
 logs/
 
-# Public documentation allowlist: new work notes remain local by default
-/docs/*
-!/docs/README.md
-!/docs/coip-evidence.md
-!/docs/coip-interruption.md
-!/docs/agent-clients.md
-!/docs/agent-preview-follow.md
-!/docs/architecture.md
-!/docs/asset-catalog.md
-!/docs/connector-contract.md
-!/docs/desktop-compatibility.md
-!/docs/game-engineering.md
-!/docs/godot-delivery.md
-!/docs/interactable-editor.md
-!/docs/internal-imports.md
-!/docs/operations-manual.md
-!/docs/prop-art.md
-!/docs/reference-art.md
-!/docs/sprite-generator.md
-!/docs/workbench-interface.md
-!/docs/agent-client-tools.md
-!/docs/agent-client-validation.md
-!/docs/asset-packages.md
-!/docs/image-editing.md
-!/docs/motion-adjustments.md
-!/docs/sprite-review-evaluation.md
-!/docs/问题清单/
+# Local machine backup guide contains host-specific absolute paths
+/docs/COIP-BACKUP-AND-CLEANUP-GUIDE.md

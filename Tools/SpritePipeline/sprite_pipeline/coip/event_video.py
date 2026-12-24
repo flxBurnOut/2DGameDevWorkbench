@@ -9,7 +9,7 @@ from pathlib import Path
 from ..errors import ConflictError
 from ..jsonio import inside, read_json, sha256_file
 from . import vidu_cli
-from .backends.tokenhub_video import opaque_anchor, sprite_matte
+from .backends.tokenhub_video import TokenHubVideoBackend, opaque_anchor, sprite_matte
 from .cli import recover_step, run_status
 from .conditioning import (RouteAResearchConditioningRequest, build_studio_plate_contract,
                            compile_conditioning_prompt, compose_anchor_on_plate)
@@ -142,6 +142,8 @@ def prepare_research(root, identity, request: RouteAResearchConditioningRequest,
     if spec.interaction is not None and spec.interaction.sampling == "rd_variable_hold" and opts.duration not in (1, 2):
         raise ValueError("Route A rd_variable_hold research requests only support 1s or 2s delivery duration")
     ground_y = opts.ground_y if opts.ground_y is not None else preview["ground"]
+    if type(preview["ground"]) is not int or ground_y != preview["ground"]:
+        raise ValueError("ground_y disagrees with frozen preview")
     if type(ground_y) is not int or not 0 <= ground_y <= spec.size[1]:
         raise ValueError("ground_y must be an integer within 0..stage_height")
     pair = preview["contact"]["closest_pair"]
@@ -170,6 +172,13 @@ def prepare_research(root, identity, request: RouteAResearchConditioningRequest,
             horizon_shift_px=opts.horizon_shift_px,
             min_confidence=opts.min_confidence,
         )
+    frozen = preview.get("research_conditioning") or {}
+    declared = (frozen.get("options") or {}).get("ground_y")
+    if declared is not None and (type(declared) is not int or declared != ground_y):
+        raise ValueError("ground_y disagrees with frozen research options")
+    preview_plate = frozen.get("plate_contract")
+    if preview_plate is not None and (plate_contract is None or preview_plate != plate_contract.model_dump(mode="json")):
+        raise ValueError("studio plate disagrees with frozen preview")
     if fixture_video is not None:
         clip = Path(fixture_video).resolve(strict=True)
     elif replay is not None:
@@ -233,6 +242,7 @@ def reconcile(root, identity):
     if step.state in ("reserved", "unknown"):
         if not step.compiled:
             return None
+        TokenHubVideoBackend.validate_plate_archive(root, step.compiled)
         ref = runner.submission_proof(step.step_id)
         recover_step(root, ledger, step, step.request_id, Path(ref.path))
     return current(root, identity)[0]

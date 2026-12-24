@@ -946,7 +946,7 @@ def _build_delivery_fixture(tmp_path):
                 "attachments": [],
             },
         },
-        "request": {"approval_token": token},
+        "request": {"approval_token": token, "legacy_scalar_upload_sha256": sha256_file(root / "coip-vidu" / token / "upload.json")},
     }
     return root, record, sam_actor_hd_list, sam_prop_hd_list
 

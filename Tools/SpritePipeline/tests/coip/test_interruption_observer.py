@@ -201,7 +201,8 @@ def test_real_split_only_adds_diagnostic_to_measurements(tmp_path, monkeypatch):
     monkeypatch.setattr(event_delivery.dual, "track_owners", lambda *a, **kw: fake)
 
     def split(kin):
-        score = event_delivery.split_video(tmp_path, "clip", anchors, 33, (8, 0), kinematics=kin)
+        score = event_delivery.split_video(tmp_path, "clip", anchors, 33, (8, 0), kinematics=kin,
+                                           legacy_scalar_upload_sha256=sha256_file(upload / "upload.json"))
         with ZipFile(tmp_path / "delivery.zip") as package:
             members = {name: package.read(name) for name in package.namelist()}
         return json.loads(json.dumps(score)), members

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import sys
 from io import BytesIO
 import json
 from pathlib import Path
@@ -13,6 +15,7 @@ from pydantic import Field, model_serializer
 
 from ..jsonio import inside
 from .backends import DEFAULT_MAX_IMAGE_BYTES, _blob, _publish, _upload_bytes
+from .backends import tokenhub_video
 from .backends.tokenhub_image import _media_host
 from .backends.tokenhub_video import (VIDU, TokenHubVideoBackend, _task, _video_url, read_vidu_response)
 from .conditioning import ConditioningProfile, has_duplicate_cue
@@ -52,7 +55,12 @@ class LocalVideoFixture(TokenHubVideoBackend):
     """A file-backed Vidu protocol simulation. Polling works across independent CLI processes."""
     def __init__(self, root, fixture: FileRef, **options):
         self.fixture = fixture
-        self.call_counts = {"submit": 0, "poll": 0, "download": 0, "paid_calls": 0}
+        self._live_attempts = 0
+        self.call_counts = {"submit": 0, "poll": 0, "download": 0}
+
+        def record(operation):
+            sys.audit("forge.transport", operation)
+            self.call_counts[operation] += 1
         media_host = "coip-fixture.invalid"
 
         def serve(request):
@@ -61,25 +69,38 @@ class LocalVideoFixture(TokenHubVideoBackend):
             if request.url.host == media_host:
                 if request.method != "GET" or "authorization" in request.headers:
                     raise ValueError("invalid local fixture download")
-                self.call_counts["download"] += 1
+                record("download")
                 return httpx.Response(200, content=fixture.read_bytes(root))
             if request.method == "POST":
-                self.call_counts["submit"] += 1
+                record("submit")
                 job_id = "local-" + hashlib.sha256(request.content).hexdigest()
                 return httpx.Response(200, json={"task_id":job_id, "state":"created"})
-            self.call_counts["poll"] += 1
+            record("poll")
             return httpx.Response(200, json={"task_id":request.url.path.rsplit("/",1)[-1], "state":"success",
                                              "video_url":f"https://{media_host}/clip", "cost_usd":0})
 
         super().__init__(root, transport=httpx.MockTransport(serve), api_key="offline-fixture",
                          download_hosts=(media_host,), **options)
 
-    def accounting(self) -> dict[str, int | bool]:
+    @property
+    def transport(self):
+        return self._transport
+
+    @transport.setter
+    def transport(self, value):
+        if not isinstance(value, httpx.MockTransport):
+            self._live_attempts += 1
+            sys.audit("forge.transport", "live")
+            raise PermissionError("a fixture cannot switch to a live transport")
+        self._transport = value
+
+    def accounting(self) -> dict[str, int | bool | None]:
         total = self.call_counts["submit"] + self.call_counts["poll"] + self.call_counts["download"]
         return {
             **self.call_counts,
             "total_mock_calls": total,
-            "paid_calls_measured": True,
+            "paid_calls_measured": total > 0 and isinstance(self.transport, httpx.MockTransport),
+            "paid_calls": self._live_attempts if total or self._live_attempts else None,
         }
 
     @property
@@ -131,13 +152,16 @@ class VideoSession(Contract):
             if self.conditioning is None or self.conditioning.research_offline is not True or self.mock_video is None:
                 raise ValueError("Route A research options (including rd_variable_hold) require research_offline=True and a local mock_video fixture")
             self.mock_video.verify(root)
-            options.update(conditioning=self.conditioning, ground_y=self.ground_y)
+            options.update(conditioning=self.conditioning, ground_y=self.ground_y, interaction=self.interaction)
         hosts = tuple(_host(v) for v in (*self.download_hosts, *extra_hosts))
         if self.mock_video:
             self.mock_video.verify(root)
             backend = LocalVideoFixture(root, self.mock_video, **options)
         else:
             backend = TokenHubVideoBackend(root, download_hosts=hosts, **options)
+            if os.getenv("FORGE_TRANSPORT_LOG") and not isinstance(backend.transport, httpx.MockTransport):
+                sys.audit("forge.transport", "live")
+                raise PermissionError("live Vidu selection is forbidden in offline acceptance")
         # The runner already binds plan, seed and backend to its token. Bind optional check-only
         # geometry too, without adding it to a v1 plan or to the provider's prompt.
         trial_id = (self.fingerprint()
@@ -379,10 +403,24 @@ def advance(root, args, status, recover_step):
     step, = runner.preview()
     if step.request_id != record["request_id"] or step.approval_token != record["approval_token"]:
         raise LedgerConflict("operation no longer matches the frozen preview")
+
+    def verify_archive(completed):
+        if step.compiled is None:
+            raise LedgerConflict("missing compiled Vidu approval")
+        tokenhub_video.TokenHubVideoBackend.validate_plate_archive(root, step.compiled, require_sprites=completed)
+
+    def verified_status(**options):
+        result = status(runner, **options)
+        if result["steps"][0]["state"] == "completed" and step.state != "completed":
+            verify_archive(True)
+        return result
+
+    if step.state == "completed" or (args.action == "recover" and step.state in ("reserved", "unknown", "submitted")):
+        verify_archive(step.state == "completed")
     if args.action=="recover":
-        if step.compiled is not None and step.receipt is not None and step.state in ("submitted", "completed"):
-            TokenHubVideoBackend.validate_plate_archive(root, step.compiled, require_sprites=(step.state == "completed"))
         result = recover_step(root,ledger,step,step.request_id,args.proof)
+        if result["state"] == "completed" and step.state != "completed":
+            verify_archive(True)
         result["hint"] = "原始回执已核对。使用 vidu poll --id ID 查询原作业。"
         return result
     if args.action=="submit":
@@ -390,18 +428,15 @@ def advance(root, args, status, recover_step):
             raise PermissionError("approval does not match this Vidu preview")
         if step.receipt is None:
             session.orientation(root,plan)
-        out = status(runner, approvals=(args.approve,), poll=False)
+        out = verified_status(approvals=(args.approve,), poll=False)
         if out["steps"][0]["state"]=="submitted":
             out["steps"][0]["hint"] = "使用 vidu poll --id ID 单独查询已受理的作业。"
         elif out["steps"][0]["state"] in ("reserved","unknown"):
             out["steps"][0]["hint"] = "核对原作业。取得原受理凭证后，用 vidu recover --id ID --proof FILE 对账。"
         return out
     if step.state!="submitted":
-        # Verify immutable studio plate archive even on already-completed steps before returning status (CR-H3).
-        if step.compiled is not None and step.state == "completed":
-            TokenHubVideoBackend.validate_plate_archive(root, step.compiled, require_sprites=True)
-        return status(runner,preview=True)
-    out = status(runner)
+        return verified_status(preview=True)
+    out = verified_status()
     row = out["steps"][0]
     if row["state"]=="completed":
         row["hint"] = "使用 vidu export --id ID --out DIR 导出透明精灵。"

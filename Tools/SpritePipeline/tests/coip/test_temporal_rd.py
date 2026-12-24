@@ -1007,3 +1007,21 @@ def test_cr_m4_default_source_gap_cap_and_strict_integer_declarative_oracle():
     )
     assert dec_ok is False
     assert "non_integer_schedule" in dec_reasons
+
+
+def test_ffprobe_roundoff_and_inferred_cfr_sidecar_provenance():
+    stream = {"time_base": "1/24", "start_pts": 0, "duration_ts": 3, "duration": "0.126000"}
+    frames = [{"pts": i, "duration": 1} for i in range(3)]
+    with pytest.raises(ValueError, match="contradictory stream.duration"):
+        trd.RationalClock.from_ffprobe(stream, frames)
+    stream.update(duration="0.125000")
+    assert trd.RationalClock.from_ffprobe(stream, frames).duration_seconds == Fraction(1, 8)
+    clock = trd.build_rational_clock(Fraction(1, 24), [0, 1, 2],
+                                     cfr_frame_rate=Fraction(24), allow_cfr_inference=True)
+    digest = "a" * 64
+    data = clock.to_sidecar_dict(digest)
+    assert trd.load_clock_sidecar(data, digest).terminal_duration_source == "cfr_inferred"
+    for changes in (dict(frame_rate=[12, 1]), dict(frame_rate=None),
+                    dict(raw_end_ticks=[4, 1], duration_seconds=[1, 6]), dict(is_vfr=0)):
+        with pytest.raises(ValueError):
+            trd.load_clock_sidecar({**data, **changes}, digest)

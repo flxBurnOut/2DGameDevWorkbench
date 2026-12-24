@@ -30,6 +30,7 @@ from pixel_prop.recipe import color
 
 from ...jsonio import inside
 from ...credential_store import CredentialStore
+from ..interaction_policy import InteractionPolicy
 from ..contracts import (BackendCapabilities, BackendRequest, BackendResult, CompiledRequest,
                          Contract, FailureEvidence, FileRef, Rate, Size)
 from ..conditioning import (BackgroundPlateContract, ConditioningProfile, boundary_foreground_plate,
@@ -247,7 +248,7 @@ class FrameKey(Contract):
     safe_tolerance: int
     border_support: float
     status: Literal["separated", "low_separation", "border_disagreement", "transparent_border"]
-    mask_source: Literal["fixed", "border", "original_alpha", "sam"]
+    mask_source: Literal["fixed", "border", "original_alpha", "sam", "unavailable"]
 
 
 class SpriteDerivation(Contract):
@@ -510,8 +511,11 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
 
     def ownership(i, frame, method, key):
         if method == "sam":
-            return read_mask(foreground_masks[i])
-        if method == "original_alpha":
+            mask = read_mask(foreground_masks[i])
+            if plate_contract is not None and mask.getextrema() != (0, 255):
+                raise ValueError(f"invalid studio foreground mask at native frame {i}")
+            return mask
+        if method == "original_alpha" and plate_contract is None:
             # Leave existing alpha intact when pixelize_frames multiplies it by this mask.
             return frame.getchannel("A").point([0] + [255]*255)
         if plate_contract is not None:
@@ -519,8 +523,9 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
             if not pres.sufficient_confidence:
                 if i not in plate_low_conf:
                     plate_low_conf.append(i)
-                # Propagate insufficient separation rather than silently applying a broken mask (CR-M3).
-                return frame.getchannel("A").point([0] + [255]*255)
+                # Retain the native evidence for reconstruction. A transparent diagnostic
+                # placeholder is never eligible for sprite export without a validated matte.
+                return Image.new("L", frame.size)
             return pres.foreground_mask
         if method == "border":
             return boundary_foreground(frame, key.border_rgb, key.safe_tolerance)
@@ -541,8 +546,9 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
                 status = "separated" if pres.sufficient_confidence else (
                     "low_separation" if pres.status == "excessive_drift" else "border_disagreement"
                 )
-                source = "sam" if masked else ("border" if (options.adaptive_key and status == "separated")
-                                               else ("original_alpha" if options.adaptive_key else "fixed"))
+                source = "sam" if masked else ("border" if options.adaptive_key else "fixed")
+                if not masked and not pres.sufficient_confidence:
+                    source = "unavailable"
                 key = FrameKey(
                     border_rgb=pres.wall_rgb,
                     palette_gap=gap,
@@ -835,7 +841,8 @@ class TokenHubVideoBackend(_RecordedBackend):
                  span: tuple[int,int] | None = None, motion_program: MotionProgram | None = None,
                  min_short_side: int = 512, key_tolerance: int = 40, palette: Palette = None,
                  max_in_flight: int | None = None, api_key: str | None = None, literal_prompt: str | None = None,
-                 conditioning: ConditioningProfile | None = None, ground_y: int | None = None):
+                 conditioning: ConditioningProfile | None = None, ground_y: int | None = None,
+                 interaction: InteractionPolicy | None = None):
         super().__init__(root)
         if model not in (None, VIDU):
             raise ValueError("unsupported TokenHub video model")
@@ -870,6 +877,7 @@ class TokenHubVideoBackend(_RecordedBackend):
                 raise ValueError("Route A research conditioning is restricted to offline mock/fixture transports")
             if ground_y is not None and (type(ground_y) is not int or ground_y < 0):
                 raise ValueError("ground_y must be a nonnegative integer")
+        self.interaction = interaction
         self.literal_prompt = literal_prompt
         self.conditioning = conditioning
         self.ground_y = ground_y
@@ -956,6 +964,11 @@ class TokenHubVideoBackend(_RecordedBackend):
         if req.seed is not None and req.seed < 0:
             raise ValueError("expected a nonnegative Vidu seed")
         refs, _, matte, plate_contract, _, _ = self._anchors_with_plate(req)
+        if self.conditioning is not None:
+            grounds = (self.ground_y, plate_contract.ground_y if plate_contract else None,
+                       req.choreography.stage.ground_y if req.choreography else None)
+            if len({ground for ground in grounds if ground is not None}) > 1:
+                raise ValueError("ground_y differs between backend, choreography and compiled plate")
         cue = phase_cue(req,self.motion_program,start,stop) if self.motion_program and req.choreography else None
         prompt = cue.text if cue else req.prompt
         if self.literal_prompt is not None:
@@ -963,9 +976,7 @@ class TokenHubVideoBackend(_RecordedBackend):
                 raise ValueError("literal prompt differs from the registered event")
             prompt = self.literal_prompt
         # Detect duplicate timing cues on the final expanded wire prompt (after phase projection, CR-M1).
-        if has_duplicate_cue(prompt, None) or (
-            "Maintain contact during " in prompt and prompt.count("Maintain contact during ") > 1
-        ):
+        if self.conditioning is not None and has_duplicate_cue(prompt, self.interaction):
             raise ValueError("compiled Vidu wire prompt contains duplicated interaction timing cue")
         if self.conditioning is not None:
             if len(prompt) > self.conditioning.max_prompt_chars:
@@ -1008,6 +1019,8 @@ class TokenHubVideoBackend(_RecordedBackend):
 
     def _wire(self, compiled: CompiledRequest, endpoint: str, *, payload: dict | None = None):
         """A single control-plane exchange. Archive the body before parsing it; never archive auth headers."""
+        from . import _guard_transport
+        _guard_transport(self.transport)
         method = "POST" if payload is not None else "GET"
         digest = compiled.fingerprint()
         name = "post" if payload is not None else "get-"+uuid4().hex
@@ -1125,6 +1138,8 @@ class TokenHubVideoBackend(_RecordedBackend):
 
     def _ready(self) -> None:
         if self.model is not None:
+            from . import _guard_transport
+            _guard_transport(self.transport)
             self._key()
         elif self.transport is None:
             raise NotImplementedError("Track F: select the Vidu model explicitly for TokenHub video")
@@ -1262,7 +1277,8 @@ class TokenHubVideoBackend(_RecordedBackend):
                 or contract.mode != canvas.get("background_mode")
                 or contract.version != canvas.get("plate_contract_version")):
             raise LedgerConflict("studio plate contract in upload.json differs from compiled approval")
-        if plate_ref.sha256 != contract.native_plate_sha256:
+        if (plate_ref.sha256 != contract.native_plate_sha256
+                or plate_ref.path != f"coip-media/{contract.native_plate_sha256}.png"):
             raise LedgerConflict("studio plate FileRef SHA-256 differs from BackgroundPlateContract")
         try:
             plate_bytes = plate_ref.read_bytes(root)

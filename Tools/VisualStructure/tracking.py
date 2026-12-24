@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from worker import MODEL_CONFIG, sha, write_json
+from worker import MODEL_CONFIG, sha, write_json, transport_receipt
 from compute import requested_device, select_device, synchronize, telemetry, inference_context
 
 TRACKER_VERSION = 'sam2_png_parts_v1'
@@ -73,7 +73,7 @@ def measure(mask):
             'state': 'estimated', 'reason': 'propagated_material_region_not_verified_anatomy'}
 
 
-def track(job):
+def track(job, *, get_transport_receipt=transport_receipt):
     import numpy as np
     import torch
     from PIL import Image
@@ -222,7 +222,7 @@ def track(job):
         'corrections':corrections, 'weights_sha256':job['weights_sha256'],
         'device':device, 'seconds':time.monotonic()-start,
         **telemetry(torch, device, requested),
-        'paid_calls':0, 'source_unchanged':True,
+        **get_transport_receipt(), 'source_unchanged':True,
         'limitations':['Propagated masks are estimates, not verified semantic identities',
             'Mask centroids are not joints or grip positions',
             'Material axes are undirected and do not establish facing',

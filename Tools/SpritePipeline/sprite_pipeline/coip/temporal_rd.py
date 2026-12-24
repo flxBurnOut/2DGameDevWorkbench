@@ -238,7 +238,7 @@ class RationalClock:
         *,
         allow_cfr_inference: bool = False,
         allow_vfr: bool = False,
-        duration_tolerance_s: Fraction = Fraction(1, 500),
+        duration_tolerance_s: Fraction = Fraction(1, 2_000_000),
     ) -> RationalClock:
         """Build an exact RationalClock from ffprobe stream + frame metadata dicts."""
         if not isinstance(stream, Mapping):
@@ -536,15 +536,18 @@ def load_clock_sidecar(
             f"clock sidecar duration_seconds ({duration_sec}) contradicts raw_end_ticks ({expected_dur})"
         )
 
-    # Reconstruct via build_rational_clock using verified stream end for full validation.
+    # Recreate inference instead of laundering an inferred endpoint through stream metadata.
     rebuilt = build_rational_clock(
         time_base=tb,
         pts_ticks=pts,
         stream_start_ticks=pts[0],
-        stream_duration_seconds=duration_sec,
+        stream_duration_seconds=None if source_tag == "cfr_inferred" else duration_sec,
         cfr_frame_rate=rate,
+        allow_cfr_inference=source_tag == "cfr_inferred",
     )
-    if bool(data.get("is_vfr")) != rebuilt.is_vfr:
+    if rebuilt.raw_end_ticks != raw_end_ticks:
+        raise ValueError("clock sidecar endpoint contradicts inferred CFR interval")
+    if data.get("is_vfr") is not rebuilt.is_vfr:
         raise ValueError("clock sidecar is_vfr flag contradicts presentation intervals")
     return RationalClock(
         time_base=rebuilt.time_base,
@@ -2244,11 +2247,13 @@ def solve_with_honest_fallback(
             endpoint_policy=endpoint_policy,
             params=params,
             health=True,
+            slot_valid_flags=tuple(problem.allowed[j] for j in sheet.source_indices),
             blocked_transitions=blocked_transitions,
         )
         if audit["causal_ok"]:
             return {
                 "sheet": sheet,
+                "candidate_sheet": sheet,
                 "dual_track_feasible": True,
                 "reasons": [],
                 "audit": audit,
@@ -2298,6 +2303,7 @@ def solve_with_honest_fallback(
     )
     return {
         "sheet": merged_sheet,
+        "candidate_sheet": sheet,
         "dual_track_feasible": False,
         "reasons": sorted(set(failure_reasons)),
         "audit": audit,

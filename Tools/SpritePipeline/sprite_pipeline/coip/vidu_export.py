@@ -96,6 +96,12 @@ def write_sprite_files(
                 gif_total_duration_ms=gif["total_duration_ms"])
 
 
+class PlateSeparationError(ValueError):
+    def __init__(self, indices):
+        self.indices = list(indices)
+        super().__init__(f"plate_low_confidence_indices={self.indices}: supply validated foreground masks before export")
+
+
 def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="uniform", palette=None, masks=None):
     compiled, result = ExperimentLedger.read_completed(inside(root,root/"ledger.db"),key)
     if (compiled.request.request_id!=key or result.request_id!=key or compiled.condition_report.backend_name!="tokenhub_video"
@@ -123,12 +129,17 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
         mask_root = scratch/"masks"
         refs = _masks(root,masks,mask_root,saved.native_manifest) if masks else None
         sprites, frame_root = saved, root
-        if refs is not None or palette is not None or options is not None:
+        # Earlier studio archives could omit the low-confidence flag on adaptive copies.
+        # Re-derive ownership from the verified native frames before exporting them.
+        if saved.plate_contract_sha256 or refs is not None or palette is not None or options is not None:
             derived = archive.copy_from_archive(root,compiled,output=scratch,foreground_masks=refs,mask_root=mask_root,
                                                 palette=palette,postprocess=options)
             sprites, frame_root = SpriteVideo.model_validate_json(derived.read_bytes(scratch)), scratch
         else:
             native.source.verify(root)
+        failed = list(sprites.plate_low_confidence_indices or ())
+        if failed:
+            raise PlateSeparationError(failed)
         package = scratch/"package"
         files = write_sprite_files(package,(ref.read_bytes(frame_root) for ref in sprites.frames),sprites.fps)
         recs = list(sprites.processing.sam_recommended_indices) if sprites.processing else []
@@ -141,9 +152,12 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
                     sam_recommended_indices=recs,palette=list(sprites.palette) if sprites.palette else None,
                     foreground_mask_sha256=[r.sha256 if r else None for r in refs] if refs is not None else None,
                     **files)
+        if sprites.plate_contract_sha256:
+            data["plate_low_confidence_indices"] = failed
         _deliver(package,output,data)
     return {"request_id":key,"directory":str(output),"manifest":str(output/"manifest.json"),"frames":len(sprites.frames),
-            "sprite_sha256":data["sprite_sha256"],"sam_assessed":sprites.processing is not None,"sam_recommended_indices":recs}
+            "sprite_sha256":data["sprite_sha256"],"sam_assessed":sprites.processing is not None,"sam_recommended_indices":recs,
+            **({"plate_low_confidence_indices": failed} if sprites.plate_contract_sha256 else {})}
 
 
 def compare_exports(folders, output):

@@ -602,11 +602,14 @@ def export_dual_tracks(target: Path, tracks: Sequence[VisibleLayers], merged: Se
     is_v2 = hold_ticks is not None
     v2_clock: dict[str, Any] = {}
     if is_v2:
+        from ..event_archive import merged_branch
+        if merged_source != merged_branch(verdict):
+            raise ValueError("coip-dual-track-v2 merged_source must match verdict")
         cv = 1 if clock_version is None else clock_version
         if type(cv) is not int or cv != 1:
             raise ValueError("coip-dual-track-v2 requires clock_version=1")
         hz = int(fps) if base_hz is None else base_hz
-        if type(hz) is not int or hz != 24 or float(fps) != float(hz):
+        if type(fps) not in (int, float) or type(hz) is not int or hz != 24 or fps != hz:
             raise ValueError("coip-dual-track-v2 requires canonical base_hz == fps == 24")
         holds = list(hold_ticks)
         if len(holds) != len(tracks) or any(type(h) is not int or h < 1 for h in holds):

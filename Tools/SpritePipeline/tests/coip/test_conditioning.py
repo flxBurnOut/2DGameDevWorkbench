@@ -883,7 +883,7 @@ def test_end_to_end_research_prepare_delivery_and_merged_purification(tmp_path, 
 
 @pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
                     reason="FFmpeg required")
-def test_split_video_downgrades_displaced_horizon_low_confidence_to_fallback(tmp_path, monkeypatch):
+def test_split_video_downgrades_displaced_horizon_low_confidence_to_fallback(tmp_path, monkeypatch, capsys):
     """Low plate confidence (displaced horizon) MUST downgrade verdict to FALLBACK_MERGED even with SAM."""
     _, ws, draft = _setup_workspace_and_draft(tmp_path)
     req = RouteAResearchConditioningRequest(
@@ -920,6 +920,16 @@ def test_split_video_downgrades_displaced_horizon_low_confidence_to_fallback(tmp
     assert event_video.execute(run_root, "submit", "disp-event", ["--approve", token])["steps"][0]["state"] == "submitted"
     assert event_video.execute(run_root, "poll", "disp-event")["steps"][0]["state"] == "completed"
 
+    for adaptive in (False, True):
+        target = tmp_path / f"low-confidence-{adaptive}"
+        with pytest.raises(ValueError, match=r"plate_low_confidence_indices=\[0, 1, 2, 3, 4, 5, 6, 7\]"):
+            export_sprites(run_root, prepared["request_id"], target, adaptive=adaptive)
+        assert not target.exists()
+    capsys.readouterr()
+    assert cli.main(["--root", str(run_root), "vidu", "export", "--id", "disp-event",
+                     "--out", str(tmp_path / "blocked")]) == 1
+    error = json.loads(capsys.readouterr().err)
+    assert error["plate_low_confidence_indices"] == error["sam_recommended_indices"] == list(range(8))
     # Provide exact synthetic SAM tracking masks so SAM alone would pass dual-track;
     # low plate confidence on displaced horizon MUST still veto PASS_DUAL_TRACK -> FALLBACK_MERGED!
     native_size = f0.size
@@ -1056,6 +1066,8 @@ def test_cr_h2_and_h3_fixture_reverification_accounting_and_fail_closed_delivery
     for key, im in images.items():
         im.save(run_root / f"{key}.png")
 
+    with pytest.raises(ValueError, match="ground_y|studio plate"):
+        event_video.prepare_research(run_root, "fc-event", req, images, {**preview, "ground": 39})
     prepared = event_video.prepare_research(run_root, "fc-event", req, images, preview)
     token = prepared["approval_token"]
 
@@ -1081,6 +1093,9 @@ def test_cr_h2_and_h3_fixture_reverification_accounting_and_fail_closed_delivery
     plate_file.write_bytes(b"tampered-plate-after-completion")
     with pytest.raises(LedgerConflict):
         event_video.execute(run_root, "poll", "fc-event")
+    for op, arg in (("submit", ["--approve", token]), ("recover", ["--proof", "absent.json"])):
+        with pytest.raises(LedgerConflict):
+            event_video.execute(run_root, op, "fc-event", arg)
     plate_file.write_bytes(orig_plate)
 
     # CR-H3: Deleting ledger.db MUST cause split_video() to fail closed (never trust replaceable upload.json)!
@@ -1096,6 +1111,16 @@ def test_cr_h2_and_h3_fixture_reverification_accounting_and_fail_closed_delivery
     # Even if attacker also removes plate metadata from upload.json, expect_studio=True still fails closed!
     stripped = {k: v for k, v in upload_data.items() if k not in ("plate_contract", "plate_png")}
     upload_path.write_bytes(json.dumps(stripped).encode())
+    with pytest.raises(LedgerConflict):
+        event_delivery._load_plate_from_upload(run_root, token, stripped)
+    nested = {"research_conditioning": {"options": {"background_mode": "neutral_studio"}}}
+    assert event_delivery._frozen_plate({}, nested) == (True, None)
+    pinned = hashlib.sha256(upload_path.read_bytes()).hexdigest()
+    with pytest.raises(LedgerConflict):
+        event_delivery.publish(run_root, dict(
+            anchors={k: hashlib.sha256((run_root / f"{k}.png").read_bytes()).hexdigest() for k in images},
+            request={"approval_token": token, "legacy_scalar_upload_sha256": pinned},
+            preview={**preview, **nested}, spec=req.spec.model_dump(mode="json")))
     with pytest.raises(LedgerConflict):
         event_delivery.split_video(
             run_root, token, images, preview["ground"], (req.spec.actor_dx, req.spec.actor_dy),
@@ -1147,11 +1172,23 @@ def test_cr_m1_narrow_rd_policy_apply_and_expanded_wire_duplicate_cue(tmp_path):
         audio=False,
         transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
         conditioning=ConditioningProfile(prompt_template="T", background_mode="neutral_studio", research_offline=True),
-        ground_y=28,
+        ground_y=28, interaction=narrow_rd,
     )
     req = dup_plan.for_track(request_id="req-m1", arm="coupled_merged", track="merged", seed=2101)
     with pytest.raises(ValueError, match="timing cue"):
         backend.compile_request(req)
+    wrong_ground = vidu_cli._direct_plan(root, args, canonical_ground=27)
+    with pytest.raises(ValueError, match="ground_y"):
+        backend.compile_request(wrong_ground.for_track(request_id="req-m2", arm="coupled_merged", track="merged", seed=1))
+
+    # Legacy text can contain the same fragment twice without an active timing policy.
+    args.prompt = "Maintain contact during ascent. Maintain contact during descent."
+    literal = vidu_cli._direct_plan(root, args)
+    backend = TokenHubVideoBackend(root, model=VIDU, literal_prompt=args.prompt,
+                                   transport=httpx.MockTransport(lambda req: httpx.Response(200)))
+    compiled = backend.compile_request(literal.for_track(request_id="legacy", arm="coupled_merged",
+                                                         track="merged", seed=1))
+    assert compiled.request.prompt.startswith(args.prompt)
 
 
 def test_cr_m3_empty_foreground_collision_zero_horizon_tolerance_and_canvas_digest(tmp_path):
@@ -1247,6 +1284,8 @@ def test_cr_h1_h2_h3_m2_l1_fixture_accounting_runner_guard_joint_tamper_ground_a
     assert canvas_obj["research_offline"] is True
     assert canvas_obj["ground_y"] == 30
 
+    assert fixture_backend.accounting()["paid_calls_measured"] is False
+    assert fixture_backend.accounting()["paid_calls"] is None
     receipt = fixture_backend.submit(compiled, ledger, authorized=True)
     assert receipt.job_id is not None
     polled = fixture_backend.poll(receipt.job_id)
@@ -1258,6 +1297,9 @@ def test_cr_h1_h2_h3_m2_l1_fixture_accounting_runner_guard_joint_tamper_ground_a
     assert acc["poll"] == 1
     assert acc["download"] == 1
     assert acc["total_mock_calls"] == 3
+    with pytest.raises(PermissionError):
+        fixture_backend.transport = None
+    assert fixture_backend.accounting()["paid_calls"] == 1
 
     # CR-H2: VideoSession.runner() directly rejects rd_variable_hold without mock_video/research_offline!
     bad_session = session.model_copy(
@@ -1319,3 +1361,50 @@ def test_cr_h5_scalar_research_local_clip_matches_requested_duration_24hz(tmp_pa
         assert clk.num_frames == expected_frames
         assert clk.is_vfr is False
         assert clk.duration_seconds == Fraction(expected_frames, 24)
+
+
+@pytest.mark.parametrize("state", ["reserved", "unknown", "submitted"])
+def test_reconciliation_verifies_archive_before_reading_proof(tmp_path, monkeypatch, state):
+    from types import SimpleNamespace as NS
+
+    job = {"approval_token": "frozen", "request_id": "r"}
+    step = NS(**job, compiled=object(), state=state)
+    session = NS(plan_sha256="a", runner=lambda *args: NS(preview=lambda: [step]))
+    monkeypatch.setattr(vidu_cli, "_read_job", lambda *args: (session, job))
+    monkeypatch.setattr(vidu_cli, "ExperimentLedger", lambda path: NS(plan=lambda digest: None))
+
+    def verify(root, compiled, require_sprites):
+        assert root == tmp_path and compiled is step.compiled and require_sprites is False
+        raise LedgerConflict("reconciliation verification")
+
+    monkeypatch.setattr(TokenHubVideoBackend, "validate_plate_archive", staticmethod(verify))
+    with pytest.raises(LedgerConflict, match="reconciliation verification"):
+        vidu_cli.advance(tmp_path, NS(action="recover", id="i", download_host=[]), None, None)
+
+
+def test_offline_allowlist_child_audit_and_live_rejection(tmp_path, monkeypatch):
+    import os
+    import sys
+    from forge_offline import environment
+    from sprite_pipeline.coip.backends import _guard_transport
+
+    injected = ("SPRITE_PIPELINE_HOME", "SPRITE_PIPELINE_INSTALL_ROOT", "SPRITE_PIPELINE_DATA_DIR",
+                "SPRITE_PIPELINE_EXPORTS_DIR", "HTTPS_PROXY", "TOKENHUB_API_KEY", "PYTHONPATH", "NODE_OPTIONS")
+    env = environment(tmp_path, {**os.environ, **dict.fromkeys(injected, "/foreign")})
+    assert all(env.get(key) != "/foreign" for key in injected)
+    assert Path(env["SPRITE_PIPELINE_DATA_DIR"]).is_relative_to(tmp_path)
+    log = tmp_path / "ops"
+    env["FORGE_TRANSPORT_LOG"] = str(log)
+    child = subprocess.run([sys.executable, "-c",
+                            "import sys; sys.audit('socket.connect', None, ('192.0.2.1', 443))"],
+                           env=env, capture_output=True, text=True)
+    assert child.returncode != 0 and "PermissionError" in child.stderr
+    monkeypatch.setenv("FORGE_TRANSPORT_LOG", str(log))
+    with pytest.raises(PermissionError):
+        _guard_transport(None)
+    first = tmp_path / "actor.png"
+    first.write_bytes(_make_sprite((200, 5, 5, 255), (2, 3, 10, 16)))
+    with pytest.raises(PermissionError):
+        event_video.execute(tmp_path, "preview", "live-selection",
+                            ["--first", str(first), "--prompt", "Push the crate"])
+    assert log.read_text().splitlines() == ["egress", "live", "live"]

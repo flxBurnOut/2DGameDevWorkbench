@@ -290,8 +290,8 @@ class Events:
         if op == "playback":
             row = self.record(identity)
             path = self.file(row,"package")
-            contract, _, media = inspect_delivery(path, playback=True)
             measurements = read_json(self.file(row, "measurements"))
+            contract, _, media = inspect_delivery(path, playback=True, measurements=measurements)
             report = (measurements.get("interaction_quality") or {}).get("interruption")
             if report and not row.get("fixture"):
                 media["reading_frames"] = reading_frames(path.parent, report, contract["stage"]["size"])

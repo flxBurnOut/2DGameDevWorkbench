@@ -1,6 +1,7 @@
 """Wave 2 (Phase 2 Pipeline Wiring) end-to-end integration tests."""
 from __future__ import annotations
 
+from copy import deepcopy
 from fractions import Fraction
 import hashlib
 from io import BytesIO
@@ -26,7 +27,7 @@ from sprite_pipeline.coip.backends.tokenhub_video import (
 )
 from sprite_pipeline.coip.contracts import FileRef
 from sprite_pipeline.coip.event_stage import Binding, EventSpec, stage_images
-from sprite_pipeline.coip.events import create_event_router
+from sprite_pipeline.coip.events import Command, Events, create_event_router
 from sprite_pipeline.coip.interaction_policy import InteractionPolicy
 from sprite_pipeline.coip.interruption import clock_unsupported
 from sprite_pipeline.coip.interruption.observer import InterruptionObserver
@@ -342,7 +343,8 @@ def test_seven_stage_rd_delivery_pass_and_temporal_veto_fallback(tmp_path: Path,
     tok_ok, anchors_ok, kin_ok, masks_ok = _build_split_video_fixture(pass_root, early_motion_before_contact=False)
     _patch_sam(monkeypatch, pass_root, masks_ok)
 
-    res_ok = delivery.split_video(pass_root, tok_ok, anchors_ok, ground=28, actor_delta=(4, 0), kinematics=kin_ok)
+    res_ok = delivery.split_video(pass_root, tok_ok, anchors_ok, ground=28, actor_delta=(4, 0), kinematics=kin_ok,
+        legacy_scalar_upload_sha256=hashlib.sha256((pass_root / "coip-vidu" / tok_ok / "upload.json").read_bytes()).hexdigest())
     assert res_ok["reasons"] == []
     assert res_ok["kinematic_reconstruction"]["package_verdict"] == delivery.PASS
     assert res_ok["kinematic_reconstruction"]["merged_source"] == "recomposited_dual_tracks"
@@ -375,7 +377,8 @@ def test_seven_stage_rd_delivery_pass_and_temporal_veto_fallback(tmp_path: Path,
     tok_fb, anchors_fb, kin_fb, masks_fb = _build_split_video_fixture(fb_root, early_motion_before_contact=True)
     _patch_sam(monkeypatch, fb_root, masks_fb)
 
-    res_fb = delivery.split_video(fb_root, tok_fb, anchors_fb, ground=28, actor_delta=(4, 0), kinematics=kin_fb)
+    res_fb = delivery.split_video(fb_root, tok_fb, anchors_fb, ground=28, actor_delta=(4, 0), kinematics=kin_fb,
+        legacy_scalar_upload_sha256=hashlib.sha256((fb_root / "coip-vidu" / tok_fb / "upload.json").read_bytes()).hexdigest())
     assert res_fb["kinematic_reconstruction"]["package_verdict"] == delivery.FALLBACK
     assert res_fb["kinematic_reconstruction"]["merged_source"] == "purified_merged_fallback"
     assert res_fb["kinematic_reconstruction"]["delivered_prop_mode"] == "merged_only"
@@ -470,8 +473,12 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
                 "total_ticks": 48,
                 "hold_ticks": holds_2s,
                 "frame_durations": holds_2s,
+                "boundaries_ticks": list(itertools.accumulate(holds_2s, initial=0)),
             },
             "sampling": {
+                "fps": 24,
+                "exposure_sheet": dict(source_indices=indices_2s, clock_version=1, base_hz=24,
+                                       total_ticks=48, hold_ticks=holds_2s, frame_durations=holds_2s),
                 "indices": indices_2s,
                 "clock_version": 1,
                 "base_hz": 24,
@@ -486,7 +493,39 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
             "interruption": clock_unsupported(indices_2s, hold_ticks=holds_2s, base_hz=24, total_ticks=48, clock_version=1),
         },
     }
+    delivery.inspect_delivery(zip_path, measurements=measurements)
+    for key, field, invalid in (
+        ("temporal_rd", "boundaries_ticks", [0, 48]),
+        ("temporal_rd", "clock_version", True),
+        ("temporal_rd", "base_hz", False),
+        ("sampling", "fps", True),
+        ("sampling", "total_ticks", 24),
+        ("sampling", "indices", [1, *indices_2s[1:]]),
+        ("sampling", "hold_ticks", [True, *holds_2s[1:]]),
+        ("sampling", "frame_durations", [True, *holds_2s[1:]]),
+    ):
+        bad = deepcopy(measurements)
+        bad["kinematic_reconstruction"][key][field] = invalid
+        with pytest.raises(ValueError):
+            delivery.inspect_delivery(zip_path, playback=True, measurements=bad)
+    for key in ("merged_source", "package_source_indices", "temporal_rd"):
+        bad = deepcopy(measurements)
+        del bad["kinematic_reconstruction"][key]
+        with pytest.raises(ValueError):
+            delivery.inspect_delivery(zip_path, measurements=bad)
+    # The user-facing playback path must inspect the measurement bytes it returns.
+    service = Events.__new__(Events)
+    service.root = tmp_path
+    service.record = lambda identity: {"fixture": True}
+    service.file = lambda row, key: zip_path if key == "package" else outer_dir / "measurements.json"
+    command = Command(operation="playback", id="a" * 32)
+    bad = deepcopy(measurements)
+    bad["kinematic_reconstruction"]["sampling"]["fps"] = 12
+    (outer_dir / "measurements.json").write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(ValueError, match="fps"):
+        service.handle(command)
     (outer_dir / "measurements.json").write_text(json.dumps(measurements), encoding="utf-8")
+    assert service.handle(command)["measurements"] == measurements
     outer_files = [
         ("preview.gif", "preview", "image/gif"),
         ("dual-track.zip", "source", "application/zip"),
@@ -699,6 +738,12 @@ def test_interruption_observer_gates_variable_hold_and_non_1s_before_running(mon
     # while an equal-hold v2 clock (clock_version=1) MUST be rejected!
     pts_24f_1s = [i / 24.0 for i in range(24)]
     assert clock_unsupported([0, 3, 6, 9, 12, 16, 20, 23], pts=pts_24f_1s) is None
+    assert clock_unsupported(indices, pts=pts_1s, duration_seconds=25 / 24, base_hz=24) is None
+    for duration in (None, 1, 26 / 24):
+        assert clock_unsupported(indices, pts=[i / 24 for i in range(26)],
+                                 duration_seconds=duration)["reason"] == "unsupported_clock"
+    assert clock_unsupported(indices, pts=pts_1s, hold_ticks=[3] * 8, base_hz=24,
+                             total_ticks=24)["reason"] == "unsupported_clock"
     v2_equal = clock_unsupported(indices, pts=pts_1s, hold_ticks=[3] * 8, base_hz=24, total_ticks=24, clock_version=1)
     assert v2_equal is not None and v2_equal["reason"] == "unsupported_clock"
 
@@ -741,7 +786,8 @@ def test_cr_h6_unknown_contact_vetoes_rd_to_fallback_merged(tmp_path: Path, monk
     kin["interaction"]["contact_first"] = False
     _patch_sam(monkeypatch, root, masks)
 
-    res = delivery.split_video(root, tok, anchors, ground=28, actor_delta=(4, 0), kinematics=kin)
+    res = delivery.split_video(root, tok, anchors, ground=28, actor_delta=(4, 0), kinematics=kin,
+        legacy_scalar_upload_sha256=hashlib.sha256((root / "coip-vidu" / tok / "upload.json").read_bytes()).hexdigest())
     kr = res["kinematic_reconstruction"]
     assert kr["package_verdict"] == delivery.FALLBACK
     assert kr["merged_source"] == "purified_merged_fallback"
@@ -787,6 +833,17 @@ def test_cr_h7_hinge_envelope_exclusions_enforced_on_rd_path():
     assert res["dual_track_feasible"] is False
     assert res["hinge_envelope"] == list(range(1, 24))
     assert set(range(1, 24)).issubset(set(res["risks"]))
+    corrected = deepcopy(obs)
+    corrected["order"]["hinge_envelope"] = []
+    for source, actual in ((obs, corrected), (corrected, obs)):
+        one_sided = sample_branch_rd(clock, frames, source, actual, {"delivered_prop_mode": "sam_fallback"}, kin)
+        assert one_sided["hinge_envelope"] == list(range(1, 24))
+        assert not one_sided["dual_track_feasible"]
+        diag = one_sided["rejected_candidate_diagnostics"]
+        for key in ("indices", "hold_ticks", "objective_cost", "contact_coverage", "audit"):
+            assert diag["candidate_" + key] is None
+        assert diag["candidate_reasons"] and "missing_required_contact_coverage" not in diag["candidate_reasons"]
+        assert one_sided["fallback_schedule_audit"]["schedule_ok"]
 
 
 def test_cr_h8_fallback_resolves_against_purified_reference_and_reports_delivered_distortion(
@@ -798,14 +855,19 @@ def test_cr_h8_fallback_resolves_against_purified_reference_and_reports_delivere
     tok_fb, anchors_fb, kin_fb, masks_fb = _build_split_video_fixture(fb_root, early_motion_before_contact=True)
     _patch_sam(monkeypatch, fb_root, masks_fb)
 
-    res_fb = delivery.split_video(fb_root, tok_fb, anchors_fb, ground=28, actor_delta=(4, 0), kinematics=kin_fb)
+    res_fb = delivery.split_video(fb_root, tok_fb, anchors_fb, ground=28, actor_delta=(4, 0), kinematics=kin_fb,
+        legacy_scalar_upload_sha256=hashlib.sha256((fb_root / "coip-vidu" / tok_fb / "upload.json").read_bytes()).hexdigest())
     kr = res_fb["kinematic_reconstruction"]
     trd_meta = kr["temporal_rd"]
     samp = kr["sampling"]
 
     assert kr["package_verdict"] == delivery.FALLBACK
     assert kr["merged_source"] == "purified_merged_fallback"
-    assert trd_meta["rejected_candidate_diagnostics"] is not None
+    diag = trd_meta["rejected_candidate_diagnostics"]
+    assert diag is not None
+    assert trd_meta["temporal_reasons"] == diag["candidate_reasons"]
+    if diag["candidate_contact_coverage"] is None:
+        assert "missing_required_contact_coverage" not in res_fb["reasons"]
     assert trd_meta["fallback_schedule_audit"]["schedule_ok"] is True
     # Merged fallback MUST NOT retain candidate dual-track contact witnesses!
     assert samp["contact_coverage"]["retained"] == []
@@ -863,6 +925,28 @@ def test_cr_h9_and_m5_inspect_delivery_rejects_mixed_v1_role_non24hz_mismatch_me
             for name, data in sorted(blobs.items()):
                 zout.writestr(name, data)
         return out_zip
+
+    for field, value in (("clock_version", True), ("merged_source", None),
+                         ("merged_source", "legacy_observed_foreground")):
+        def change_manifest(blobs):
+            obj = json.loads(blobs["manifest.json"])
+            if value is None:
+                del obj[field]
+            else:
+                obj[field] = value
+            blobs["manifest.json"] = json.dumps(obj).encode()
+        with pytest.raises(ValueError):
+            delivery.inspect_delivery(_rebuild_with_edits(tmp_path / "invalid.zip", change_manifest))
+
+    for extra, pattern in (({"event/C:/": b""}, "路径"), ({"actor/": b"x"}, "payload"),
+                           ({"a/b": b"b", "a": b"a"}, "collision"),
+                           ({"a": b"a", "a/b": b"b"}, "collision")):
+        bad = tmp_path / "malformed.zip"
+        with ZipFile(bad, "w") as archive:
+            for name, data in extra.items():
+                archive.writestr(name, data)
+        with pytest.raises(ValueError, match=pattern):
+            delivery.inspect_delivery(bad)
 
     # 1) CR-H9: Actor manifest declaring coip-role-playback-v1 inside v2 MUST be rejected!
     def _mut_mixed_v1(blobs):
@@ -931,7 +1015,8 @@ def test_cr_h9_and_m5_inspect_delivery_rejects_mixed_v1_role_non24hz_mismatch_me
             if file.is_file():
                 zf.write(file, file.relative_to(v1_dir).as_posix())
     v1_contract, _, _ = delivery.inspect_delivery(v1_zip)
-    assert "format" not in v1_contract
+    assert set(v1_contract) == {"verdict", "stage", "applied_to_measured_tracks", "dual_tracks_playable",
+                                "sha256", "verified_files"}
 
 
 def test_cr_h4_extract_video_frames_surfaces_clock_value_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -946,3 +1031,17 @@ def test_cr_h4_extract_video_frames_surfaces_clock_value_error(tmp_path: Path, m
     monkeypatch.setattr(trd.RationalClock, "from_ffprobe", classmethod(_bad_clock))
     with pytest.raises(ValueError, match="contradictory"):
         extract_video_frames(tmp_path, ref, strict_clock=True)
+
+
+def test_frozen_request_duration_wins_before_publish_or_replay(tmp_path):
+    kin = {"interaction": {"sampling": "rd_variable_hold"}, "delivery_total_ticks": 24}
+    preview = {"kinematics": kin}
+    assert delivery._frozen_rd_ticks({"generation": {"duration": 1}}, preview, kin) == 24
+    for request in ({"expected_total_ticks": 48}, {"generation": {"duration": 2}},
+                    {"generation": {"duration": 2}, "expected_total_ticks": 24},
+                    {"generation": {"duration": True}}, {}):
+        with pytest.raises(ValueError, match="duration|expected_total_ticks"):
+            delivery.publish(tmp_path, dict(anchors={}, spec={}, request=request, preview=preview))
+    with pytest.raises(ValueError, match="duration"):
+        delivery._frozen_rd_ticks({"expected_total_ticks": 24},
+                                  {"research_conditioning": {"options": {"duration": 2}}}, kin)

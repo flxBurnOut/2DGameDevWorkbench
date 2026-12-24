@@ -204,35 +204,34 @@ def collect_v2_frame_risks(
         risks.update(fb.get("oom_frames", ()))
         risks.update(fb.get("appearance_error_frames", ()))
 
-    if actual is None:
-        early: set[int] = set()
-        envelope: set[int] = set()
-        if source is not None and source.get("frames"):
-            src_order = source.get("order") or order_risks(source["frames"], kin)
-            early.update(src_order["before_contact"])
-            envelope.update(src_order["hinge_envelope"])
-            risks.update(v["index"] for v in source.get("failures", ()))
-        risks.update(early)
-        risks.update(envelope)
-        return dict(
-            risks=risks,
-            geometry_risks=set(risks),
-            before_contact=early,
-            hinge_envelope=sorted(envelope),
-            explained=set(),
-            order=None,
-        )
-
-    rows = actual["frames"]
+    early: set[int] = set()
+    envelope: set[int] = set()
     motion = kin.get("motion")
-    risks.update(v["index"] for v in actual.get("failures", ()))
-    order = actual.get("order") or order_risks(rows, kin)
-    early = set(order["before_contact"])
-    envelope = set(order["hinge_envelope"])
+    order = None
+    for observation in (source, actual):
+        if not observation or not observation.get("frames"):
+            continue
+        rows = observation["frames"]
+        layer_order = observation.get("order") or order_risks(rows, kin)
+        if observation is actual:
+            order = layer_order
+        early.update(layer_order["before_contact"])
+        envelope.update(layer_order["hinge_envelope"])
+        risks.update(v["index"] for v in observation.get("failures", ()))
+        if motion == "in_place":
+            onset = observation.get("response")
+            if onset is not None or not (kin.get("interaction") or {}).get("reversible"):
+                before = range(onset) if onset is not None else range(1, len(rows) - 1)
+                risks.update(i for i in before if (rows[i].get("activation") or 0) >= 0.5)
+        if motion == "translate" and not observation.get("required"):
+            risks.update(v["index"] for v in rows[1:-1]
+                         if v["contact"]["valid"] and v["contact"]["shared_edge"] < 2)
+
+    rows = actual["frames"] if actual else ()
     explained: set[int] = set()
     if (
         allow_hinge_panel_waiver
-        and source
+        and source and rows
         and motion == "hinge_swing"
         and kin.get("experiments", {}).get("hinge_panel")
         and kin.get("target_box")
@@ -268,29 +267,14 @@ def collect_v2_frame_risks(
         explained = {i for i in evidence if i - 1 in evidence or i + 1 in evidence}
 
     geometry_risks = risks | (envelope - explained)
-    if source and source.get("frames"):
-        early.update((source.get("order") or order_risks(source["frames"], kin))["before_contact"])
     risks.update(early)
     risks.update(envelope - explained)
-
-    if motion == "in_place" and actual.get("response") is not None:
-        onset = actual["response"]
-        risks.update(i for i in range(onset) if (rows[i].get("activation") or 0) >= 0.5)
-    elif motion == "in_place" and not (kin.get("interaction") or {}).get("reversible"):
-        risks.update(i for i in range(1, len(rows) - 1) if (rows[i].get("activation") or 0) >= 0.5)
-
-    if motion == "translate" and not actual.get("required"):
-        risks.update(
-            v["index"]
-            for v in rows[1:-1]
-            if v["contact"]["valid"] and v["contact"]["shared_edge"] < 2
-        )
 
     return dict(
         risks=risks,
         geometry_risks=geometry_risks,
         before_contact=early,
-        hinge_envelope=list(order["hinge_envelope"]),
+        hinge_envelope=sorted(envelope),
         explained=explained,
         order=order,
     )
@@ -327,6 +311,12 @@ def _resolve_rd_total_ticks(
             "sample_branch_rd requires explicit total_ticks (24 or 48) or frozen kin['delivery_total_ticks']"
         )
 
+    if "delivery_total_ticks" in kin and (
+        type(kin["delivery_total_ticks"]) is not int or kin["delivery_total_ticks"] != ticks
+    ):
+        raise ValueError("delivery_total_ticks contradicts the frozen RD clock")
+    if "duration_seconds" in kin and Fraction(str(kin["duration_seconds"])) * base_hz != ticks:
+        raise ValueError("duration_seconds contradicts the frozen RD clock")
     if ticks not in (24, 48):
         raise ValueError(f"unsupported RD total_ticks={ticks}; expected 24 (1s) or 48 (2s)")
 
@@ -425,19 +415,19 @@ def sample_branch_rd(
         )
 
     solved = solve_with_honest_fallback(
-        timeline, dist, tick_cost, k=k, m=ticks, base_hz=base_hz, params=rd_params, eligible=elig,
+        timeline, dist, tick_cost, k=k, m=ticks, base_hz=base_hz, params=rd_params, eligible=timeline.eligible,
     )
 
-    cand_sheet = solved["sheet"]
-    cand_indices = list(cand_sheet.source_indices)
-    cand_holds = list(cand_sheet.hold_ticks)
+    cand_sheet = solved["candidate_sheet"]
+    cand_indices = list(cand_sheet.source_indices) if cand_sheet is not None else None
+    cand_holds = list(cand_sheet.hold_ticks) if cand_sheet is not None else None
     cand_reasons = list(solved["reasons"])
     cand_audit = solved["audit"]
     window = (kin.get("interaction") or {}).get("contact")
 
     cand_report: dict[str, Any] | None = None
     contact_ok = True
-    if window is not None:
+    if window is not None and cand_sheet is not None:
         if source_obs is not None and actual_obs is not None:
             cand_report = contact_coverage(
                 window, pts, cand_indices, float(cand_sheet.base_hz), actual_obs, source_obs,
@@ -480,7 +470,7 @@ def sample_branch_rd(
         rejected_candidate_diagnostics = {
             "candidate_indices": cand_indices,
             "candidate_hold_ticks": cand_holds,
-            "candidate_objective_cost": float(cand_sheet.objective_cost),
+            "candidate_objective_cost": float(cand_sheet.objective_cost) if cand_sheet is not None else None,
             "candidate_reasons": sorted(set(cand_reasons)),
             "candidate_audit": cand_audit,
             "candidate_contact_coverage": cand_report,
@@ -562,6 +552,7 @@ def sample_branch_rd(
         end_ticks=list(sheet.end_ticks),
         boundaries_ticks=list(sheet.boundaries_ticks),
         base_hz=sheet.base_hz,
+        fps=sheet.base_hz,
         total_ticks=sheet.total_ticks,
         clock_version=sheet.clock_version,
         clock_duration_seconds=float(clock.duration_seconds),

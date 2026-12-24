@@ -154,9 +154,17 @@ class _ResponseTooLarge(ValueError):
     pass
 
 
+def _guard_transport(transport):
+    import os
+    if os.getenv("FORGE_COIP_OFFLINE") == "1" and not isinstance(transport, httpx.MockTransport):
+        sys.audit("forge.transport", "live")
+        raise PermissionError("live provider transport blocked in offline mode")
+
+
 def _http(method: str, url: str, *, transport: httpx.BaseTransport | None, limit: int,
           key: str | None = None, payload: dict | None = None, timeout: float = 120) -> bytes:
     """One bounded exchange. CDN downloads use a fresh client without credentials or cookies."""
+    _guard_transport(transport)
     headers = {"Accept-Encoding": "identity"}
     if key:
         headers["Authorization"] = f"Bearer {key}"

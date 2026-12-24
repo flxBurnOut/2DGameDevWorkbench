@@ -1,6 +1,7 @@
 """Opt-in, offline diagnostic for a one-way interaction during interruption."""
 from __future__ import annotations
 
+from math import isfinite
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -68,11 +69,11 @@ def clock_unsupported(
     for compatibility with `asset-packages.mjs` and `client.ts`.
     """
     # Any v2 variable-clock package (even with equal holds) is outside the legacy 1s scalar observer.
-    if clock_version is not None:
+    if clock_version is not None or (hold_ticks is not None and (base_hz == 24 or total_ticks in (24, 48))):
         return unavailable(indices, "unsupported_clock")
     if hold_ticks is not None:
         holds = list(hold_ticks)
-        if not holds or len(holds) != 8 or len(set(holds)) > 1:
+        if len(holds) != 8 or any(type(h) is not int or h < 1 for h in holds) or len(set(holds)) > 1:
             return unavailable(indices, "unsupported_clock")
         ticks = sum(holds) if total_ticks is None else int(total_ticks)
         if base_hz is not None and ticks != int(base_hz):
@@ -80,15 +81,15 @@ def clock_unsupported(
     if duration_seconds is not None:
         # Genuine 1s 24Hz clips present as 24/24 s (1.0s) or 25/24 s (1.0417s).
         dur = float(duration_seconds)
-        if not (0.95 <= dur <= 1.10):
+        if not isfinite(dur) or min(abs(dur - 1.0), abs(dur - 25 / 24)) > 1e-5:
             return unavailable(indices, "unsupported_clock")
-    elif pts is not None:
+    if pts is not None:
         if len(pts) < 2:
             return unavailable(indices, "unsupported_clock")
         span = float(pts[-1]) - float(pts[0])
         step = span / max(1, len(pts) - 1)
         # Allow both 24-frame 1s clips (span=23/24 s) and 25-frame 1s clips (span=1.0 s), while rejecting 2s clips.
-        if not (1.0 - step - 1e-3 <= span <= 1.0 + step + 1e-3):
+        if not isfinite(span) or min(abs(span - 1.0), abs(span + step - 1.0)) > 1e-5:
             return unavailable(indices, "unsupported_clock")
     return None
 

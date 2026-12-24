@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 from io import BytesIO
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,8 @@ import zipfile
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("stage_assets", ROOT / ".agents/skills/forge-game-engineering/scripts/stage_assets.py")
+SKILL = Path(os.environ.get("WORKBENCH_ENGINEERING_SKILL", ROOT / ".agents/skills/forge-game-engineering"))
+SPEC = importlib.util.spec_from_file_location("stage_assets", SKILL / "scripts/stage_assets.py")
 stage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(stage)
 FIXTURES = Path(os.environ["WORKBENCH_ENGINEERING_FIXTURES"])
@@ -79,6 +81,8 @@ def _build_outer_event_archive(
     source_indices=None,
     pts_seconds=None,
     measurement_patch=None,
+    mutate_manifest=None,
+    mutate_measurements=None,
     prop_end_mismatch=False,
     drop_outer_file=None,
     stray_inner_file=False,
@@ -222,6 +226,16 @@ def _build_outer_event_archive(
         "accounts": {"Pre_Calibration": [], "Post_L1": [], "after_local_repair": []},
         "reasons": [] if is_pass else ["endpoint silhouette IoU below 0.88"],
     }
+    if is_v2:
+        clock = {key: stage_obj[key] for key in ("clock_version", "base_hz", "total_ticks", "hold_ticks", "frame_durations")}
+        indices = stage_obj["source_indices"]
+        meas_obj["kinematic_reconstruction"] = dict(
+            applied_to_measured_tracks=False, package_verdict=verdict, package_source_indices=indices,
+            merged_source=manifest_obj["merged_source"],
+            temporal_rd=dict(**clock, boundaries_ticks=list(accumulate(hold_ticks, initial=0))),
+            sampling=dict(**clock, fps=stage_fps, indices=indices, exposure_sheet=dict(**clock, source_indices=indices)))
+        if mutate_measurements:
+            mutate_measurements(meas_obj["kinematic_reconstruction"])
     if measurement_patch:
         meas_obj.update(measurement_patch)
     meas_bytes = json.dumps(meas_obj).encode("utf-8")
@@ -265,6 +279,8 @@ def _build_outer_event_archive(
         outer_manifest["packageId"] = "pkg-stage-test"
     if not omit_exported_at:
         outer_manifest["exportedAt"] = "2026-12-22T00:00:00Z"
+    if mutate_manifest:
+        mutate_manifest(outer_manifest)
     outer_map["forge-assets.json"] = json.dumps(outer_manifest).encode("utf-8")
 
     with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -403,6 +419,45 @@ class StagingTests(unittest.TestCase):
                 self.assertIn(f"playback_fps = {repr(float(fps))}", scene_text)
                 prop_tres = (out / f"Assets/PassEventV1_{label}/prop_frames.tres").read_text(encoding="utf-8")
                 self.assertIn(f'"speed": {float(fps)}', prop_tres)
+
+    def test_nested_drive_directory_payload_and_reverse_prefix(self):
+        for members in ({"event/C:/": b""}, {"event/": b"payload"},
+                        {"a/b": b"b", "A": b"a"}, {"A": b"a", "a/b": b"b"}):
+            with self.subTest(members=members), self.assertRaises(ValueError):
+                stage._read_safe_zip(_zip_bytes(members))
+
+    def test_outer_schema_applies_to_every_entry_and_rejects_host_provenance(self):
+        def with_other(patch):
+            def mutate(manifest):
+                other = dict(manifest["entries"][0], kind="prop", key="prop")
+                manifest["entries"].append({**other, **patch})
+            return mutate
+
+        for index, patch in enumerate([
+            lambda m: m.update(packageId="file:///Users/sample/private"),
+            lambda m: m["entries"][0].update(title=False),
+            *(with_other(p) for p in (dict(files=[{}]), dict(label=[]), dict(sourceIdentity=0),
+                                      dict(metadata=[]), dict(provenance=None), dict(sourceVersion=False))),
+            lambda m: m["entries"][0]["files"][1].update(bytes=True),
+        ]):
+            with self.subTest(index=index):
+                bad = _build_outer_event_archive(self.root / "bad.zip", mutate_manifest=patch)
+                with self.assertRaises(ValueError):
+                    stage.stage_event(bad, self.root / "rejected", "Assets/Event")
+                self.assertFalse((self.root / "rejected").exists())
+
+    def test_nested_schedule_and_branch_mutations_are_rejected(self):
+        for mutate in (
+            lambda kr: kr.pop("merged_source"),
+            lambda kr: kr["temporal_rd"].update(clock_version=True),
+            lambda kr: kr["temporal_rd"].update(boundaries_ticks=[0, 48]),
+            lambda kr: kr["sampling"].update(indices=[0]),
+            lambda kr: kr["sampling"].update(fps=12),
+            lambda kr: kr["sampling"]["exposure_sheet"].update(total_ticks=24),
+        ):
+            bad = _build_outer_event_archive(self.root / "bad.zip", mutate_measurements=mutate)
+            with self.assertRaises(ValueError):
+                stage.stage_event(bad, self.root / "rejected", "Assets/Event")
 
     def test_malformed_event_archives_rejected_atomically(self):
         cases = [

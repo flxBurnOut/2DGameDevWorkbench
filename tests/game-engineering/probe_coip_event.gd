@@ -1,6 +1,7 @@
 extends SceneTree
 
 var failures: Array[String] = []
+var clock_only := OS.get_cmdline_user_args().has("--clock-only")
 
 func _initialize() -> void:
 	_run.call_deferred()
@@ -43,6 +44,8 @@ func _read_subviewport(sv: SubViewport) -> Image:
 	await process_frame
 	await process_frame
 	await process_frame
+	if clock_only:
+		return null
 	var vt := sv.get_texture()
 	if vt == null:
 		return null
@@ -105,7 +108,7 @@ func _run() -> void:
 
 	check(bool(player.call("start")), "PASS_DUAL_TRACK start() succeeds from IDLE")
 	var fb: Image = await _read_subviewport(sv)
-	check(fb != null and not fb.is_empty(), "SubViewport rendered framebuffer image available (real GPU/GL readback)")
+	check(clock_only or (fb != null and not fb.is_empty()), "SubViewport rendered framebuffer image available (real GPU/GL readback)")
 	if fb != null and not fb.is_empty():
 		var p_prop := fb.get_pixel(4, 4)
 		var p_mid := fb.get_pixel(8, 8)
@@ -207,7 +210,7 @@ func _run() -> void:
 	# Actor departure framebuffer check: only P_S1 MAGENTA remains visible
 	actor_node.visible = false
 	var fb_terminal: Image = await _read_subviewport(sv)
-	check(fb_terminal != null and not fb_terminal.is_empty(), "terminal SubViewport framebuffer readback ok")
+	check(clock_only or (fb_terminal != null and not fb_terminal.is_empty()), "terminal SubViewport framebuffer readback ok")
 	if fb_terminal != null and not fb_terminal.is_empty():
 		check(_is_magenta(fb_terminal.get_pixel(4, 4)) and _is_magenta(fb_terminal.get_pixel(16, 16)), "after actor departure framebuffer matches P_S1 MAGENTA")
 	actor_node.visible = true
@@ -327,8 +330,8 @@ func _run() -> void:
 	var reentrant_player: Node2D = pass_scene.instantiate() as Node2D
 	root.add_child(reentrant_player)
 	await process_frame
-	var rebound_stepped_during_cancel: int = 0
-	reentrant_player.connect("rebound_stepped", func(_idx: int, _slot: int): rebound_stepped_during_cancel += 1)
+	var canceled_steps: Array = []
+	reentrant_player.connect("rebound_stepped", func(_idx: int, _slot: int): canceled_steps.append(_idx))
 	reentrant_player.connect("event_interrupted", func(pol: String, _slot: int):
 		if pol == "spring_rebound":
 			reentrant_player.call("restore_confirmed"))
@@ -336,7 +339,7 @@ func _run() -> void:
 	reentrant_player.call("advance_time", 15.0 / 24.0)
 	check(bool(reentrant_player.call("interrupt", "spring_rebound")), "reentrant spring_rebound does not crash when handler calls restore_confirmed()")
 	check(reentrant_player.call("get_verification_snapshot")["state"] == "RESTORED", "reentrant restore_confirmed leaves state RESTORED")
-	check(rebound_stepped_during_cancel == 0, "rebound_stepped suppressed when reentrant handler canceled rebound")
+	check(canceled_steps.is_empty(), "rebound_stepped suppressed when reentrant handler canceled rebound")
 	reentrant_player.queue_free()
 
 	var auto_player: Node2D = pass_scene.instantiate() as Node2D
@@ -363,6 +366,32 @@ func _run() -> void:
 	check(auto_player.call("get_clock_mode") == "AUTO", "reset preserves explicit clock ownership")
 	auto_player.queue_free()
 
+	var ownership: Node2D = pass_scene.instantiate() as Node2D
+	root.add_child(ownership)
+	await process_frame
+	ownership.call("start")
+	check(ownership.call("advance_time", 15.0 / 24.0), "manual step before direct ownership switch")
+	ownership.set("auto_advance", true)
+	check(ownership.is_processing() and ownership.call("get_clock_mode") == "AUTO", "direct auto setter starts processing")
+	ownership.call("_process", 0.25)
+	check(is_equal_approx(ownership.call("get_verification_snapshot")["elapsed_ticks"], 15.0), "manual to auto cannot double step")
+	await process_frame
+	ownership.call("_process", 0.01)
+	ownership.set("auto_advance", false)
+	check(not ownership.is_processing() and ownership.call("get_clock_mode") == "MANUAL", "direct setter stops processing")
+	check(not ownership.call("advance_time", 0.25), "auto to manual cannot double step")
+	ownership.call("reset")
+	ownership.call("start")
+	ownership.call("advance_time", 15.0 / 24.0)
+	var rebound_steps: Array = []
+	ownership.connect("rebound_stepped", func(idx: int, slot: int): rebound_steps.append([idx, slot]))
+	ownership.connect("event_interrupted", func(policy: String, _slot: int):
+		if policy == "spring_rebound":
+			ownership.call("advance_time", 2.0 / 24.0))
+	check(ownership.call("spring_rebound"), "reentrant stepping begins rebound")
+	check(rebound_steps == [[1, 1]], "listener advanced rebound, no stale step zero")
+	ownership.queue_free()
+
 	# 8. CR-M8: Fresh replay=None real-SAM shared-archive end-to-end event verification
 	var sam_scene: PackedScene = load("res://Assets/SamE2EEvent/event.tscn") as PackedScene
 	check(sam_scene != null, "load SamE2EEvent event.tscn (real-SAM shared archive)")
@@ -382,6 +411,8 @@ func _run() -> void:
 	fb_player.queue_free()
 	sv.queue_free()
 	await process_frame
-	if failures.is_empty():
+	if failures.is_empty() and clock_only:
+		print("COIP_EVENT_CLOCK_OK")
+	elif failures.is_empty():
 		print("COIP_EVENT_ENGINE_OK: v2_clock=48t@24hz rendered_3layer_fb_ok fallback_strict_ok v1_fractional_ok reentrant_clock_ok sam_e2e_ok")
 	quit(0 if failures.is_empty() else 1)

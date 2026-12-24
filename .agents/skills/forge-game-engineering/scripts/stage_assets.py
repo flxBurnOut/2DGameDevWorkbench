@@ -9,9 +9,104 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import sys
 import tempfile
 import unicodedata
 import zipfile
+from itertools import accumulate
+
+_SPRITE_PIPELINE_ROOT = next(
+    (
+        parent / "Tools" / "SpritePipeline"
+        for parent in Path(__file__).resolve().parents
+        if (parent / "Tools" / "SpritePipeline" / "sprite_pipeline" / "event_archive.py").is_file()
+    ),
+    None,
+)
+if _SPRITE_PIPELINE_ROOT is not None:
+    if str(_SPRITE_PIPELINE_ROOT) not in sys.path:
+        sys.path.insert(0, str(_SPRITE_PIPELINE_ROOT))
+    from sprite_pipeline.event_archive import check_measurements, check_schedule, check_zip_prefixes, merged_branch
+else:
+    _FALLBACK_CLOCK_KEYS = ("clock_version", "base_hz", "total_ticks", "hold_ticks", "frame_durations")
+
+    def merged_branch(verdict):
+        if verdict == "PASS_DUAL_TRACK":
+            return "recomposited_dual_tracks"
+        if verdict == "FALLBACK_MERGED":
+            return "purified_merged_fallback"
+        raise ValueError("invalid event verdict")
+
+    def check_schedule(holder, stage, *, required=()):
+        if not isinstance(holder, dict):
+            raise ValueError("invalid v2 clock record")
+        bounds = list(accumulate(stage["hold_ticks"], initial=0))
+        expected = {key: stage[key] for key in _FALLBACK_CLOCK_KEYS}
+        expected.update(
+            fps=24,
+            source_indices=stage["source_indices"],
+            indices=stage["source_indices"],
+            package_source_indices=stage["source_indices"],
+            boundaries_ticks=bounds,
+            start_ticks=bounds[:-1],
+            end_ticks=bounds[1:],
+        )
+        for key, value in expected.items():
+            if key not in holder and key not in required:
+                continue
+            got = holder.get(key)
+            if isinstance(value, list):
+                valid = isinstance(got, list) and all(type(n) is int for n in got)
+            else:
+                valid = type(got) is int or (key == "fps" and type(got) is float)
+            if not valid or got != value:
+                raise ValueError(f"{key} disagrees with canonical stage clock (变拍时钟不一致)")
+
+    def check_measurements(score, stage, verdict):
+        if not isinstance(score, dict):
+            raise ValueError("missing v2 measurements")
+        kr = score.get("kinematic_reconstruction")
+        if not isinstance(kr, dict) or kr.get("applied_to_measured_tracks") is not False:
+            raise ValueError("missing or invalid kinematic_reconstruction (测量记录不一致)")
+        if kr.get("package_verdict") != verdict or kr.get("merged_source") != merged_branch(verdict):
+            raise ValueError("measurement branch disagrees with manifest verdict")
+        if score.get("applied_to_measured_tracks") is not False:
+            raise ValueError("invalid measurement ownership")
+        accounts = score.get("accounts")
+        if not isinstance(accounts, dict) or not all(k in accounts for k in ("Pre_Calibration", "Post_L1", "after_local_repair")):
+            raise ValueError("measurements missing required accounts")
+        if verdict == "FALLBACK_MERGED" and (not isinstance(score.get("reasons"), list) or not score["reasons"]):
+            raise ValueError("merged delivery requires fallback reasons")
+        if "interaction_quality" in score:
+            quality = score["interaction_quality"]
+            if not isinstance(quality, dict) or quality.get("applied_to_measured_tracks") is not False:
+                raise ValueError("invalid quality measurement ownership")
+        check_schedule(kr, stage, required=("package_source_indices",))
+        check_schedule(kr.get("temporal_rd"), stage, required=(*_FALLBACK_CLOCK_KEYS, "boundaries_ticks"))
+        sampling = kr.get("sampling")
+        check_schedule(sampling, stage, required=(*_FALLBACK_CLOCK_KEYS, "indices", "fps"))
+        check_schedule(sampling.get("exposure_sheet"), stage, required=(*_FALLBACK_CLOCK_KEYS, "source_indices"))
+        if "exposure_sheet" in kr:
+            check_schedule(kr["exposure_sheet"], stage)
+        for parent in (score, score.get("interaction_quality", {})):
+            check_schedule(parent, stage)
+            for key in ("temporal_rd", "sampling", "exposure_sheet"):
+                if key in parent:
+                    check_schedule(parent[key], stage)
+            child = parent.get("sampling", {})
+            if "exposure_sheet" in child:
+                check_schedule(child["exposure_sheet"], stage)
+        audit = score.get("interaction_quality", {}).get("interruption")
+        if isinstance(audit, dict):
+            check_schedule(audit, stage)
+            if audit.get("replay") is not None:
+                check_schedule(audit["replay"], stage)
+
+    def check_zip_prefixes(files, directories):
+        for name in files | directories:
+            parts = name.split("/")
+            if any("/".join(parts[:i]) in files for i in range(1, len(parts))):
+                raise ValueError("file/directory path collision in ZIP")
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
@@ -237,7 +332,7 @@ def _safe_rel_path(name, *, allow_dir=False):
     if not trimmed:
         raise ValueError(f"Unsafe relative archive path: {name!r}")
     parts = trimmed.split("/")
-    if ":" in parts[0]:
+    if any(":" in part for part in parts):
         raise ValueError(f"Drive-qualified archive path rejected: {name!r}")
     for part in parts:
         if not part or part in (".", "..") or any(ord(ch) < 32 or ord(ch) == 127 for ch in part):
@@ -299,21 +394,16 @@ def _read_safe_zip(source):
                 raise ValueError(f"Symlink ZIP entry rejected: {info.filename}")
             is_dir = info.is_dir()
             rel = _safe_rel_path(info.filename, allow_dir=is_dir)
-            norm = unicodedata.normalize("NFC", rel).lower()
+            norm = unicodedata.normalize("NFC", rel).casefold()
             if is_dir:
+                if info.file_size or info.CRC or info.compress_size > 64 or zf.read(info):
+                    raise ValueError("ZIP directory contains payload")
                 if norm in seen_files_folded or norm in seen_dirs_folded:
                     raise ValueError(f"Duplicate or colliding ZIP directory entry: {info.filename}")
                 seen_dirs_folded.add(norm)
                 continue
             if rel in members or norm in seen_files_folded or norm in seen_dirs_folded:
                 raise ValueError(f"Duplicate or colliding ZIP entry: {rel}")
-            # Also reject any ancestor directory colliding with an existing file path.
-            prefix_parts = norm.split("/")[:-1]
-            acc = ""
-            for part in prefix_parts:
-                acc = f"{acc}/{part}" if acc else part
-                if acc in seen_files_folded:
-                    raise ValueError(f"File/directory path collision in ZIP: {rel}")
             if info.file_size < 0 or total_bytes + info.file_size > _MAX_ZIP_BYTES:
                 raise ValueError("ZIP archive exceeds expanded byte limit")
             chunks = []
@@ -332,6 +422,7 @@ def _read_safe_zip(source):
                 raise ValueError(f"ZIP entry size mismatch: {rel}")
             members[rel] = b"".join(chunks)
             seen_files_folded.add(norm)
+    check_zip_prefixes(seen_files_folded, seen_dirs_folded)
     return members
 
 
@@ -484,7 +575,9 @@ def _validate_measurements_consistency(score, stage, stage_clock, is_v2, playabl
         index_locations.append(("kinematic_reconstruction.package_source_indices", kr.get("package_source_indices")))
     if isinstance(audit, dict):
         index_locations.append(("interaction_quality.interruption.source_indices", audit.get("source_indices")))
-        if isinstance(audit.get("replay"), dict):
+        if audit.get("replay") is not None:
+            if not isinstance(audit.get("replay"), dict):
+                raise ValueError("interaction_quality.interruption.replay must be an object")
             index_locations.append(("interaction_quality.interruption.replay.source_indices", audit["replay"].get("source_indices")))
 
     # Collect every measurement sub-object that may carry temporal clock or exposure sheet fields
@@ -544,6 +637,37 @@ def _build_sprite_frames_tres(namespace, anims, textures_by_sha):
     return header + "\n\n" + "\n".join(ext) + "\n\n[resource]\nanimations = [" + ",\n".join(anim_lines) + "]\n"
 
 
+def _validate_archive_entry(entry):
+    """Validate declarations for every kind before resolving the selected event."""
+    for key in ("title", "label"):
+        if key in entry:
+            _non_empty_str(entry[key], f"entry.{key}", 1000)
+    for key in ("metadata", "provenance"):
+        if key in entry and not isinstance(entry[key], dict):
+            raise ValueError(f"entry.{key} must be an object")
+    if "sourceIdentity" in entry and not isinstance(entry["sourceIdentity"], dict):
+        _non_empty_str(entry["sourceIdentity"], "entry.sourceIdentity", 1000)
+    version = entry.get("sourceVersion")
+    if version is not None and not (
+        isinstance(version, str) and len(version) <= 500
+        or type(version) is int
+        or type(version) is float and math.isfinite(version)
+    ):
+        raise ValueError("Invalid entry.sourceVersion")
+    files = entry.get("files")
+    if not isinstance(files, list) or not 1 <= len(files) <= 22000:
+        raise ValueError("Outer manifest entry requires 1..22000 files")
+    for item in files:
+        if not isinstance(item, dict):
+            raise ValueError("Outer file entry must be an object")
+        path = _safe_rel_path(_non_empty_str(item.get("path"), "entry.file.path", 500))
+        _non_empty_str(item.get("role"), f"{path}.role", 100)
+        _non_empty_str(item.get("mime"), f"{path}.mime", 100)
+        _strict_int(item.get("bytes"), f"{path}.bytes", minimum=0, maximum=512 * 1024 * 1024)
+        if not isinstance(item.get("sha256"), str) or not _SHA256_RE.fullmatch(item["sha256"]):
+            raise ValueError(f"Invalid sha256 in outer manifest for {path}")
+
+
 def stage_event(archive_path, output, namespace, entry_key=None):
     from PIL import Image
 
@@ -558,6 +682,8 @@ def stage_event(archive_path, output, namespace, entry_key=None):
         _non_empty_str(outer_manifest.get("packageId"), "forge-assets.json.packageId", 200),
         "packageId",
     )
+    if not re.fullmatch(r"(?:archive:)?[A-Za-z0-9][A-Za-z0-9._-]*", package_id):
+        raise ValueError("Unsafe packageId")
     _non_empty_str(outer_manifest.get("exportedAt"), "forge-assets.json.exportedAt", 100)
     entries = outer_manifest.get("entries")
     if not isinstance(entries, list) or not (1 <= len(entries) <= _MAX_ARCHIVE_ENTRIES):
@@ -569,13 +695,12 @@ def stage_event(archive_path, output, namespace, entry_key=None):
             raise ValueError("Outer manifest entry must be an object")
         key_val = _non_empty_str(entry.get("key"), "entry.key", 500)
         kind_val = entry.get("kind")
-        if kind_val not in _REGISTERED_KINDS:
+        if not isinstance(kind_val, str) or kind_val not in _REGISTERED_KINDS:
             raise ValueError(f"Unregistered outer manifest entry kind: {kind_val!r}")
         if key_val in seen_keys:
             raise ValueError(f"Duplicate outer manifest entry key: {key_val}")
         seen_keys.add(key_val)
-        if not isinstance(entry.get("files"), list) or not entry["files"]:
-            raise ValueError(f"Outer manifest entry {key_val} requires non-empty files")
+        _validate_archive_entry(entry)
         if kind_val == "event":
             event_entries.append(entry)
     if entry_key is not None:
@@ -598,15 +723,7 @@ def stage_event(archive_path, output, namespace, entry_key=None):
     seen_entry_paths = set()
     seen_local_folded = set()
     for item in entry_files:
-        if not isinstance(item, dict):
-            raise ValueError("Outer event file entry must be an object")
-        rel_path = _safe_rel_path(_non_empty_str(item.get("path"), "entry.file.path", 500))
-        _non_empty_str(item.get("role"), f"{rel_path}.role", 100)
-        _non_empty_str(item.get("mime"), f"{rel_path}.mime", 100)
-        expected_bytes = _strict_int(item.get("bytes"), f"{rel_path}.bytes", minimum=0, maximum=_MAX_ZIP_BYTES)
-        expected_sha = item.get("sha256")
-        if not isinstance(expected_sha, str) or not _SHA256_RE.fullmatch(expected_sha):
-            raise ValueError(f"Invalid sha256 in outer manifest for {rel_path}")
+        rel_path, expected_bytes, expected_sha = item["path"], item["bytes"], item["sha256"]
         local = _safe_rel_path(_local_event_path(rel_path))
         folded = unicodedata.normalize("NFC", local).lower()
         if rel_path in seen_entry_paths or folded in seen_local_folded:
@@ -728,11 +845,12 @@ def stage_event(archive_path, output, namespace, entry_key=None):
 
     if is_v2:
         stage_clock = _validate_v2_clock(stage, count, "stage.json")
+        if contract.get("merged_source") != merged_branch(verdict):
+            raise ValueError("merged_source disagrees with v2 verdict")
         if stage_fps != float(stage_clock["base_hz"]):
             raise ValueError("stage.fps must equal stage.base_hz (24) in coip-dual-track-v2")
-        for key in _V2_CLOCK_KEYS:
-            if key in contract and contract[key] != stage_clock[key]:
-                raise ValueError(f"manifest.json.{key} disagrees with stage.json.{key}")
+        check_schedule(stage, stage, required=("fps",))
+        check_schedule(contract, stage, required=_V2_CLOCK_KEYS)
         speed_hz = float(stage_clock["base_hz"])
         hold_ticks = list(stage_clock["hold_ticks"])
         total_ticks = stage_clock["total_ticks"]
@@ -747,6 +865,8 @@ def stage_event(archive_path, output, namespace, entry_key=None):
         clock_version = 0
 
     _validate_measurements_consistency(score, stage, stage_clock, is_v2, playable)
+    if is_v2:
+        check_measurements(score, stage, verdict)
 
     _rgba_image(get_ref(stage.get("sweep")), stage_size, "sweep.png")
     expected_playback_sweep = None
@@ -809,6 +929,7 @@ def stage_event(archive_path, output, namespace, entry_key=None):
             raise ValueError(f"Invalid role manifest header for {role} (expected format {expected_role_format})")
         if is_v2:
             _validate_v2_clock(track, count, f"{role}/manifest.json", expected=stage_clock)
+            check_schedule(track, stage, required=(*_V2_CLOCK_KEYS, "fps"))
         elif any(k in track for k in _V2_CLOCK_KEYS):
             raise ValueError(f"coip-dual-track-v1 role {role} must not carry v2 clock fields")
 

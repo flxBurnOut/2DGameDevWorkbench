@@ -150,6 +150,9 @@ export function resolveEventClock(stage, format = null) {
   const hasAnyV2Field = V2_CLOCK_FIELDS.some((key) => Object.hasOwn(stage, key) && stage[key] !== undefined);
   const isDeclaredV2 = format === 'coip-dual-track-v2';
   const isDeclaredV1 = format === 'coip-dual-track-v1';
+  if (format !== null && !isDeclaredV1 && !isDeclaredV2) {
+    throw new Error('Unsupported event format');
+  }
   if (isDeclaredV1 && hasAnyV2Field) {
     throw new Error('coip-dual-track-v1 stage must not carry v2 clock fields');
   }
@@ -209,15 +212,17 @@ export function createPlaybackClockController(clockSpec) {
   let elapsedSeconds = 0;
   let frame = 0;
   let playing = true;
-  let lastTickMs = null;
+  let resumedAtMs = null;
+  let retainedSeconds = 0;
 
-  function sample(seconds) {
-    const wrapped =
-      clockSpec.totalDuration > 0
-        ? ((seconds % clockSpec.totalDuration) + clockSpec.totalDuration) % clockSpec.totalDuration
-        : 0;
-    elapsedSeconds = wrapped;
-    frame = interactionClock(count, clockSpec.baseHz, wrapped, timing).frame;
+  function sample(nowMs) {
+    resumedAtMs ??= nowMs;
+    const seconds = retainedSeconds + Math.max(0, nowMs - resumedAtMs) / 1000;
+    const duration = clockSpec.totalDuration;
+    const wrapped = seconds % duration;
+    const tolerance = Math.max(1e-12, Number.EPSILON * seconds * 4);
+    elapsedSeconds = wrapped < tolerance || duration - wrapped < tolerance ? 0 : wrapped;
+    frame = interactionClock(count, clockSpec.baseHz, elapsedSeconds, timing).frame;
     return { elapsedSeconds, frame, playing };
   }
 
@@ -227,41 +232,34 @@ export function createPlaybackClockController(clockSpec) {
     },
     advance(nowMs) {
       if (!playing) return { elapsedSeconds, frame, playing };
-      if (lastTickMs === null) {
-        lastTickMs = nowMs;
-        return sample(elapsedSeconds);
-      }
-      const deltaSec = Math.max(0, (nowMs - lastTickMs) / 1000);
-      lastTickMs = nowMs;
-      return sample(elapsedSeconds + deltaSec);
+      return sample(nowMs);
     },
     pause(nowMs = null) {
-      if (playing && nowMs !== null && lastTickMs !== null) {
-        const deltaSec = Math.max(0, (nowMs - lastTickMs) / 1000);
-        sample(elapsedSeconds + deltaSec);
-      }
+      if (playing && nowMs !== null) sample(nowMs);
       playing = false;
-      lastTickMs = null;
+      resumedAtMs = null;
       return { elapsedSeconds, frame, playing };
     },
     resume(nowMs = null) {
       playing = true;
-      lastTickMs = nowMs;
+      retainedSeconds = elapsedSeconds;
+      resumedAtMs = nowMs;
       return { elapsedSeconds, frame, playing };
     },
     seekSlot(slot) {
       playing = false;
-      lastTickMs = null;
+      resumedAtMs = null;
       const clamped = Math.max(0, Math.min(count - 1, Math.trunc(slot)));
       elapsedSeconds = clockSpec.boundaries[clamped] / clockSpec.baseHz;
       frame = clamped;
       return { elapsedSeconds, frame, playing };
     },
     reset(autoPlay = true) {
+      retainedSeconds = 0;
       elapsedSeconds = 0;
       frame = 0;
       playing = Boolean(autoPlay);
-      lastTickMs = null;
+      resumedAtMs = null;
       return { elapsedSeconds, frame, playing };
     },
   };

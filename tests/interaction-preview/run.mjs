@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import './import.mjs';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import {
   worldPoint,
   localPoint,
@@ -142,6 +145,21 @@ assert.throws(() => resolveEventClock({ fps: 24, source_indices: [0, 1, 2, 3, 4,
 assert.throws(() => resolveEventClock({ fps: 8, source_indices: [0, 1, 2, 3, 4, 5, 6, 7], hold_ticks: hold2s }, 'coip-dual-track-v1'), /v2 clock/);
 assert.throws(() => resolveEventClock({ fps: 8, source_indices: [0, 1, 2, 3, 4, 5, 6, 7], base_hz: 24 }), /clock_version/);
 
+assert.throws(() => resolveEventClock(v2Stage, 'coip-dual-track-v3'), /Unsupported/);
+assert.throws(() => resolveEventClock({ count: 8, fps: 8 }, 'coip-dual-track-v3'), /Unsupported/);
+for (const rate of [24, 30, 60, 120]) {
+  const clock = createPlaybackClockController(resolvedDiscriminated);
+  clock.resume(10_000);
+  for (let i = 1; i < rate * 2; i++) clock.advance(10_000 + i * 1000 / rate);
+  assert.deepEqual(clock.advance(12_000), { elapsedSeconds: 0, frame: 0, playing: true });
+  assert.equal(clock.advance(12_950).frame, 3);
+  const paused = clock.pause(12_960);
+  assert.equal(paused.frame, 4, 'pause commits the boundary crossed after the last RAF');
+  assert.deepEqual(clock.advance(15_000), paused);
+  clock.resume(15_000);
+  assert.equal(clock.advance(16_040).frame, 0, 'resume retains offset through exact loop boundary');
+}
+
 // Pause at tick 22 inside slot 3 ([15..23)), wait 500ms, resume -> advances to slot 4 in 1.1 ticks (zero 292ms loss!)
 const ctrl = createPlaybackClockController(resolvedDiscriminated);
 assert.equal(ctrl.advance(1000).frame, 0);
@@ -166,3 +184,46 @@ ctrl.resume(6000);
 const wrapped = ctrl.advance(6000 + (34 / 24) * 1000); // 15 + 34 = 49 ticks -> wraps to tick 1 -> slot 0
 assert.equal(wrapped.frame, 0, 'loop wrap-around returns cleanly to slot 0');
 console.log('coip-dual-track-v2 cumulative tick clock, pause/resume preservation, and rejection checks passed.');
+
+
+// Exercise the actual Pause button between two animation callbacks. Effects are
+// deliberately idle here, so an effect-only update cannot satisfy the check.
+const sourceText = await readFile(new URL('../../components/interaction-event/playback.tsx', import.meta.url), 'utf8');
+const { outputText } = ts.transpileModule(sourceText, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+});
+const activeClock = createPlaybackClockController(resolvedDiscriminated);
+activeClock.resume(0);
+const state = [{ tracks: {}, measurements: { accounts: {} } }, activeClock.advance(950).frame, true];
+let hook = 0;
+let pause;
+function jsx(type, props) {
+  if (type === 'button' && props.children === '暂停') pause = props.onClick;
+  return { type, props };
+}
+const modules = {
+  react: {
+    useState(initial) {
+      const i = hook++;
+      return [state[i] ?? initial, value => { state[i] = value; }];
+    },
+    useMemo: (fn) => fn(),
+    useRef: () => ({ current: activeClock }),
+    useEffect() {},
+  },
+  'react/jsx-runtime': { jsx, jsxs: jsx },
+  '@/features/interaction-preview/model.mjs': { resolveEventClock },
+  './client': { propTrackReview: () => null, imageUrl: () => '' },
+  './interruption-review': {},
+};
+const playback = {};
+runInNewContext(outputText, { exports: playback, require: name => modules[name], performance: { now: () => 960 } });
+playback.Playback({ event: { result: {
+  format: 'coip-dual-track-v2', verdict: 'PASS_DUAL_TRACK', assetId: 'event:pause',
+  stage: { ...v2Stage, pts_seconds: v2Stage.source_indices.map(i => i / 24), size: [16, 16], actor_delta: [0, 0] },
+} } });
+assert.equal(state[1], 3);
+pause();
+assert.deepEqual(state.slice(1, 3), [4, false]);
+assert.equal(activeClock.snapshot().playing, false);
+console.log('React pause commits the newly sampled slot before the next animation frame.');

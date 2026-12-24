@@ -44,7 +44,11 @@ signal event_completed(actor_delta: Vector2i)
 @export var actor_delta: Vector2i = Vector2i.ZERO
 @export var stage_size: Vector2i = Vector2i.ZERO
 @export var rebound_step_ticks: int = 2
-@export var auto_advance: bool = false
+@export var auto_advance: bool = false:
+	set(enabled):
+		auto_advance = enabled
+		_clock_mode = ClockMode.AUTO if enabled else ClockMode.MANUAL
+		set_process(enabled)
 
 var prop_layer: AnimatedSprite2D
 var inserted_layer: Node2D
@@ -54,6 +58,7 @@ var merged_layer: AnimatedSprite2D
 var _state: int = State.IDLE
 var _clock_mode: int = ClockMode.MANUAL
 var _last_stepped_process_frame: int = -1
+var _last_manual_process_frame: int = -1
 var _transition_generation: int = 0
 var _cumulative_ticks: PackedInt32Array = PackedInt32Array()
 var _elapsed_ticks: float = 0.0
@@ -84,6 +89,7 @@ func _ready() -> void:
 	_enter_idle_visuals()
 	_clock_mode = ClockMode.AUTO if auto_advance else ClockMode.MANUAL
 	_last_stepped_process_frame = -1
+	_last_manual_process_frame = -1
 	set_process(_clock_mode == ClockMode.AUTO)
 
 
@@ -234,8 +240,6 @@ func get_cumulative_tick_boundaries() -> PackedInt32Array:
 
 func set_auto_advance(enabled: bool) -> void:
 	auto_advance = enabled
-	_clock_mode = ClockMode.AUTO if enabled else ClockMode.MANUAL
-	set_process(_clock_mode == ClockMode.AUTO)
 
 
 func set_deterministic_clock(enabled: bool = true) -> void:
@@ -393,7 +397,7 @@ func start() -> bool:
 	var gen: int = _transition_generation
 	_apply_event_slot_visuals(0)
 	event_started.emit(verdict)
-	if _transition_generation == gen and _state == State.PLAYING:
+	if _transition_generation == gen and _state == State.PLAYING and _current_slot == 0:
 		slot_changed.emit(0, 0.0)
 	return true
 
@@ -417,6 +421,7 @@ func reset(reset_confirmed_to_initial: bool = false) -> void:
 	_rebound_elapsed_ticks = 0.0
 	_rebound_total_ticks = 0
 	_last_stepped_process_frame = -1
+	_last_manual_process_frame = -1
 	if reset_confirmed_to_initial and _initial_prop_texture != null:
 		_confirmed_prop_texture = _initial_prop_texture
 		_confirmed_prop_id = "P_S0"
@@ -429,6 +434,8 @@ func _process(delta: float) -> void:
 	if _clock_mode != ClockMode.AUTO:
 		return
 	if _state != State.PLAYING and _state != State.REBOUNDING:
+		return
+	if _last_manual_process_frame == Engine.get_process_frames():
 		return
 	_last_stepped_process_frame = Engine.get_process_frames()
 	_step_clock(delta)
@@ -446,6 +453,7 @@ func advance_time(dt: float) -> bool:
 		return false
 	if _last_stepped_process_frame == Engine.get_process_frames():
 		return false
+	_last_manual_process_frame = Engine.get_process_frames()
 	_step_clock(dt)
 	return true
 
@@ -552,7 +560,9 @@ func interrupt(policy: String) -> bool:
 				_prop_display_mode = "rebound"
 				_show_idle_actor()
 				event_interrupted.emit(policy, interrupted_slot)
-				if _transition_generation == gen and _state == State.REBOUNDING:
+				if (_transition_generation == gen and _state == State.REBOUNDING
+						and _rebound_step_index == 0 and not _rebound_schedule.is_empty()
+						and _rebound_schedule[0] == first_rebound_slot):
 					rebound_stepped.emit(0, first_rebound_slot)
 				return true
 			if policy == "restore_confirmed":

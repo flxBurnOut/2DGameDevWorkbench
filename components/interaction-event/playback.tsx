@@ -69,16 +69,7 @@ export function Playback({
   const [prop, setProp] = useState(true);
   const [compare, setCompare] = useState(false);
   const [rawCompare, setRawCompare] = useState(false);
-  const resultWithFormat = result as NonNullable<EventData['result']> & {
-    format?: string;
-  };
-  const stageWithClock = result.stage as NonNullable<EventData['result']>['stage'] & {
-    clock_version?: unknown;
-    base_hz?: unknown;
-    total_ticks?: unknown;
-    hold_ticks?: unknown;
-    frame_durations?: unknown;
-  };
+  const stageWithClock = result.stage;
   const {
     fps,
     size,
@@ -95,7 +86,7 @@ export function Playback({
     try {
       return {
         ok: true,
-        spec: resolveEventClock(stageWithClock, resultWithFormat.format ?? null),
+        spec: resolveEventClock(stageWithClock, result.format ?? null),
       };
     } catch (err) {
       return {
@@ -103,7 +94,7 @@ export function Playback({
         error: err instanceof Error ? err.message : '播放时钟格式无效。',
       };
     }
-  }, [stageWithClock, resultWithFormat.format]);
+  }, [stageWithClock, result.format]);
   const clockSpec = clockResolution.ok ? clockResolution.spec : null;
   const clockError = clockResolution.ok ? null : clockResolution.error;
   useEffect(() => {
@@ -173,6 +164,15 @@ export function Playback({
   const tracks = media.tracks;
   const review = propTrackReview(result, media);
   const propOnly = !actor && prop && !compare && !rawCompare;
+  function togglePlayback() {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    if (playing) {
+      const paused = controller.pause(performance.now());
+      setFrame(paused.frame);
+    }
+    setPlaying(!playing);
+  }
   function seek(slot: number) {
     const state = controllerRef.current?.seekSlot(slot);
     setPlaying(false);
@@ -268,7 +268,7 @@ export function Playback({
         </div>
       </div>
       <div className="ev-line">
-        <button className="wb-button" onClick={() => setPlaying(!playing)}>
+        <button className="wb-button" onClick={togglePlayback}>
           {playing ? '暂停' : '播放'}
         </button>
         <input

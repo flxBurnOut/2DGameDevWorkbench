@@ -6,6 +6,10 @@ export type EventClockTiming = {
   hold_ticks: number[];
   frame_durations: number[];
 };
+export type EventPackageFormat = 'coip-dual-track-v1' | 'coip-dual-track-v2';
+export type EventPlayback<T> =
+  | { format?: 'coip-dual-track-v1'; stage: T & { fps: number } & Partial<Record<keyof EventClockTiming, never>> }
+  | { format: 'coip-dual-track-v2'; stage: T & { fps: 24 } & EventClockTiming };
 export type ResolvedEventClock =
   | {
       kind: 'v1-uniform';
@@ -45,17 +49,8 @@ export type PlaybackClockController = {
 export function cumulativeTickBoundaries(holdTicks: number[]): number[];
 export function eventClockTiming(count: number, fps: number, timing?: EventClockTiming | null): ResolvedEventClock;
 export function resolveEventClock(
-  stage: {
-    fps: number;
-    source_indices?: number[];
-    count?: number;
-    clock_version?: unknown;
-    base_hz?: unknown;
-    total_ticks?: unknown;
-    hold_ticks?: unknown;
-    frame_durations?: unknown;
-  },
-  format?: string | null,
+  stage: EventPlayback<{ source_indices?: number[]; count?: number }>['stage'],
+  format?: EventPackageFormat | null,
 ): ResolvedEventClock;
 export function slotStartSeconds(slot: number, count: number, fps: number, timing?: EventClockTiming | null): number;
 export function interactionClock(count:number,fps:number,seconds:number,timing?:EventClockTiming|null):{time:number;frame:number;tick?:number;totalDuration?:number;boundaries?:number[]};

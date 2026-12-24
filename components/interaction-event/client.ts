@@ -1,3 +1,5 @@
+import type { EventPlayback } from '@/features/interaction-preview/model.mjs';
+
 export type Role = 'actor' | 'prop' | 'terminal' | 'surface_reference';
 export type Point = [number, number];
 export type Box = [number, number, number, number];
@@ -234,20 +236,18 @@ export type EventData = {
     conditions: unknown;
     orientation?: unknown;
   };
-  result?: {
+  result?: EventPlayback<{
+    size: Point;
+    actor_delta: Point;
+    source_indices: number[];
+    pts_seconds: number[];
+  }> & {
     assetId: string;
     verdict: 'PASS_DUAL_TRACK' | 'FALLBACK_MERGED';
     dual_tracks_playable?: boolean;
     reasons: string[];
     sha256: string;
     source: string;
-    stage: {
-      fps: number;
-      size: Point;
-      actor_delta: Point;
-      source_indices: number[];
-      pts_seconds: number[];
-    };
   };
 };
 export type Media = {

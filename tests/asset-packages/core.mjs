@@ -1,6 +1,7 @@
 import '../helpers/runtime-workspace.mjs';
 import './object-animation.mjs';
 import assert from 'node:assert/strict';
+import { fixtureReconstruction } from '../game-engineering/measurement-fixture.mjs';
 import fs, { mkdtemp, mkdir, readFile, writeFile, rm, readdir, utimes } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -430,6 +431,7 @@ try {
     sourceIndices = null,
     ptsSeconds = null,
     measurementPatch = {},
+    mutate = () => {},
     fakeGif = false,
     undersizedSheet = false,
   } = {}) {
@@ -523,12 +525,15 @@ try {
         terminal_requires_actor_restore: true,
       }),
     };
+    const kr = fixtureReconstruction(stageObj, verdict);
+    mutate(kr, manifestObj);
     inner.file('manifest.json', Buffer.from(JSON.stringify(manifestObj)), { createFolders: false });
     const innerBytes = await zipBytes(inner);
     const measBuf = Buffer.from(JSON.stringify({
       applied_to_measured_tracks: false,
       accounts: { Pre_Calibration: [], Post_L1: [], after_local_repair: [] },
       reasons: isPass ? [] : ['endpoint silhouette IoU below 0.88'],
+      kinematic_reconstruction: kr,
       ...measurementPatch,
     }));
     const prefix = 'event/v2-event-12345678/';
@@ -580,6 +585,13 @@ try {
   assert.equal(v2Fallback.metadata.dual_tracks_playable, false);
 
   for (const { label, opts } of [
+    { label: 'missing merged_source', opts: { mutate: (_, m) => { delete m.merged_source; } } },
+    { label: 'legacy merged_source', opts: { mutate: (_, m) => { m.merged_source = 'legacy_observed_foreground'; } } },
+    { label: 'wrong branch', opts: { mutate: (kr) => { kr.merged_source = 'purified_merged_fallback'; } } },
+    { label: 'nested temporal boundaries', opts: { mutate: (kr) => { kr.temporal_rd.boundaries_ticks = [0, 48]; } } },
+    { label: 'boolean version', opts: { mutate: (kr) => { kr.temporal_rd.clock_version = true; } } },
+    { label: 'nested sampling indices', opts: { mutate: (kr) => { kr.sampling.indices = [1]; } } },
+    { label: 'nested sampling fps', opts: { mutate: (kr) => { kr.sampling.fps = 8; } } },
     { label: 'unknown clock_version', opts: { clockVersion: 2 } },
     { label: 'mismatched frame_durations', opts: { frameDurations: [4, 6, 5, 8, 7, 5, 6, 6] } },
     { label: 'normalized float frame_durations', opts: { frameDurations: [0.5, 1, 1, 1, 1, 1, 1, 1.5] } },

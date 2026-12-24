@@ -34,11 +34,11 @@ const fixtures = path.join(dir, 'fixtures');
 await mkdir(fixtures);
 const transportLog = path.join(dir, 'transport.log');
 process.env.FORGE_TRANSPORT_LOG = transportLog;
-function transportAccounting(log) {
+function transportAccounting(log, { requireWorkerGuard = true } = {}) {
   const ops = log.trim().split('\n');
   const count = (op) => ops.filter((value) => value === op).length;
   const operations = { submit: count('submit'), poll: count('poll'), download: count('download') };
-  const measured = count('worker_guard') > 0 && Object.values(operations).every((n) => n > 0);
+  const measured = (!requireWorkerGuard || count('worker_guard') > 0) && Object.values(operations).every((n) => n > 0);
   assert(measured, 'unmeasured provider operations');
   assert.equal(count('live'), 0, 'live backend selected');
   assert.equal(count('egress'), 0, 'external network attempted');
@@ -401,22 +401,41 @@ const passV1_0_5 = await buildEventOuterArchive({
 });
 
 // CR-M8 + CR-H1: Fresh replay=None real-SAM shared-archive end-to-end generation with measured offline accounting
+const requireGodot = process.env.REQUIRE_GODOT_47 === '1' || process.env.REQUIRE_GODOT_47 === 'true';
+const requireSam = process.env.REQUIRE_LOCAL_SAM === '1' || process.env.REQUIRE_LOCAL_SAM === 'true' || requireGodot || Boolean(process.env.GODOT_47_BIN);
+const samRuntime = path.join(root, 'work/visual-structure-runtime');
+const samPython = path.join(samRuntime, 'venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const samWeights = path.join(samRuntime, 'checkpoints/sam2.1_hiera_tiny.pt');
+const hasLocalSam = await Promise.all([access(samPython), access(samWeights)]).then(() => true, () => false);
+if (!hasLocalSam && requireSam) {
+  throw new Error('Local VisualStructure SAM runtime/checkpoint is required but unavailable. Refusing to silently skip real-SAM validation.');
+}
 const samE2eDir = path.join(dir, 'sam-e2e');
 await mkdir(samE2eDir, { recursive: true });
 const samE2eArchivePath = path.join(fixtures, 'sam-e2e-event.zip');
-const output = await run(python, ['-X', 'utf8', 'tests/game-engineering/fresh_event.py', samE2eDir]);
-const samE2eReceipt = JSON.parse(output.trim().split('\n').at(-1));
-assert.equal(samE2eReceipt.sam_receipt_verified, true);
-const { result } = samE2eReceipt;
-const { bytes: samE2eBytes, fileCount } = await packAssetArchive([result.assetId], async (id) => ({
-  asset: { ...result, id, title: 'SAM event', kind: 'event', revision: result.sha256, origin: 'sprite-pipeline' },
-  source: { origin: 'sprite-pipeline' },
-  readBytes: (file) => readFile(path.join(samE2eDir, file.name)),
-}));
-assert.equal(fileCount, 7);
-await writeFile(samE2eArchivePath, samE2eBytes);
-assert.deepEqual(resolveEventClock(result.stage, result.format).holdTicks, samE2eReceipt.hold_ticks);
-console.log('PASS fresh publish(replay=None), verified SAM measurements and production Forge export');
+let samE2eReceipt = null;
+let samE2eBytes = null;
+if (hasLocalSam) {
+  const output = await run(python, ['-X', 'utf8', 'tests/game-engineering/fresh_event.py', samE2eDir]);
+  samE2eReceipt = JSON.parse(output.trim().split('\n').at(-1));
+  assert.equal(samE2eReceipt.sam_receipt_verified, true);
+  const { result } = samE2eReceipt;
+  const packed = await packAssetArchive([result.assetId], async (id) => ({
+    asset: { ...result, id, title: 'SAM event', kind: 'event', revision: result.sha256, origin: 'sprite-pipeline' },
+    source: { origin: 'sprite-pipeline' },
+    readBytes: (file) => readFile(path.join(samE2eDir, file.name)),
+  }));
+  samE2eBytes = packed.bytes;
+  assert.equal(packed.fileCount, 7);
+  await writeFile(samE2eArchivePath, samE2eBytes);
+  assert.deepEqual(resolveEventClock(result.stage, result.format).holdTicks, samE2eReceipt.hold_ticks);
+  console.log('PASS fresh publish(replay=None), verified SAM measurements and production Forge export');
+} else {
+  const output = await run(python, ['-X', 'utf8', 'tests/game-engineering/fresh_event.py', '--video-only', samE2eDir]);
+  samE2eReceipt = JSON.parse(output.trim().split('\n').at(-1));
+  assert.equal(samE2eReceipt.video_only, true);
+  console.log('SKIP fresh publish(replay=None) real-SAM e2e: local VisualStructure runtime/checkpoint unavailable (set REQUIRE_LOCAL_SAM=1 to require it).');
+}
 
 // Cross-consumer check: same outer 7-file archives validate in JS inspectAssetPackage (incl. real-SAM archive & fractional v1)
 const jsInspectRoot = path.join(dir, 'js-inspect');
@@ -435,14 +454,16 @@ const jsPassV1_7_5 = await inspectAssetPackage(jsInspectRoot, jsManifest, { byte
 assert.equal(jsPassV1_7_5.candidates[0]?.status, 'material');
 const jsPassV1_0_5 = await inspectAssetPackage(jsInspectRoot, jsManifest, { bytes: passV1_0_5.outerBytes, filename: 'pass-event-v1-0_5fps.zip' });
 assert.equal(jsPassV1_0_5.candidates[0]?.status, 'material');
-const jsSamE2e = await inspectAssetPackage(jsInspectRoot, jsManifest, { bytes: samE2eBytes, filename: 'sam-e2e-event.zip' });
-assert.equal(jsSamE2e.candidates[0]?.status, 'material');
-assert.equal(jsSamE2e.candidates[0]?.metadata.format, 'coip-dual-track-v2');
-assert.deepEqual(jsSamE2e.candidates[0]?.metadata.hold_ticks, samE2eReceipt.hold_ticks);
+if (hasLocalSam) {
+  const jsSamE2e = await inspectAssetPackage(jsInspectRoot, jsManifest, { bytes: samE2eBytes, filename: 'sam-e2e-event.zip' });
+  assert.equal(jsSamE2e.candidates[0]?.status, 'material');
+  assert.equal(jsSamE2e.candidates[0]?.metadata.format, 'coip-dual-track-v2');
+  assert.deepEqual(jsSamE2e.candidates[0]?.metadata.hold_ticks, samE2eReceipt.hold_ticks);
+}
 
 // Re-open the exact bytes passed to JS and staging, including each measurement record.
 await run(python, ['-X', 'utf8', 'tests/game-engineering/fresh_event.py', '--verify',
-  passV2.archivePath, fallbackV2.archivePath, samE2eArchivePath]);
+  passV2.archivePath, fallbackV2.archivePath, ...(hasLocalSam ? [samE2eArchivePath] : [])]);
 
 // Stage the exact same outer 7-file archives via stage_assets.py event
 const passEventOut = path.join(dir, 'event-pass-v2');
@@ -456,9 +477,10 @@ await run(python, ['-X', 'utf8', stage, 'event', fallbackV2.archivePath, '--outp
 await run(python, ['-X', 'utf8', stage, 'event', passV1.archivePath, '--output', passV1EventOut, '--resource-root', 'Assets/PassEventV1']);
 await run(python, ['-X', 'utf8', stage, 'event', passV1_7_5.archivePath, '--output', passV1_7_5EventOut, '--resource-root', 'Assets/PassEventV1_7_5']);
 await run(python, ['-X', 'utf8', stage, 'event', passV1_0_5.archivePath, '--output', passV1_0_5EventOut, '--resource-root', 'Assets/PassEventV1_0_5']);
-await run(python, ['-X', 'utf8', stage, 'event', samE2eArchivePath, '--output', samE2eEventOut, '--resource-root', 'Assets/SamE2EEvent']);
+if (hasLocalSam) {
+  await run(python, ['-X', 'utf8', stage, 'event', samE2eArchivePath, '--output', samE2eEventOut, '--resource-root', 'Assets/SamE2EEvent']);
+}
 console.log('PASS outer 7-file event archives validated across Python inspect_delivery, JS inspectAssetPackage, and Python stage_assets.py event');
-const requireGodot = process.env.REQUIRE_GODOT_47 === '1' || process.env.REQUIRE_GODOT_47 === 'true';
 const report = {
   staging: 'passed',
   eventStaging: 'passed',
@@ -467,8 +489,8 @@ const report = {
   eventEngine: 'not-run',
   engineRequired: requireGodot,
   directory: path.relative(root, dir),
-  fixturesOnly: false,
-  realSamSharedArchiveVerified: true,
+  fixturesOnly: !hasLocalSam,
+  realSamSharedArchiveVerified: hasLocalSam,
   replay: null,
   offlineIsolation: {
     envStrategy: 'strict-allowlist',
@@ -478,7 +500,7 @@ const report = {
     isolatedHome: true,
     isolatedSpritePipelineHome: true,
     credentialImportDisabled: true,
-    ...transportAccounting(await readFile(transportLog, 'utf8')),
+    ...transportAccounting(await readFile(transportLog, 'utf8'), { requireWorkerGuard: hasLocalSam }),
     measuredSamTrackingCalls: samE2eReceipt.sam_tracking_calls,
     samReceiptVerified: samE2eReceipt.sam_receipt_verified,
   },
@@ -544,7 +566,7 @@ if (godot) {
 } else {
   console.log('SKIP Godot runtime: set GODOT_47_BIN to a Godot 4.7.x executable. Staging success is not engine validation.');
 }
-Object.assign(report.offlineIsolation, transportAccounting(await readFile(transportLog, 'utf8')));
+Object.assign(report.offlineIsolation, transportAccounting(await readFile(transportLog, 'utf8'), { requireWorkerGuard: hasLocalSam }));
 console.log(report.offlineIsolation);
 await writeFile(path.join(dir, 'report.json'), JSON.stringify(report, null, 2));
 console.log(`Engineering acceptance: ${path.join(report.directory, 'report.json')}`);

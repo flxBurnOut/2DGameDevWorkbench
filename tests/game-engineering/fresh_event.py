@@ -23,7 +23,7 @@ def pair(i):
     return actor, prop
 
 
-def publish_fixture(root):
+def publish_fixture(root, *, video_only=False):
     assert event_video.offline() and os.environ["FORGE_TEST_ISOLATED"] == "1"
     frames = [pair(i) for i in range(25)]
     merged = [Image.alpha_composite(prop, actor) for actor, prop in frames]
@@ -59,6 +59,9 @@ def publish_fixture(root):
     native = json.loads((root / "coip-video" / (token + ".json")).read_bytes())
     assert native["source"]["sha256"] == hashlib.sha256(clip.read_bytes()).hexdigest()
     assert len(native["frames"]) == len(frames)
+    if video_only:
+        print(json.dumps(dict(video_only=True, sam_tracking_calls=0, sam_receipt_verified=False)))
+        return
     kin = dict(motion="translate", pivot=[16, 21], amount=6, amount_y=0, axis="vertical",
                tip_inset=0, base_on_top=True, attachments=[], effector_box=list(frames[0][0].getbbox()),
                target_box=list(frames[0][1].getbbox()), effector_part="hand", target_part="crate",
@@ -134,5 +137,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--verify":
         for filename in sys.argv[2:]:
             verify_export(Path(filename))
+    elif sys.argv[1] == "--video-only":
+        publish_fixture(Path(sys.argv[2]).resolve(), video_only=True)
     else:
         publish_fixture(Path(sys.argv[1]).resolve())

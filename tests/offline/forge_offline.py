@@ -10,7 +10,7 @@ ROOT = HERE.parents[1]
 ALLOWED = ("PATH", "SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP", "TMP", "TMPDIR",
            "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TERM", "DISPLAY",
            "XDG_RUNTIME_DIR", "WORKBENCH_TEST_RUN", "GODOT_47_BIN", "REQUIRE_GODOT_47",
-           "WORKBENCH_TEST_PYTHON")
+           "REQUIRE_LOCAL_SAM", "WORKBENCH_TEST_PYTHON")
 
 
 def environment(home, source):
@@ -22,7 +22,8 @@ def environment(home, source):
                GRADIO_ANALYTICS_ENABLED="False", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_OFFLINE="1",
                TRANSFORMERS_OFFLINE="1", FORGE_COIP_OFFLINE="1", FORGE_TEST_ISOLATED="1",
                SPRITE_PIPELINE_IMPORT_USER_ASSETS="0", SPRITE_PIPELINE_IMPORT_USER_CREDENTIALS="0",
-               PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1", PYTHONPATH=str(HERE),
+               PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
+               PYTHONPATH=os.pathsep.join((str(HERE), str(ROOT / "Tools" / "SpritePipeline"))),
                PYTEST_ADDOPTS="-p no:cacheprovider",
                NODE_OPTIONS="--import=" + (HERE / "guard.mjs").as_uri(),
                npm_config_offline="true", npm_config_audit="false", npm_config_update_notifier="false")

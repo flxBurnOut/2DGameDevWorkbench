@@ -35,6 +35,7 @@ from .runner import ExperimentRunner, RunStep
 from .sam_bridge import Prompt, SamBridge, split_visible
 from .vlm import TokenHubVLM
 from . import vidu_cli
+from .vidu_export import PlateSeparationError
 from .orientation import FacingConflict, check_phases
 
 
@@ -611,6 +612,10 @@ def main(argv=None) -> int:
             output = demo(root,ledger,args.out,sam=args.sam)
         print(json.dumps(output,ensure_ascii=False,allow_nan=False))
         return 0
+    except PlateSeparationError as exc:
+        print(json.dumps({"error": str(exc), "plate_low_confidence_indices": exc.indices,
+                          "sam_recommended_indices": exc.indices}), file=sys.stderr)
+        return 1
     except FacingConflict as exc:
         print(json.dumps({"error":str(exc),"orientation":exc.report}, ensure_ascii=False), file=sys.stderr)
         return 3

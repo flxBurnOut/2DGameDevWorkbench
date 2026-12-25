@@ -55,9 +55,214 @@ export function objectAt(context, seconds) {
   return { state, frame, image: state.frames[frame], state_started: start };
 }
 
-export function interactionClock(count, fps, seconds) {
-  const time = Math.max(0, Math.min(seconds, count / fps - 1e-8));
-  return { time, frame: Math.floor(time * fps + 1e-9) };
+const V2_CLOCK_FIELDS = ['clock_version', 'base_hz', 'total_ticks', 'hold_ticks', 'frame_durations'];
+
+export function cumulativeTickBoundaries(holdTicks) {
+  if (!Array.isArray(holdTicks) || holdTicks.length === 0) {
+    throw new Error('hold_ticks must be a non-empty array of positive integers');
+  }
+  const boundaries = [0];
+  let acc = 0;
+  for (const ticks of holdTicks) {
+    if (!Number.isInteger(ticks) || ticks <= 0) {
+      throw new Error('hold_ticks entries must be positive integers');
+    }
+    acc += ticks;
+    boundaries.push(acc);
+  }
+  return boundaries;
+}
+
+export function eventClockTiming(count, fps, timing = null) {
+  if (!Number.isInteger(count) || count <= 0) {
+    throw new Error('count must be a positive integer');
+  }
+  if (!timing) {
+    if (!Number.isFinite(fps) || fps <= 0 || fps > 240) {
+      throw new Error('fps must be a positive finite number <= 240');
+    }
+    return {
+      kind: 'v1-uniform',
+      variable: false,
+      clockVersion: 0,
+      baseHz: fps,
+      totalTicks: count,
+      holdTicks: Array.from({ length: count }, () => 1),
+      frameDurations: Array.from({ length: count }, () => 1),
+      boundaries: Array.from({ length: count + 1 }, (_, i) => i),
+      totalDuration: count / fps,
+    };
+  }
+  if (typeof timing !== 'object') {
+    throw new Error('timing must be an object');
+  }
+  const clockVersion = timing.clock_version ?? timing.clockVersion;
+  if (clockVersion !== 1) {
+    throw new Error(`Unsupported or missing clock_version: ${String(clockVersion)}`);
+  }
+  const baseHz = timing.base_hz ?? timing.baseHz;
+  const holdTicks = timing.hold_ticks ?? timing.holdTicks;
+  const frameDurations = timing.frame_durations ?? timing.frameDurations;
+  const totalTicksDeclared = timing.total_ticks ?? timing.totalTicks;
+  if (baseHz !== 24) {
+    throw new Error(`base_hz must be canonical 24 Hz, got ${String(baseHz)}`);
+  }
+  if (fps !== baseHz) {
+    throw new Error(`fps (${String(fps)}) must equal base_hz (${baseHz}) for coip-dual-track-v2`);
+  }
+  if (!Array.isArray(holdTicks) || holdTicks.length !== count) {
+    throw new Error('hold_ticks length must match frame count');
+  }
+  const boundaries = cumulativeTickBoundaries(holdTicks);
+  const totalTicks = boundaries[boundaries.length - 1];
+  if (totalTicksDeclared !== 24 && totalTicksDeclared !== 48) {
+    throw new Error(`total_ticks must be 24 or 48, got ${String(totalTicksDeclared)}`);
+  }
+  if (totalTicksDeclared !== totalTicks) {
+    throw new Error('total_ticks must equal sum(hold_ticks)');
+  }
+  if (
+    !Array.isArray(frameDurations) ||
+    frameDurations.length !== count ||
+    frameDurations.some((value, i) => !Number.isInteger(value) || value !== holdTicks[i])
+  ) {
+    throw new Error('frame_durations must match positive integer hold_ticks');
+  }
+  return {
+    kind: 'v2-variable-hold',
+    variable: true,
+    clockVersion: 1,
+    baseHz,
+    totalTicks,
+    holdTicks: [...holdTicks],
+    frameDurations: [...frameDurations],
+    boundaries,
+    totalDuration: totalTicks / baseHz,
+  };
+}
+
+export function resolveEventClock(stage, format = null) {
+  if (!stage || typeof stage !== 'object') {
+    throw new Error('stage must be an object');
+  }
+  const count = Array.isArray(stage.source_indices) ? stage.source_indices.length : stage.count;
+  const fps = stage.fps;
+  const hasAnyV2Field = V2_CLOCK_FIELDS.some((key) => Object.hasOwn(stage, key) && stage[key] !== undefined);
+  const isDeclaredV2 = format === 'coip-dual-track-v2';
+  const isDeclaredV1 = format === 'coip-dual-track-v1';
+  if (format !== null && !isDeclaredV1 && !isDeclaredV2) {
+    throw new Error('Unsupported event format');
+  }
+  if (isDeclaredV1 && hasAnyV2Field) {
+    throw new Error('coip-dual-track-v1 stage must not carry v2 clock fields');
+  }
+  if (isDeclaredV2 || hasAnyV2Field) {
+    return eventClockTiming(count, fps, {
+      clock_version: stage.clock_version,
+      base_hz: stage.base_hz,
+      total_ticks: stage.total_ticks,
+      hold_ticks: stage.hold_ticks,
+      frame_durations: stage.frame_durations,
+    });
+  }
+  return eventClockTiming(count, fps, null);
+}
+
+export function slotStartSeconds(slot, count, fps, timing = null) {
+  const clock = eventClockTiming(count, fps, timing);
+  const clamped = Math.max(0, Math.min(count - 1, Math.trunc(slot)));
+  return clock.boundaries[clamped] / clock.baseHz;
+}
+
+export function interactionClock(count, fps, seconds, timing = null) {
+  if (!timing) {
+    const time = Math.max(0, Math.min(seconds, count / fps - 1e-8));
+    return { time, frame: Math.floor(time * fps + 1e-9) };
+  }
+  const clock = eventClockTiming(count, fps, timing);
+  const time = Math.max(0, Math.min(seconds, clock.totalDuration - 1e-8));
+  const tick = time * clock.baseHz + 1e-9;
+  let frame = count - 1;
+  for (let i = 0; i < count; i++) {
+    if (tick < clock.boundaries[i + 1]) {
+      frame = i;
+      break;
+    }
+  }
+  return {
+    time,
+    frame,
+    tick: Math.min(clock.totalTicks - 1, Math.floor(tick)),
+    totalDuration: clock.totalDuration,
+    boundaries: clock.boundaries,
+  };
+}
+
+export function createPlaybackClockController(clockSpec) {
+  const count = clockSpec.holdTicks.length;
+  const timing = clockSpec.variable
+    ? {
+        clock_version: clockSpec.clockVersion,
+        base_hz: clockSpec.baseHz,
+        total_ticks: clockSpec.totalTicks,
+        hold_ticks: clockSpec.holdTicks,
+        frame_durations: clockSpec.frameDurations,
+      }
+    : null;
+  let elapsedSeconds = 0;
+  let frame = 0;
+  let playing = true;
+  let resumedAtMs = null;
+  let retainedSeconds = 0;
+
+  function sample(nowMs) {
+    resumedAtMs ??= nowMs;
+    const seconds = retainedSeconds + Math.max(0, nowMs - resumedAtMs) / 1000;
+    const duration = clockSpec.totalDuration;
+    const wrapped = seconds % duration;
+    const tolerance = Math.max(1e-12, Number.EPSILON * seconds * 4);
+    elapsedSeconds = wrapped < tolerance || duration - wrapped < tolerance ? 0 : wrapped;
+    frame = interactionClock(count, clockSpec.baseHz, elapsedSeconds, timing).frame;
+    return { elapsedSeconds, frame, playing };
+  }
+
+  return {
+    snapshot() {
+      return { elapsedSeconds, frame, playing };
+    },
+    advance(nowMs) {
+      if (!playing) return { elapsedSeconds, frame, playing };
+      return sample(nowMs);
+    },
+    pause(nowMs = null) {
+      if (playing && nowMs !== null) sample(nowMs);
+      playing = false;
+      resumedAtMs = null;
+      return { elapsedSeconds, frame, playing };
+    },
+    resume(nowMs = null) {
+      playing = true;
+      retainedSeconds = elapsedSeconds;
+      resumedAtMs = nowMs;
+      return { elapsedSeconds, frame, playing };
+    },
+    seekSlot(slot) {
+      playing = false;
+      resumedAtMs = null;
+      const clamped = Math.max(0, Math.min(count - 1, Math.trunc(slot)));
+      elapsedSeconds = clockSpec.boundaries[clamped] / clockSpec.baseHz;
+      frame = clamped;
+      return { elapsedSeconds, frame, playing };
+    },
+    reset(autoPlay = true) {
+      retainedSeconds = 0;
+      elapsedSeconds = 0;
+      frame = 0;
+      playing = Boolean(autoPlay);
+      resumedAtMs = null;
+      return { elapsedSeconds, frame, playing };
+    },
+  };
 }
 
 export function sampleAt(source, context, seconds) {

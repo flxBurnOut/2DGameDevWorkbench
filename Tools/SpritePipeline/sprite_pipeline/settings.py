@@ -119,7 +119,10 @@ class HarnessSettings:
         # a previously configured API unusable during the transition.
         config_env = _read_dotenv(config_dir / "settings.env")
         portable_env = _read_dotenv(data_root / ".env") if portable_mode else {}
-        legacy_env = _read_dotenv(legacy_root / ".env") if legacy_root else {}
+        # Tests must never read the installed application's fallback secrets.
+        isolated = os.environ.get("FORGE_TEST_ISOLATED") == "1"
+        legacy_env = (_read_dotenv(legacy_root / ".env")
+                      if legacy_root and not (isolated and legacy_root == package_install_root) else {})
         env = {**legacy_env, **portable_env, **config_env}
 
         saved_key: str | None = None

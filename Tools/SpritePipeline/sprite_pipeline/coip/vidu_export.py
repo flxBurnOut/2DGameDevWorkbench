@@ -64,7 +64,15 @@ def _deliver(package, target, data):
             raise LedgerConflict("export destination exists or is unavailable; choose a fresh directory") from None
 
 
-def write_sprite_files(package: Path, png_frames: Iterable[bytes], fps: float, *, priority_colors=()) -> dict:
+def write_sprite_files(
+    package: Path,
+    png_frames: Iterable[bytes],
+    fps: float,
+    *,
+    priority_colors=(),
+    hold_ticks: Iterable[int] | None = None,
+    base_hz: int | None = None,
+) -> dict:
     """Write one playback in a fresh staging directory, with hashes relative to that directory."""
     (package/"frames").mkdir(parents=True)
     files = []
@@ -74,11 +82,24 @@ def write_sprite_files(package: Path, png_frames: Iterable[bytes], fps: float, *
         files.append(path)
     sheet, preview = package/"spritesheet.png", package/"preview.gif"
     build_sprite_sheet(files,sheet,columns=len(files),rows=1,clean_hidden_rgb=False)
-    gif = build_gif(files,preview,fps=fps,priority_colors=priority_colors)
+    gif = build_gif(
+        files,
+        preview,
+        fps=fps,
+        priority_colors=priority_colors,
+        hold_ticks=hold_ticks,
+        base_hz=base_hz,
+    )
     return dict(frames=[FileRef.capture(package,f).model_dump() for f in files],
                 spritesheet=FileRef.capture(package,sheet).model_dump(), preview=FileRef.capture(package,preview).model_dump(),
                 gif_duration_ms=gif["duration_ms"], gif_durations_ms=gif["durations_ms"],
                 gif_total_duration_ms=gif["total_duration_ms"])
+
+
+class PlateSeparationError(ValueError):
+    def __init__(self, indices):
+        self.indices = list(indices)
+        super().__init__(f"plate_low_confidence_indices={self.indices}: supply validated foreground masks before export")
 
 
 def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="uniform", palette=None, masks=None):
@@ -87,6 +108,7 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
             or result.condition_report!=compiled.condition_report or not compiled.backend_variant.startswith("tokenhub-video/vidu-v1/")):
         raise ValueError("a completed Vidu request with matching conditions is required")
     archive = TokenHubVideoBackend(root)
+    archive.validate_plate_archive(root, compiled, require_sprites=True)
     saved_ref = archive.sprite_manifest(compiled)
     saved = SpriteVideo.model_validate_json(saved_ref.read_bytes(root))
     if saved.native_manifest != archive.video_manifest(compiled):
@@ -107,12 +129,17 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
         mask_root = scratch/"masks"
         refs = _masks(root,masks,mask_root,saved.native_manifest) if masks else None
         sprites, frame_root = saved, root
-        if refs is not None or palette is not None or options is not None:
+        # Earlier studio archives could omit the low-confidence flag on adaptive copies.
+        # Re-derive ownership from the verified native frames before exporting them.
+        if saved.plate_contract_sha256 or refs is not None or palette is not None or options is not None:
             derived = archive.copy_from_archive(root,compiled,output=scratch,foreground_masks=refs,mask_root=mask_root,
                                                 palette=palette,postprocess=options)
             sprites, frame_root = SpriteVideo.model_validate_json(derived.read_bytes(scratch)), scratch
         else:
             native.source.verify(root)
+        failed = list(sprites.plate_low_confidence_indices or ())
+        if failed:
+            raise PlateSeparationError(failed)
         package = scratch/"package"
         files = write_sprite_files(package,(ref.read_bytes(frame_root) for ref in sprites.frames),sprites.fps)
         recs = list(sprites.processing.sam_recommended_indices) if sprites.processing else []
@@ -125,9 +152,12 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
                     sam_recommended_indices=recs,palette=list(sprites.palette) if sprites.palette else None,
                     foreground_mask_sha256=[r.sha256 if r else None for r in refs] if refs is not None else None,
                     **files)
+        if sprites.plate_contract_sha256:
+            data["plate_low_confidence_indices"] = failed
         _deliver(package,output,data)
     return {"request_id":key,"directory":str(output),"manifest":str(output/"manifest.json"),"frames":len(sprites.frames),
-            "sprite_sha256":data["sprite_sha256"],"sam_assessed":sprites.processing is not None,"sam_recommended_indices":recs}
+            "sprite_sha256":data["sprite_sha256"],"sam_assessed":sprites.processing is not None,"sam_recommended_indices":recs,
+            **({"plate_low_confidence_indices": failed} if sprites.plate_contract_sha256 else {})}
 
 
 def compare_exports(folders, output):

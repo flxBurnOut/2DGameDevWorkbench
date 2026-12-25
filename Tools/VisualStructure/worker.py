@@ -124,14 +124,43 @@ def segment(job):
         "model_config": MODEL_CONFIG, "parts": records, "device": device,
         "seconds": time.monotonic() - start,
         **telemetry(torch, device, requested),
-        "paid_calls": 0, "source_unchanged": True, "semantics_origin": job["semantics_origin"],
+        **transport_receipt(), "source_unchanged": True, "semantics_origin": job["semantics_origin"],
         "limitations": ["Mask scores are not accuracy", "Occluded pixels are not reconstructed", "Masks do not authorize image editing"],
     }
     write_json(output / "receipt.json", receipt)
     return receipt
 
 
+def transport_receipt():
+    # A local inference receipt cannot attest to a parent's provider exchanges.
+    return {"paid_calls": len(_live), "paid_calls_measured": bool(_guarded),
+            "network_egress_attempts": len(_egress)}
+
+
+_live, _egress = [], []
+_guarded = False
+
+
+def _deny_network(event, args):
+    global _guarded
+    if event == "forge.transport" and args[0] == "worker_guard":
+        _guarded = True
+        return
+    if event == "forge.transport" and args[0] == "live":
+        _live.append(event)
+    elif event in ("socket.connect", "socket.sendto") and isinstance(args[-1], tuple):
+        _egress.append(event)
+    else:
+        return
+    raise PermissionError("SAM workers may only use local resources")
+
+
 def main():
+    import sys
+    sys.addaudithook(_deny_network)
+    sys.audit("forge.transport", "worker_guard")
+    if not _guarded:
+        raise RuntimeError("missing SAM network audit hook")
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("doctor", "segment", "track"))
     parser.add_argument("--job")
@@ -142,7 +171,7 @@ def main():
         job = json.loads(Path(args.job).read_text(encoding="utf-8"))
         if args.operation == "track":
             from tracking import track
-            result = track(job)
+            result = track(job, get_transport_receipt=transport_receipt)
         else:
             result = segment(job)
     print(json.dumps(result, ensure_ascii=False))

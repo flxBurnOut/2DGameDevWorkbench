@@ -1,3 +1,5 @@
+import type { EventPlayback } from '@/features/interaction-preview/model.mjs';
+
 export type Role = 'actor' | 'prop' | 'terminal' | 'surface_reference';
 export type Point = [number, number];
 export type Box = [number, number, number, number];
@@ -24,6 +26,14 @@ export type EventSpec = {
     reversible?: boolean;
     send_timing?: boolean;
     contact_first?: boolean;
+    interruption?: {
+      fault_budget?: number;
+      hand_error_mpx?: number;
+      gap_error_mpx?: number;
+      answer_error_mpx?: number;
+      physics_hz?: number;
+      max_lag_ms?: number;
+    };
     sampling?: 'uniform' | 'events';
     solver?: 'baseline' | 'joint';
     grip?: 'actor_front' | 'wrapped';
@@ -69,7 +79,9 @@ type ReadyPreview = {
   target_end?: Point | null;
   target_fixed?: boolean;
   orientation?: { status: string; wording?: string };
-  constraints?: Record<string, unknown>;
+  constraints?: Record<string, unknown> & {
+    interruption?: { references_ready: boolean; reason?: string };
+  };
   contact: {
     distance_px: number | null;
     closest_pair: [Point, Point] | null;
@@ -224,23 +236,22 @@ export type EventData = {
     conditions: unknown;
     orientation?: unknown;
   };
-  result?: {
+  result?: EventPlayback<{
+    size: Point;
+    actor_delta: Point;
+    source_indices: number[];
+    pts_seconds: number[];
+  }> & {
     assetId: string;
     verdict: 'PASS_DUAL_TRACK' | 'FALLBACK_MERGED';
     dual_tracks_playable?: boolean;
     reasons: string[];
     sha256: string;
     source: string;
-    stage: {
-      fps: number;
-      size: Point;
-      actor_delta: Point;
-      source_indices: number[];
-      pts_seconds: number[];
-    };
   };
 };
 export type Media = {
+  reading_frames?: Record<string, string>;
   tracks: { actor?: string[]; prop?: string[]; merged: string[] };
   comparators?: { raw_observed?: string[] };
   merged_source?:
@@ -266,11 +277,54 @@ export type Media = {
       };
     };
     interaction_quality?: {
+      interruption?: InterruptionReport;
       source_review?: {
         warnings?: { code: string; frames: number[]; selected: number[] }[];
       };
     };
   };
+};
+export type SwitchPlan = {
+  issue_slot: number | null;
+  indices: number[];
+  physics_tick: number | null;
+  worst_lag_ms: string;
+  peak_jump_mpx: number;
+};
+export type Reading<T> = {
+  frame: number;
+  comparator: '>=';
+  cut_mpx: number;
+  strict_error_mpx: number;
+  no: T;
+  yes: T;
+};
+export type InterruptionReport = {
+  status: 'experimental';
+  mode: 'shadow';
+  applied_to_measured_tracks: false;
+  applied_to_playback: false;
+  source_indices: number[];
+  decision: 'yes' | 'no' | 'maybe' | 'conflict' | 'unavailable';
+  reason?: string;
+  threshold_mpx?: number;
+  native_range?: [number | null, number | null];
+  slot_range?: [number | null, number | null];
+  prefix_mpx?: [number, number][];
+  witnesses?: Partial<Record<'slot' | 'event', {
+    through: number; lower_mpx: number; upper_mpx: number;
+  }>>;
+  witness_status?: string;
+  missing_hand_frames?: number[];
+  missing_gap_frames?: number[];
+  sampling_needs_review?: boolean;
+  slot_question?: Reading<{ slot: number | null }> | null;
+  replay?: { evidence: { position_mpx: number[] }; policy: { physics_hz: number; max_lag_ms: number; hand_error_mpx: number;
+    fault_budget: number; gap_error_mpx: number; answer_error_mpx: number } };
+  synchronization:
+    | { action: 'direct'; plan: SwitchPlan }
+    | { action: 'ask'; question: Reading<SwitchPlan> }
+    | { action: 'review'; reason: string };
 };
 // A rejected proposal alone says nothing about the track that was shipped.
 export function propTrackReview(result: NonNullable<EventData['result']>, media: Media) {

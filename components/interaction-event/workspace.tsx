@@ -136,6 +136,11 @@ function InitialPair({
         {preview.target_end && <> · 受力点终位 ({preview.target_end.join(', ')})</>}
         {preview.target_fixed && <> · 受力点在固定底座</>}
       </p>
+      {preview.constraints?.interruption?.references_ready === false && (
+        <p className="ev-warning">
+          当前素材或运动不符合中断同步实验条件。请核对浅色手套、红色标记的部件框及向右的单向行程。仍可按原流程制作。
+        </p>
+      )}
       {preview.orientation && (
         <small>
           {preview.orientation.status === 'checked'

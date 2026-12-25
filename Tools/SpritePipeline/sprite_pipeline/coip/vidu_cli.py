@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import sys
 from io import BytesIO
 import json
 from pathlib import Path
@@ -13,8 +15,10 @@ from pydantic import Field, model_serializer
 
 from ..jsonio import inside
 from .backends import DEFAULT_MAX_IMAGE_BYTES, _blob, _publish, _upload_bytes
+from .backends import tokenhub_video
 from .backends.tokenhub_image import _media_host
 from .backends.tokenhub_video import (VIDU, TokenHubVideoBackend, _task, _video_url, read_vidu_response)
+from .conditioning import ConditioningProfile, has_duplicate_cue
 from .contracts import Contract, FileRef, Hash, Id, InteractionEventPlan, Size
 from .ledger import ExperimentLedger, LedgerConflict
 from .orientation import ForceGeometry, check_phases
@@ -31,25 +35,73 @@ def _host(value: str) -> str:
     return host
 
 
+def _requires_research_offline(
+    *,
+    conditioning=None,
+    ground_y=None,
+    interaction: InteractionPolicy | None = None,
+    research_offline: bool = False,
+) -> bool:
+    """Single centralized Route A research classification across prepare() and VideoSession.runner() (CR-H2)."""
+    return bool(
+        research_offline
+        or conditioning is not None
+        or ground_y is not None
+        or (interaction is not None and interaction.sampling == "rd_variable_hold")
+    )
+
+
 class LocalVideoFixture(TokenHubVideoBackend):
     """A file-backed Vidu protocol simulation. Polling works across independent CLI processes."""
     def __init__(self, root, fixture: FileRef, **options):
         self.fixture = fixture
+        self._live_attempts = 0
+        self.call_counts = {"submit": 0, "poll": 0, "download": 0}
+
+        def record(operation):
+            sys.audit("forge.transport", operation)
+            self.call_counts[operation] += 1
         media_host = "coip-fixture.invalid"
 
         def serve(request):
+            # Re-verify fixture bytes on every simulation step so missing/corrupt fixtures cannot survive (CR-H2).
+            fixture.verify(root)
             if request.url.host == media_host:
                 if request.method != "GET" or "authorization" in request.headers:
                     raise ValueError("invalid local fixture download")
+                record("download")
                 return httpx.Response(200, content=fixture.read_bytes(root))
             if request.method == "POST":
+                record("submit")
                 job_id = "local-" + hashlib.sha256(request.content).hexdigest()
                 return httpx.Response(200, json={"task_id":job_id, "state":"created"})
+            record("poll")
             return httpx.Response(200, json={"task_id":request.url.path.rsplit("/",1)[-1], "state":"success",
                                              "video_url":f"https://{media_host}/clip", "cost_usd":0})
 
         super().__init__(root, transport=httpx.MockTransport(serve), api_key="offline-fixture",
                          download_hosts=(media_host,), **options)
+
+    @property
+    def transport(self):
+        return self._transport
+
+    @transport.setter
+    def transport(self, value):
+        if not isinstance(value, httpx.MockTransport):
+            self._live_attempts += 1
+            sys.audit("forge.transport", "live")
+            raise PermissionError("a fixture cannot switch to a live transport")
+        self._transport = value
+
+    def accounting(self) -> dict[str, int | bool | None]:
+        total = self.call_counts["submit"] + self.call_counts["poll"] + self.call_counts["download"]
+        return {
+            **self.call_counts,
+            "total_mock_calls": total,
+            "paid_calls_measured": total > 0 and isinstance(self.transport, httpx.MockTransport),
+            "paid_calls": self._live_attempts if total or self._live_attempts else None,
+        }
 
     @property
     def variant(self):
@@ -71,12 +123,18 @@ class VideoSession(Contract):
     motion_program: FileRef | None = None
 
     interaction: InteractionPolicy | None = None
+    conditioning: ConditioningProfile | None = None
+    ground_y: int | None = Field(default=None, ge=0)
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         fields = handler(self)
         if self.interaction is None:
             fields.pop("interaction", None)
+        if self.conditioning is None:
+            fields.pop("conditioning", None)
+        if self.ground_y is None:
+            fields.pop("ground_y", None)
         return fields
 
     def orientation(self, root, plan):
@@ -86,14 +144,29 @@ class VideoSession(Contract):
     def runner(self, root, ledger, plan, extra_hosts=()):
         options = dict(model=VIDU, duration=self.duration, resolution=self.resolution, audio=self.audio,
                        literal_prompt=plan.spec.prompt if self.literal else None)
+        if _requires_research_offline(
+            conditioning=self.conditioning,
+            ground_y=self.ground_y,
+            interaction=self.interaction,
+        ):
+            if self.conditioning is None or self.conditioning.research_offline is not True or self.mock_video is None:
+                raise ValueError("Route A research options (including rd_variable_hold) require research_offline=True and a local mock_video fixture")
+            self.mock_video.verify(root)
+            options.update(conditioning=self.conditioning, ground_y=self.ground_y, interaction=self.interaction)
         hosts = tuple(_host(v) for v in (*self.download_hosts, *extra_hosts))
         if self.mock_video:
+            self.mock_video.verify(root)
             backend = LocalVideoFixture(root, self.mock_video, **options)
         else:
             backend = TokenHubVideoBackend(root, download_hosts=hosts, **options)
+            if os.getenv("FORGE_TRANSPORT_LOG") and not isinstance(backend.transport, httpx.MockTransport):
+                sys.audit("forge.transport", "live")
+                raise PermissionError("live Vidu selection is forbidden in offline acceptance")
         # The runner already binds plan, seed and backend to its token. Bind optional check-only
         # geometry too, without adding it to a v1 plan or to the provider's prompt.
-        trial_id = self.fingerprint() if self.orientations or self.motion_program or self.interaction else self.id
+        trial_id = (self.fingerprint()
+                    if self.orientations or self.motion_program or self.interaction or self.conditioning or self.ground_y is not None
+                    else self.id)
         return ExperimentRunner(root, ledger, plan, backend, trial_id=trial_id, seed=self.seed,
                                 steps=(RunStep("video", "coupled_merged", "merged"),), max_billable_calls_per_arm=1)
 
@@ -116,26 +189,35 @@ def _png(root, path):
         return _blob(root,data,"png"), im.size, box
 
 
-def _direct_plan(root, args):
+def _direct_plan(root, args, *, canonical_ground: int | None = None, studio_exclusive_ground: bool = False):
     if not args.first or not args.prompt.strip():
         raise ValueError("--prompt needs a nonempty description and --first PNG")
     first, (w,h), (x,y,r,b) = _png(root, _file(root,args.first))
+    max_bottom = b
     frames = 8 if args.frames is None else args.frames
     fps = 8.0 if args.fps is None else args.fps
     keys = [dict(frame=0, merged_image=first)]
     if args.last:
-        last, size, _ = _png(root, _file(root,args.last))
+        last, size, (_, _, _, lb) = _png(root, _file(root,args.last))
         if size != (w,h) or frames < 2:
             raise ValueError("two anchors need the same grid and at least two delivery frames")
+        max_bottom = max(max_bottom, lb)
         keys.append(dict(frame=frames-1, merged_image=last))
     # v1 requires two roles even for a literal composite. Mark them unlocalized; only the original
     # text and merged anchor(s) go on the wire. Synthetic role rectangles are never orientation evidence.
     rect = (x,y,r-x,b-y)
     unknown = dict(name="unspecified in composite", xy=((x+r-1)/2,(y+b-1)/2), source="inferred")
+    # Preserve exact legacy ground_y=b-1 unless studio/research canonical exclusive ground_y is active (CR-M2).
+    if canonical_ground is not None:
+        choreo_ground_y = canonical_ground
+    elif studio_exclusive_ground:
+        choreo_ground_y = min(h, max_bottom)
+    else:
+        choreo_ground_y = b - 1
     return InteractionEventPlan.model_validate(dict(
         spec=dict(event_id=args.id,prompt=args.prompt,actor_image=first,prop_image=first,stage_width=w,stage_height=h,
                   fps=fps,total_frames=frames,interaction_kind="composite"),
-        choreography=dict(stage=dict(width=w,height=h,actor_rect=rect,prop_rect=rect,ground_y=b-1),
+        choreography=dict(stage=dict(width=w,height=h,actor_rect=rect,prop_rect=rect,ground_y=choreo_ground_y),
             actor_effector=unknown,prop_target=unknown,contact_frame=0,keyframe_specs=keys,
             phases=[dict(phase_id="motion",label="Motion",start_frame=0,end_frame=frames,contact_active=True,
                          actor_motion=args.prompt,prop_motion="Unspecified")])))
@@ -221,15 +303,65 @@ def _read_job(root, name):
 
 
 def prepare(root, args, status):
+    # Parse interaction policy BEFORE research classification so rd_variable_hold can never escape (CR-H2).
+    policy = InteractionPolicy.model_validate_json(args.interaction) if getattr(args, "interaction", None) else None
+    raw_cond = getattr(args, "conditioning", None)
+    raw_ground_y = getattr(args, "ground_y", None)
+    research_offline = bool(getattr(args, "research_offline", False))
+    conditioning = None
+    ground_y = None
+    if _requires_research_offline(
+        conditioning=raw_cond,
+        ground_y=raw_ground_y,
+        interaction=policy,
+        research_offline=research_offline,
+    ):
+        if not research_offline or not args.mock_video:
+            raise ValueError("Route A research options (including rd_variable_hold) require --research-offline and a local --mock-video fixture")
+        conditioning = (ConditioningProfile.model_validate_json(raw_cond)
+                        if raw_cond else ConditioningProfile(research_offline=True))
+        if raw_ground_y is not None:
+            if type(raw_ground_y) is not int or raw_ground_y < 0:
+                raise ValueError("ground_y must be a nonnegative integer")
+            ground_y = raw_ground_y
+        if policy is not None and policy.sampling == "rd_variable_hold" and args.duration not in (1, 2):
+            raise ValueError("Route A rd_variable_hold supports only 1s or 2s delivery durations")
+    studio_mode = conditioning is not None and conditioning.background_mode == "neutral_studio"
     if args.plan:
         plan, source_sha = _frozen_plan(root,args)
+        if studio_mode:
+            if ground_y is not None and ground_y != plan.choreography.stage.ground_y:
+                raise ValueError(
+                    f"ground_y ({ground_y}) disagrees with frozen plan choreography ground_y ({plan.choreography.stage.ground_y})"
+                )
+            if ground_y is None:
+                ground_y = plan.choreography.stage.ground_y
     else:
         if args.plan_root or args.motion_program:
             raise ValueError("--plan-root and --motion-program require --plan")
-        plan, source_sha = _direct_plan(root,args), None
-    policy = InteractionPolicy.model_validate_json(args.interaction) if getattr(args, "interaction", None) else None
+        plan, source_sha = _direct_plan(
+            root, args, canonical_ground=ground_y, studio_exclusive_ground=studio_mode,
+        ), None
+        if studio_mode and ground_y is None:
+            ground_y = plan.choreography.stage.ground_y
+    if ground_y is not None and ground_y > plan.spec.stage_height:
+        raise ValueError("ground_y must be an integer within 0..stage_height")
     if policy:
-        plan = policy.apply(plan, literal=args.prompt is not None)
+        if conditioning is not None and policy.send_timing:
+            cue_text = policy.cue()
+            if cue_text and cue_text in plan.spec.prompt:
+                # Prompt was already compiled with the timing cue once; apply choreography without duplicating cue().
+                plan = policy.model_copy(update={"send_timing": False}).apply(plan, literal=args.prompt is not None)
+            else:
+                plan = policy.apply(plan, literal=args.prompt is not None)
+            if has_duplicate_cue(plan.spec.prompt, policy):
+                raise ValueError("interaction timing cue was composed more than once")
+        else:
+            plan = policy.apply(plan, literal=args.prompt is not None)
+    if conditioning is not None and len(plan.spec.prompt) > conditioning.max_prompt_chars:
+        raise ValueError(
+            f"compiled wire prompt length ({len(plan.spec.prompt)} chars) exceeds limit {conditioning.max_prompt_chars}"
+        )
     # MotionProgram serves as geometric evidence; its single-phase drawing prompt is not
     # substituted for the full-event text. A program bound to an unrelated plan is rejected.
     program = _blob(root,_file(root,args.motion_program).read_bytes(),"json") if args.motion_program else None
@@ -237,6 +369,7 @@ def prepare(root, args, status):
     session = VideoSession(id=args.id,plan_sha256=plan.fingerprint(),source_plan_sha256=source_sha,
         literal=args.prompt is not None,orientations=_geometry(args,plan),duration=args.duration,resolution=args.resolution,
         audio=args.audio,seed=args.seed,motion_program=program,mock_video=fixture,interaction=policy,
+        conditioning=conditioning,ground_y=ground_y,
         download_hosts=tuple(_host(v) for v in args.download_host))
     report = session.orientation(root,plan)
     if (root/_record(args.id)).exists() and _read_job(root,args.id)[0]!=session:
@@ -270,8 +403,24 @@ def advance(root, args, status, recover_step):
     step, = runner.preview()
     if step.request_id != record["request_id"] or step.approval_token != record["approval_token"]:
         raise LedgerConflict("operation no longer matches the frozen preview")
+
+    def verify_archive(completed):
+        if step.compiled is None:
+            raise LedgerConflict("missing compiled Vidu approval")
+        tokenhub_video.TokenHubVideoBackend.validate_plate_archive(root, step.compiled, require_sprites=completed)
+
+    def verified_status(**options):
+        result = status(runner, **options)
+        if result["steps"][0]["state"] == "completed" and step.state != "completed":
+            verify_archive(True)
+        return result
+
+    if step.state == "completed" or (args.action == "recover" and step.state in ("reserved", "unknown", "submitted")):
+        verify_archive(step.state == "completed")
     if args.action=="recover":
         result = recover_step(root,ledger,step,step.request_id,args.proof)
+        if result["state"] == "completed" and step.state != "completed":
+            verify_archive(True)
         result["hint"] = "原始回执已核对。使用 vidu poll --id ID 查询原作业。"
         return result
     if args.action=="submit":
@@ -279,15 +428,15 @@ def advance(root, args, status, recover_step):
             raise PermissionError("approval does not match this Vidu preview")
         if step.receipt is None:
             session.orientation(root,plan)
-        out = status(runner, approvals=(args.approve,), poll=False)
+        out = verified_status(approvals=(args.approve,), poll=False)
         if out["steps"][0]["state"]=="submitted":
             out["steps"][0]["hint"] = "使用 vidu poll --id ID 单独查询已受理的作业。"
         elif out["steps"][0]["state"] in ("reserved","unknown"):
             out["steps"][0]["hint"] = "核对原作业。取得原受理凭证后，用 vidu recover --id ID --proof FILE 对账。"
         return out
     if step.state!="submitted":
-        return status(runner,preview=True)
-    out = status(runner)
+        return verified_status(preview=True)
+    out = verified_status()
     row = out["steps"][0]
     if row["state"]=="completed":
         row["hint"] = "使用 vidu export --id ID --out DIR 导出透明精灵。"
@@ -337,6 +486,10 @@ def add_commands(sub):
     p.add_argument("--hinge-edge",nargs=2,type=float,metavar=("X","Y"),
                    help="separate free edge from the receiving part endpoint specified by --to")
     p.add_argument("--cosine-deadzone",type=float,help="ignore radial force near perpendicular (default 0.12)")
+    p.add_argument("--research-offline",action="store_true",
+                   help="explicit offline gate required for Route A research conditioning")
+    p.add_argument("--conditioning",help="versioned JSON Route A offline conditioning profile; requires --research-offline and --mock-video")
+    p.add_argument("--ground-y",type=int,help="canonical exclusive stage ground_y for Route A studio plate conditioning")
     for cmd,desc in (("submit","send one approved POST"),("poll","read the original job once"),
                      ("recover","reconcile an original acknowledgement without a POST")):
         a = action.add_parser(cmd,help=desc)

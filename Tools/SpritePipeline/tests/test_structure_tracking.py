@@ -170,6 +170,7 @@ def test_worker_receipt_uses_elapsed_time_independently_of_frame_start(data,trac
     ticks=iter([10.0,12.5])
     monkeypatch.setattr(tracker_policy,'time',types.SimpleNamespace(monotonic=lambda:next(ticks)))
     receipt=tracker_policy.track(job)
+    assert receipt['paid_calls_measured'] is False  # direct calls bypass the guarded worker process
     assert receipt['seconds']==2.5
     assert len(receipt['frames'])==len(job['frames'])
     assert receipt['paid_calls']==0 and receipt['context_excluded_from_playback']

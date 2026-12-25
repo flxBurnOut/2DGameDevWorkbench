@@ -1,6 +1,7 @@
 import '../helpers/runtime-workspace.mjs';
 import './object-animation.mjs';
 import assert from 'node:assert/strict';
+import { fixtureReconstruction } from '../game-engineering/measurement-fixture.mjs';
 import fs, { mkdtemp, mkdir, readFile, writeFile, rm, readdir, utimes } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -229,13 +230,13 @@ try {
   assert.deepEqual(events, ['waiter acquired']);
 
   // Event package contract with optional raw_observed_comparator
-  const gifBytes = Buffer.from('GIF89a');
+  const gifBytes = await sharp({ create: { width: 16, height: 16, channels: 4, background: '#ab3478' } }).gif().toBuffer();
   const innerZip = new JSZip();
   const roleEntries = {};
   for (const role of ['actor', 'prop', 'merged', 'raw_observed']) {
-    innerZip.file(`${role}/frames/0001.png`, png);
-    innerZip.file(`${role}/spritesheet.png`, png);
-    innerZip.file(`${role}/preview.gif`, gifBytes);
+    innerZip.file(`${role}/frames/0001.png`, png, { createFolders: false });
+    innerZip.file(`${role}/spritesheet.png`, png, { createFolders: false });
+    innerZip.file(`${role}/preview.gif`, gifBytes, { createFolders: false });
     const roleManifest = Buffer.from(JSON.stringify({
       format: 'coip-role-playback-v1',
       role,
@@ -246,12 +247,12 @@ try {
       spritesheet: { path: 'spritesheet.png', sha256: sha(png) },
       preview: { path: 'preview.gif', sha256: sha(gifBytes) },
     }));
-    innerZip.file(`${role}/manifest.json`, roleManifest);
+    innerZip.file(`${role}/manifest.json`, roleManifest, { createFolders: false });
     roleEntries[role] = { path: `${role}/manifest.json`, sha256: sha(roleManifest) };
   }
-  innerZip.file('uncertainty/0001.png', png);
-  innerZip.file('prop-terminal.png', png);
-  innerZip.file('sweep.png', png);
+  innerZip.file('uncertainty/0001.png', png, { createFolders: false });
+  innerZip.file('prop-terminal.png', png, { createFolders: false });
+  innerZip.file('sweep.png', png, { createFolders: false });
   const stageJson = Buffer.from(JSON.stringify({
     size: [16, 16],
     fps: 8,
@@ -366,7 +367,15 @@ try {
       { terminal_requires_actor_restore: false }]) {
     assert.notEqual((await inspectCapabilities({ ...explicit, ...bad }))?.status, 'material');
   }
+  const diagnostic = { version: 1, mode: 'shadow', status: 'experimental', source_indices: [0],
+    applied_to_measured_tracks: false, applied_to_playback: false, synchronization: { action: 'review' } };
+  const withDiagnostic = (fields) => ({ interaction_quality: { applied_to_measured_tracks: false,
+    interruption: { ...diagnostic, ...fields } } });
+  assert.equal((await inspectCapabilities(explicit, withDiagnostic({}))).status, 'material');
   for (const patch of [{ interaction_quality: { applied_to_measured_tracks: true } },
+      withDiagnostic({ source_indices: [2] }), withDiagnostic({ applied_to_playback: true }),
+      withDiagnostic({ synchronization: { action: 'direct' } }),
+      withDiagnostic({ replay: { source_indices: [3] } }),
       { interaction_quality: { applied_to_measured_tracks: false, source_indices: [99] } },
       { kinematic_reconstruction: { applied_to_measured_tracks: false, package_verdict: 'FALLBACK_MERGED' } }]) {
     assert.notEqual((await inspectCapabilities(explicit, patch))?.status, 'material');
@@ -405,5 +414,204 @@ try {
   const inspectedBadKr = await inspect(await zipBytes(badMeasZip), 'bad-kr-event.zip');
   assert.notEqual(inspectedBadKr.candidates[0]?.status, 'material');
 
-  console.log('Package core passed: mixed/legacy archives, missing parameters/media, grouped objects, exact playback, source/Godot wrappers, hash/path/duplicate/link defenses, atomic/idempotent commit, interrupted lock recovery, and event raw_observed_comparator.');
+  // coip-dual-track-v2 validation (2s fixture [4,6,5,8,7,5,6,7] @ 24 Hz, total_ticks=48) + malformed rejections
+  async function buildV2OuterEvent({
+    verdict = 'PASS_DUAL_TRACK',
+    clockVersion = 1,
+    baseHz = 24,
+    totalTicks = 48,
+    holdTicks = [4, 6, 5, 8, 7, 5, 6, 7],
+    frameDurations = [4, 6, 5, 8, 7, 5, 6, 7],
+    stageFps = 24,
+    roleClockOverride = null,
+    roleFormatOverride = null,
+    omitExplicitCapabilities = false,
+    format = 'coip-dual-track-v2',
+    roleFormat = 'coip-role-playback-v2',
+    sourceIndices = null,
+    ptsSeconds = null,
+    measurementPatch = {},
+    mutate = () => {},
+    fakeGif = false,
+    undersizedSheet = false,
+  } = {}) {
+    const count = holdTicks.length;
+    const realSheet = await sharp({ create: { width: 16 * count, height: 16, channels: 4, background: '#00000000' } })
+      .composite(Array.from({ length: count }, (_, i) => ({ input: i % 2 === 0 ? png : frame2, left: i * 16, top: 0 })))
+      .png()
+      .toBuffer();
+    const sheetBytes = undersizedSheet ? png : realSheet;
+    const previewGifBytes = fakeGif ? Buffer.from('GIF89a') : gifBytes;
+    const inner = new JSZip();
+    const roleRefs = {};
+    for (const role of ['actor', 'prop', 'merged']) {
+      const frames = [];
+      for (let i = 0; i < count; i++) {
+        const frameBytes = i % 2 === 0 ? png : frame2;
+        const rel = `frames/${String(i + 1).padStart(4, '0')}.png`;
+        inner.file(`${role}/${rel}`, frameBytes, { createFolders: false });
+        frames.push({ path: rel, sha256: sha(frameBytes) });
+      }
+      inner.file(`${role}/spritesheet.png`, sheetBytes, { createFolders: false });
+      inner.file(`${role}/preview.gif`, previewGifBytes, { createFolders: false });
+      const roleClock = roleClockOverride?.[role] ?? {
+        clock_version: clockVersion,
+        base_hz: baseHz,
+        total_ticks: totalTicks,
+        hold_ticks: holdTicks,
+        frame_durations: frameDurations,
+      };
+      const rm = Buffer.from(JSON.stringify({
+        format: roleFormatOverride?.[role] ?? roleFormat,
+        role,
+        width: 16,
+        height: 16,
+        fps: stageFps,
+        ...(format === 'coip-dual-track-v2' || roleClockOverride?.[role] ? roleClock : {}),
+        frames,
+        spritesheet: { path: 'spritesheet.png', sha256: sha(sheetBytes) },
+        preview: { path: 'preview.gif', sha256: sha(previewGifBytes) },
+      }));
+      inner.file(`${role}/manifest.json`, rm, { createFolders: false });
+      roleRefs[role] = { path: `${role}/manifest.json`, sha256: sha(rm) };
+    }
+    const uncertainty = [];
+    for (let i = 0; i < count; i++) {
+      const rel = `uncertainty/${String(i + 1).padStart(4, '0')}.png`;
+      inner.file(rel, png, { createFolders: false });
+      uncertainty.push({ path: rel, sha256: sha(png) });
+    }
+    inner.file('prop-terminal.png', frame2, { createFolders: false });
+    inner.file('sweep.png', png, { createFolders: false });
+    const stageObj = {
+      size: [16, 16],
+      fps: stageFps,
+      source_indices: sourceIndices ?? Array.from({ length: count }, (_, i) => i * 6),
+      pts_seconds: ptsSeconds ?? Array.from({ length: count }, (_, i) => (i * 6) / 24),
+      actor_origin_start: [0, 0],
+      actor_origin_end: [8, -4],
+      actor_delta: [8, -4],
+      sweep: { path: 'sweep.png', sha256: sha(png) },
+      clock_version: clockVersion,
+      base_hz: baseHz,
+      total_ticks: totalTicks,
+      hold_ticks: holdTicks,
+      frame_durations: frameDurations,
+    };
+    const stageBuf = Buffer.from(JSON.stringify(stageObj));
+    inner.file('stage.json', stageBuf, { createFolders: false });
+    const isPass = verdict === 'PASS_DUAL_TRACK';
+    const manifestObj = {
+      format,
+      verdict,
+      applied_to_measured_tracks: false,
+      merged_source: isPass ? 'recomposited_dual_tracks' : 'purified_merged_fallback',
+      clock_version: clockVersion,
+      base_hz: baseHz,
+      total_ticks: totalTicks,
+      hold_ticks: holdTicks,
+      frame_durations: frameDurations,
+      F_A: roleRefs.actor,
+      F_P: roleRefs.prop,
+      merged_comparator: roleRefs.merged,
+      uncertainty,
+      P_S1: { path: 'prop-terminal.png', sha256: sha(frame2) },
+      S: { path: 'stage.json', sha256: sha(stageBuf) },
+      ...(omitExplicitCapabilities ? {} : {
+        dual_tracks_playable: isPass,
+        actor_track_status: isPass ? 'playable' : 'diagnostic_only',
+        prop_track_status: isPass ? 'playable' : 'diagnostic_only',
+        uncertainty_semantics: 'ownership_audit_only',
+        terminal_requires_actor_restore: true,
+      }),
+    };
+    const kr = fixtureReconstruction(stageObj, verdict);
+    mutate(kr, manifestObj);
+    inner.file('manifest.json', Buffer.from(JSON.stringify(manifestObj)), { createFolders: false });
+    const innerBytes = await zipBytes(inner);
+    const measBuf = Buffer.from(JSON.stringify({
+      applied_to_measured_tracks: false,
+      accounts: { Pre_Calibration: [], Post_L1: [], after_local_repair: [] },
+      reasons: isPass ? [] : ['endpoint silhouette IoU below 0.88'],
+      kinematic_reconstruction: kr,
+      ...measurementPatch,
+    }));
+    const prefix = 'event/v2-event-12345678/';
+    const outerFiles = [
+      ['dual-track.zip', innerBytes, 'package', 'application/zip'],
+      ['preview.gif', previewGifBytes, 'preview', 'image/gif'],
+      ['measurements.json', measBuf, 'measurements', 'application/json'],
+      ['actor-start.png', png, 'anchor', 'image/png'],
+      ['actor-end.png', png, 'anchor', 'image/png'],
+      ['prop-start.png', png, 'anchor', 'image/png'],
+      ['prop-end.png', frame2, 'anchor', 'image/png'],
+    ];
+    const outer = new JSZip();
+    for (const [name, data] of outerFiles) outer.file(prefix + name, data, { createFolders: false });
+    outer.file('forge-assets.json', Buffer.from(JSON.stringify({
+      format: 'forge-asset-archive',
+      version: 1,
+      packageId: 'pkg-event-v2',
+      exportedAt: '2026-12-22T00:00:00Z',
+      entries: [{
+        key: 'event/v2-event-12345678',
+        kind: 'event',
+        title: 'v2-event',
+        files: outerFiles.map(([name, data, fileRole, fileMime]) => ({
+          path: prefix + name,
+          role: fileRole,
+          bytes: data.length,
+          mime: fileMime,
+          sha256: sha(data),
+        })),
+      }],
+    })), { createFolders: false });
+    return (await inspect(await zipBytes(outer), 'v2-event.zip')).candidates[0];
+  }
+
+  const v2Pass = await buildV2OuterEvent();
+  assert.equal(v2Pass.kind, 'event');
+  assert.equal(v2Pass.status, 'material');
+  assert.equal(v2Pass.metadata.format, 'coip-dual-track-v2');
+  assert.equal(v2Pass.metadata.clock_version, 1);
+  assert.equal(v2Pass.metadata.base_hz, 24);
+  assert.equal(v2Pass.metadata.total_ticks, 48);
+  assert.deepEqual(v2Pass.metadata.hold_ticks, [4, 6, 5, 8, 7, 5, 6, 7]);
+  assert.deepEqual(v2Pass.metadata.frame_durations, [4, 6, 5, 8, 7, 5, 6, 7]);
+
+  const v2Fallback = await buildV2OuterEvent({ verdict: 'FALLBACK_MERGED' });
+  assert.equal(v2Fallback.status, 'material');
+  assert.equal(v2Fallback.metadata.verdict, 'FALLBACK_MERGED');
+  assert.equal(v2Fallback.metadata.dual_tracks_playable, false);
+
+  for (const { label, opts } of [
+    { label: 'missing merged_source', opts: { mutate: (_, m) => { delete m.merged_source; } } },
+    { label: 'legacy merged_source', opts: { mutate: (_, m) => { m.merged_source = 'legacy_observed_foreground'; } } },
+    { label: 'wrong branch', opts: { mutate: (kr) => { kr.merged_source = 'purified_merged_fallback'; } } },
+    { label: 'nested temporal boundaries', opts: { mutate: (kr) => { kr.temporal_rd.boundaries_ticks = [0, 48]; } } },
+    { label: 'boolean version', opts: { mutate: (kr) => { kr.temporal_rd.clock_version = true; } } },
+    { label: 'nested sampling indices', opts: { mutate: (kr) => { kr.sampling.indices = [1]; } } },
+    { label: 'nested sampling fps', opts: { mutate: (kr) => { kr.sampling.fps = 8; } } },
+    { label: 'unknown clock_version', opts: { clockVersion: 2 } },
+    { label: 'mismatched frame_durations', opts: { frameDurations: [4, 6, 5, 8, 7, 5, 6, 6] } },
+    { label: 'normalized float frame_durations', opts: { frameDurations: [0.5, 1, 1, 1, 1, 1, 1, 1.5] } },
+    { label: 'wrong total_ticks sum', opts: { totalTicks: 47 } },
+    { label: 'noncanonical total_ticks 36', opts: { totalTicks: 36, holdTicks: [4, 4, 5, 5, 5, 5, 4, 4], frameDurations: [4, 4, 5, 5, 5, 5, 4, 4] } },
+    { label: 'noncanonical base_hz 12 (4s)', opts: { baseHz: 12, stageFps: 12 } },
+    { label: 'mixed coip-role-playback-v1 inside v2', opts: { roleFormatOverride: { actor: 'coip-role-playback-v1' } } },
+    { label: 'repeated source_indices in v2', opts: { sourceIndices: [0, 6, 6, 18, 24, 30, 36, 42], ptsSeconds: [0, 0.25, 0.25, 0.75, 1.0, 1.25, 1.5, 1.75] } },
+    { label: 'contradictory measurement hold_ticks', opts: { measurementPatch: { kinematic_reconstruction: { applied_to_measured_tracks: false, sampling: { hold_ticks: [6, 4, 5, 8, 7, 5, 6, 7] } } } } },
+    { label: 'fake 6-byte GIF89a', opts: { fakeGif: true } },
+    { label: 'undersized 1-frame spritesheet', opts: { undersizedSheet: true } },
+    { label: 'non-positive hold_ticks', opts: { holdTicks: [0, 6, 5, 8, 7, 5, 6, 11], frameDurations: [0, 6, 5, 8, 7, 5, 6, 11] } },
+    { label: 'stage fps != base_hz', opts: { stageFps: 8 } },
+    { label: 'missing explicit capabilities in v2', opts: { omitExplicitCapabilities: true } },
+    { label: 'role track clock mismatch', opts: { roleClockOverride: { prop: { clock_version: 1, base_hz: 24, total_ticks: 48, hold_ticks: [6, 4, 5, 8, 7, 5, 6, 7], frame_durations: [6, 4, 5, 8, 7, 5, 6, 7] } } } },
+    { label: 'v1 mixing v2 clock fields rejected', opts: { format: 'coip-dual-track-v1', roleFormat: 'coip-role-playback-v1' } },
+  ]) {
+    const bad = await buildV2OuterEvent(opts);
+    assert.notEqual(bad?.status, 'material', `expected rejection for: ${label}`);
+  }
+
+  console.log('Package core passed: mixed/legacy archives, missing parameters/media, grouped objects, exact playback, source/Godot wrappers, hash/path/duplicate/link defenses, atomic/idempotent commit, interrupted lock recovery, event raw_observed_comparator, and coip-dual-track-v2 validation.');
 } finally { await rm(root, { recursive: true, force: true }); }

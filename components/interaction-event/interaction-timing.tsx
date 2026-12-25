@@ -191,6 +191,58 @@ export function InteractionTiming({
             <label>
               <input
                 type="checkbox"
+                checked={!!draft.interaction.interruption}
+                onChange={(e) =>
+                  edit({
+                    interaction: {
+                      ...draft.interaction!,
+                      interruption: e.target.checked ? {} : undefined,
+                    },
+                  })
+                }
+              />
+              中断时的开关同步诊断（实验）
+            </label>
+            {draft.interaction.interruption && (
+              <div className="ev-switch-settings">
+                <small>
+                  适用于 1 秒单向动作，需分别框选浅色手套和向右移动的红色标记。
+                  以共同位移达到一半行程为假设开关点。仅供作者复核，保留原播放和交付。
+                </small>
+                {(draft.motion === 'in_place' || draft.interaction.reversible) && (
+                  <small>当前动作不符合单向移动条件，将跳过诊断。</small>
+                )}
+                {([
+                  ['physics_hz', '物理更新频率（Hz）', 60, 8, 1000, 1],
+                  ['max_lag_ms', '开关最晚延迟（毫秒）', 125, 0, 1000, 1],
+                  ['fault_budget', '允许冲突的原帧数', 1, 0, 2, 1],
+                  ['hand_error_mpx', '手部位置误差（px）', 1000, 0, 100, 1000],
+                  ['gap_error_mpx', '间距误差（px）', 0, 0, 100, 1000],
+                  ['answer_error_mpx', '人工读数误差（px）', 0, 0, 100, 1000],
+                ] as const).map(([key, title, fallback, min, max, unit]) => (
+                  <label key={key}>
+                    {title}
+                    <input
+                      type="number"
+                      min={min}
+                      max={max}
+                      step={1 / unit}
+                      value={(draft.interaction!.interruption![key] ?? fallback) / unit}
+                      onChange={(e) => {
+                        const interaction = draft.interaction!;
+                        const value = e.target.value === '' ? undefined : Math.round(Number(e.target.value) * unit);
+                        edit({ interaction: { ...interaction, interruption: {
+                          ...interaction.interruption, [key]: value,
+                        } } });
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+            <label>
+              <input
+                type="checkbox"
                 checked={draft.interaction.grip === 'wrapped'}
                 onChange={(e) =>
                   edit({

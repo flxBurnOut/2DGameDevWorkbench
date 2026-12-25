@@ -19,6 +19,7 @@ from ..jsonio import inside, read_json, sha256_file
 from . import prop_kinematics as motion
 from .gates import check_contact, palette
 from .interaction_policy import InteractionPolicy
+from .interruption.markers import preview as interruption_preview
 from .orientation import ForceGeometry, check_wording
 from .prompt_compiler import Primitive
 from .stage_ops import compose_stage, merge_layers, place_on_canvas, visible_mask
@@ -458,7 +459,8 @@ def stage_images(refs: References, spec: EventSpec):
         attachments=sorted(spec.attachments) if spec.attachments else [],
     )
     if spec.interaction:
-        spec.interaction.slots(8)
+        if spec.interaction.sampling != "rd_variable_hold":
+            spec.interaction.slots(8)
         kinematics.update(interaction=spec.interaction.model_dump(mode="json"),
                           effector_box=list(effector.getbbox()), target_box=list(prop_masks["target"].getbbox()),
                           effector_part=spec.actor.part, target_part=spec.prop.part)
@@ -508,6 +510,9 @@ def stage_preview(refs, spec):
                 contact_timing=spec.interaction.model_dump(mode="json"),
                 prompt="intent_with_timing" if spec.interaction.send_timing else "literal_intent",
                 timing_cue=spec.interaction.cue(), native_trajectory_control=False)
+            if spec.interaction.interruption is not None:
+                data["constraints"]["interruption"] = interruption_preview(
+                    images["actor-start"], images["prop-start"], data["kinematics"])
             if spec.interaction.contact_first:
                 data["constraints"]["contact_order"] = dict(
                     sequence=["approach", "contact", "response"],
@@ -524,3 +529,67 @@ def stage_preview(refs, spec):
             "clip", "ground", "exceed", "clearance", "width", "bounds", "canvas", "outside")) else "INVALID"
         return None, dict(valid=False, code=code, message=msg)
     return images, dict(valid=True, **data, start=png(images["merged-start"]), end=png(images["merged-end"]))
+
+
+def canonical_ground_y(preview_or_ground, height: int) -> int:
+    """Return the unified exclusive ground_y coordinate in [0, height]."""
+    value = preview_or_ground["ground"] if isinstance(preview_or_ground, dict) else preview_or_ground
+    if type(value) is not int or not 0 <= value <= height:
+        raise ValueError(f"canonical ground_y ({value!r}) must be an integer in 0..{height}")
+    return value
+
+
+def stage_research_preview(refs: References, request):
+    """Offline/research-only stage preview with unified Template T prompt and frozen studio plate."""
+    from .conditioning import (RouteAResearchConditioningRequest, build_studio_plate_contract,
+                               compile_conditioning_prompt)
+
+    if not isinstance(request, RouteAResearchConditioningRequest):
+        request = RouteAResearchConditioningRequest.model_validate(request)
+    if request.research_offline is not True:
+        raise ValueError("Route A research preview requires research_offline=True")
+    opts = request.conditioning
+    spec = request.spec
+    if opts.ground_y is not None:
+        # Resolve canonical exclusive ground_y BEFORE stage placement (CR-M2).
+        canonical_ground_y(opts.ground_y, spec.size[1])
+        spec = spec.model_copy(update={"ground": opts.ground_y})
+    images, preview = stage_preview(refs, spec)
+    if not preview.get("valid") or not images:
+        return images, preview
+    ground_y = canonical_ground_y(preview["ground"], spec.size[1])
+    pair = preview["contact"]["closest_pair"]
+    target = tuple(pair[1]) if pair else None
+    compiled_prompt = compile_conditioning_prompt(
+        spec.intent,
+        spec.motion,
+        template=opts.prompt_template,
+        interaction=spec.interaction,
+        pivot=preview["pivot"],
+        axis=spec.axis,
+        amount=spec.amount,
+        target=target,
+        target_end=preview.get("target_end"),
+        max_chars=opts.max_prompt_chars,
+    )
+    plate_contract = None
+    if opts.background_mode == "neutral_studio":
+        plate_contract, _, _, _ = build_studio_plate_contract(
+            [images["merged-start"], images["merged-end"]],
+            ground_y=ground_y,
+            allow_palette_fallback=opts.allow_palette_fallback,
+            drift_bound=opts.drift_bound,
+            horizon_shift_px=opts.horizon_shift_px,
+            min_confidence=opts.min_confidence,
+        )
+    enriched = dict(
+        preview,
+        ground=ground_y,
+        research_conditioning=dict(
+            schema_version=request.schema_version,
+            options=opts.model_dump(mode="json"),
+            compiled_prompt=compiled_prompt,
+            plate_contract=plate_contract.model_dump(mode="json") if plate_contract is not None else None,
+        ),
+    )
+    return images, enriched

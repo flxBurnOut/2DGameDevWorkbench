@@ -196,14 +196,19 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
                 raise ValueError("coip-dual-track-v2 pts_seconds 必须严格递增")
             check_schedule(stage, stage, required=("fps",))
             check_schedule(manifest, stage, required=_V2_CLOCK_KEYS)
-        delta = [b-a for a,b in zip(stage["actor_origin_start"], stage["actor_origin_end"], strict=True)]
+        for key in ("actor_origin_start", "actor_origin_end", "actor_delta"):
+            pair = stage.get(key)
+            if not isinstance(pair, list) or len(pair) != 2 or any(type(v) is not int for v in pair):
+                raise ValueError(f"角色舞台坐标 {key} 必须是二维整数数组")
+        delta = [b - a for a, b in zip(stage["actor_origin_start"], stage["actor_origin_end"], strict=True)]
+        if delta != stage["actor_delta"]:
+            raise ValueError("角色位移 actor_delta 与起止坐标之差不符")
         if (len(size) != 2 or min(size) < 1 or max(size) > 1024 or not 1 <= count <= 256
                 or not 0 < stage["fps"] <= 240 or len(pts) != count or sorted(pts) != pts
                 or any(type(i) is not int or i < 0 for i in indices)
                 or any(type(t) not in (float, int) or not 0 <= t < float("inf") for t in pts)
                 or any((a == b) != (t == u) for a,b,t,u in zip(indices,indices[1:],pts,pts[1:]))
-                or sorted(indices) != indices or len(manifest["uncertainty"]) != count
-                or len(delta) != 2 or delta != stage["actor_delta"]):
+                or sorted(indices) != indices or len(manifest["uncertainty"]) != count):
             raise ValueError("共享舞台或时钟无效")
 
         def raster(data):

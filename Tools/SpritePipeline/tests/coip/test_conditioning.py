@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 
@@ -65,6 +66,9 @@ from sprite_pipeline.coip import dual_track as dual
 from sprite_pipeline.coip.ledger import ExperimentLedger, LedgerConflict
 from sprite_pipeline.coip.vidu_export import export_sprites
 from sprite_pipeline.service import SpritePipelineService
+
+
+requires_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg required")
 
 
 @pytest.fixture(autouse=True)
@@ -561,8 +565,7 @@ def test_plate_aware_holes_and_narrow_band_unmix():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
-                    reason="FFmpeg required")
+@requires_ffmpeg
 def test_plate_contract_compile_submit_cached_poll_export_and_joint_tamper(tmp_path, capsys):
     root = tmp_path / "job"
     assets = tmp_path / "assets"
@@ -711,8 +714,7 @@ def test_plate_contract_compile_submit_cached_poll_export_and_joint_tamper(tmp_p
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
-                    reason="FFmpeg required")
+@requires_ffmpeg
 def test_end_to_end_research_prepare_delivery_and_merged_purification(tmp_path, monkeypatch):
     _, ws, draft = _setup_workspace_and_draft(tmp_path)
     policy = InteractionPolicy(version=1, contact=(0.2, 0.8), send_timing=True, contact_first=True)
@@ -881,8 +883,7 @@ def test_end_to_end_research_prepare_delivery_and_merged_purification(tmp_path, 
     upload_path.write_bytes(orig_upload)
 
 
-@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
-                    reason="FFmpeg required")
+@requires_ffmpeg
 def test_split_video_downgrades_displaced_horizon_low_confidence_to_fallback(tmp_path, monkeypatch, capsys):
     """Low plate confidence (displaced horizon) MUST downgrade verdict to FALLBACK_MERGED even with SAM."""
     _, ws, draft = _setup_workspace_and_draft(tmp_path)
@@ -1046,8 +1047,7 @@ def test_cr_h2_rd_variable_hold_requires_research_offline_and_mock_video(tmp_pat
     assert "rd_variable_hold" in err
 
 
-@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
-                    reason="FFmpeg required")
+@requires_ffmpeg
 def test_cr_h2_and_h3_fixture_reverification_accounting_and_fail_closed_delivery(tmp_path):
     """CR-H2/CR-H3: Fixture re-verification on submit/poll, completed CLI poll tamper rejection, and fail-closed split_video."""
     _, ws, draft = _setup_workspace_and_draft(tmp_path)
@@ -1229,8 +1229,7 @@ def test_cr_m3_empty_foreground_collision_zero_horizon_tolerance_and_canvas_dige
     assert res_zero.sufficient_confidence is False
 
 
-@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
-                    reason="FFmpeg required")
+@requires_ffmpeg
 def test_cr_h1_h2_h3_m2_l1_fixture_accounting_runner_guard_joint_tamper_ground_alignment_and_emitted_conditioning(tmp_path):
     """CR-H1/H2/H3/M2/L1: LocalVideoFixture accounting, VideoSession.runner guard, joint tamper, studio ground alignment, emitted canvas conditioning."""
     import os
@@ -1332,8 +1331,7 @@ def test_cr_h1_h2_h3_m2_l1_fixture_accounting_runner_guard_joint_tamper_ground_a
         event_video.execute(root, "poll", "m2-align")
 
 
-@pytest.mark.skipif(not subprocess.run(["which", "ffmpeg"], capture_output=True).returncode == 0,
-                    reason="FFmpeg required")
+@requires_ffmpeg
 def test_cr_h5_scalar_research_local_clip_matches_requested_duration_24hz(tmp_path):
     """CR-H5: Scalar research _local_clip emits 25/49-frame 24Hz clips matching opts.duration (not 8f@8fps)."""
     from sprite_pipeline.coip.backends.tokenhub_video import extract_video_clock

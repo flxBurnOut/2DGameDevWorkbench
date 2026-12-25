@@ -9,6 +9,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -393,8 +394,22 @@ def test_seven_stage_rd_delivery_pass_and_temporal_veto_fallback(tmp_path: Path,
 
 
 # ---------------------------------------------------------------------------
-# 4. Cross-Language coip-dual-track-v2 Round-Trip (Python + Node asset-packages.mjs)
+# 4. coip-dual-track-v2 round-trip through Python, Node and Godot staging
 # ---------------------------------------------------------------------------
+
+
+def _node_test_env(source):
+    # Windows needs SYSTEMROOT to initialize Node. Keep host credentials out.
+    allowed = ("PATH", "SYSTEMROOT", "HOME", "TMPDIR", "LANG", "LC_ALL")
+    env = {key: source[key] for key in allowed if key in source}
+    env["WORKBENCH_TEST_RUN"] = "route-a-p2w-js-check"
+    return env
+
+
+def test_node_env_preserves_windows_systemroot_without_inheriting_credentials():
+    env = _node_test_env({"SYSTEMROOT": r"C:\Windows", "TOKENHUB_API_KEY": "dummy", "NODE_OPTIONS": "--inspect"})
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert "TOKENHUB_API_KEY" not in env and "NODE_OPTIONS" not in env
 
 
 def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejection(tmp_path: Path):
@@ -535,33 +550,36 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
         ("prop-start.png", "reference", "image/png"),
         ("prop-end.png", "reference", "image/png"),
     ]
-    entry_files = []
-    for name, role, mime in outer_files:
-        raw = (outer_dir / name).read_bytes()
-        entry_files.append({
-            "path": f"event/v2-demo/{name}",
-            "role": role,
-            "bytes": len(raw),
-            "mime": mime,
-            "sha256": hashlib.sha256(raw).hexdigest(),
-        })
-    forge_manifest = {
-        "format": "forge-asset-archive",
-        "version": 1,
-        "packageId": "pkg-route-a-v2-roundtrip",
-        "exportedAt": "2026-12-22T00:00:00Z",
-        "entries": [{
-            "key": "event/v2-demo",
-            "kind": "event",
-            "title": "v2-demo",
-            "files": entry_files,
-        }],
-    }
-    outer_zip = tmp_path / "event-v2-outer.zip"
-    with ZipFile(outer_zip, "w", ZIP_DEFLATED) as zf:
-        zf.writestr("forge-assets.json", json.dumps(forge_manifest).encode("utf-8"))
-        for name, _, _ in outer_files:
-            zf.write(outer_dir / name, f"event/v2-demo/{name}")
+
+    def build_outer_zip():
+        entry_files = []
+        for name, role, mime in outer_files:
+            raw = (outer_dir / name).read_bytes()
+            entry_files.append({
+                "path": f"event/v2-demo/{name}",
+                "role": role,
+                "bytes": len(raw),
+                "mime": mime,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            })
+        forge_manifest = {
+            "format": "forge-asset-archive",
+            "version": 1,
+            "packageId": "pkg-route-a-v2-roundtrip",
+            "exportedAt": "2026-12-22T00:00:00Z",
+            "entries": [{
+                "key": "event/v2-demo",
+                "kind": "event",
+                "title": "v2-demo",
+                "files": entry_files,
+            }],
+        }
+        outer_zip = tmp_path / "event-v2-outer.zip"
+        with ZipFile(outer_zip, "w", ZIP_DEFLATED) as zf:
+            zf.writestr("forge-assets.json", json.dumps(forge_manifest).encode("utf-8"))
+            for name, _, _ in outer_files:
+                zf.write(outer_dir / name, f"event/v2-demo/{name}")
+        return outer_zip
 
     js_root = tmp_path / "js_root"
     js_root.mkdir()
@@ -575,46 +593,64 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
         "const cand = res.candidates[0];\n"
         "console.log(JSON.stringify({ kind: cand.kind, status: cand.status, missing: cand.missing, count: res.candidates.length, format: cand.metadata?.format, verdict: cand.metadata?.verdict, hold_ticks: cand.metadata?.hold_ticks, total_ticks: cand.metadata?.total_ticks }));\n"
     )
-    # CR-H1: Strict minimal env allowlist for child Node subprocess (never leak host credentials).
-    node_env = {
-        k: os.environ[k]
-        for k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL")
-        if k in os.environ
-    }
-    node_env["WORKBENCH_TEST_RUN"] = "route-a-p2w-js-check"
-    proc = subprocess.run(
-        ["node", "--input-type=module", "-e", js_script, str(outer_zip), str(js_root)],
-        cwd=repo_root,
-        env=node_env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    )
-    js_out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def inspect_js(outer_zip):
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", js_script, str(outer_zip), str(js_root)],
+            cwd=repo_root,
+            env=_node_test_env(os.environ),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    staging_script = repo_root / ".agents/skills/forge-game-engineering/scripts/stage_assets.py"
+    stage_event = runpy.run_path(str(staging_script))["stage_event"]
+    outer_zip = build_outer_zip()
+    assert stage_event(outer_zip, tmp_path / "valid", "Assets/Event")["eventFormat"] == "coip-dual-track-v2"
+    js_out = inspect_js(outer_zip)
     assert js_out["kind"] == "event"
-    assert js_out["status"] != "incomplete", js_out
+    assert js_out["status"] == "material", js_out
     assert js_out["count"] == 1
     assert js_out["verdict"] == delivery.PASS
 
-    # 3) Tamper rejections in Python inspect_delivery:
-    #    (a) mismatched frame_durations != hold_ticks
-    tampered_zip = tmp_path / "tampered-v2.zip"
-    with ZipFile(zip_path) as zin, ZipFile(tampered_zip, "w", ZIP_DEFLATED) as zout:
-        stage_obj = json.loads(zin.read("stage.json"))
-        stage_obj["frame_durations"] = [1] * 8
-        stage_bytes = json.dumps(stage_obj).encode("utf-8")
-        manifest_obj = json.loads(zin.read("manifest.json"))
-        manifest_obj["S"]["sha256"] = hashlib.sha256(stage_bytes).hexdigest()
-        for item in zin.infolist():
-            if item.filename == "stage.json":
-                zout.writestr(item.filename, stage_bytes)
-            elif item.filename == "manifest.json":
-                zout.writestr(item.filename, json.dumps(manifest_obj).encode("utf-8"))
-            else:
-                zout.writestr(item.filename, zin.read(item.filename))
+    # Rebuild both layers so the validators see the same stage, with valid hashes.
+    def rewrite_stage(**changes):
+        path = outer_dir / "dual-track.zip"
+        with ZipFile(zip_path) as zin, ZipFile(path, "w", ZIP_DEFLATED) as zout:
+            stage_obj = json.loads(zin.read("stage.json"))
+            stage_bytes = json.dumps({**stage_obj, **changes}).encode("utf-8")
+            manifest_obj = json.loads(zin.read("manifest.json"))
+            manifest_obj["S"]["sha256"] = hashlib.sha256(stage_bytes).hexdigest()
+            zout.writestr("stage.json", stage_bytes)
+            zout.writestr("manifest.json", json.dumps(manifest_obj))
+            for name in zin.namelist():
+                if name not in ("stage.json", "manifest.json"):
+                    zout.writestr(name, zin.read(name))
+        return path
+
     with pytest.raises(ValueError, match="变拍停留拍数"):
-        delivery.inspect_delivery(tampered_zip)
+        delivery.inspect_delivery(rewrite_stage(frame_durations=[1] * 8))
+
+    for changes in (
+        dict(actor_origin_start=[1.5, 4], actor_origin_end=[8.5, 4]),
+        dict(actor_origin_start=[1, 4, 0], actor_origin_end=[8, 4, 0]),
+        dict(actor_origin_start=[True, 4]),
+        dict(actor_origin_end=["8", 4]),
+        dict(actor_origin_start={"0": 1, "1": 4}),
+        dict(actor_delta=[7, False]),
+        dict(actor_delta=[7.0, 0]),
+        dict(actor_delta=[6, 0]),
+    ):
+        inner = rewrite_stage(**changes)
+        outer = build_outer_zip()
+        with pytest.raises(ValueError, match="actor_"):
+            stage_event(outer, tmp_path / "invalid", "Assets/Event")
+        assert inspect_js(outer)["status"] == "incomplete", changes
+        with pytest.raises(ValueError, match="角色"):
+            delivery.inspect_delivery(inner)
 
 
 # ---------------------------------------------------------------------------

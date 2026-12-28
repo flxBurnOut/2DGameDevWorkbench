@@ -227,3 +227,61 @@ pause();
 assert.deepEqual(state.slice(1, 3), [4, false]);
 assert.equal(activeClock.snapshot().playing, false);
 console.log('React pause commits the newly sampled slot before the next animation frame.');
+
+// A same-ID "读取原事件" replaces the event snapshot without remounting Playback.
+const requests = [], errors = [], hooks = [];
+let cursor;
+const retryModules = {
+  ...modules,
+  react: {
+    useState(initial) {
+      const slot = cursor++;
+      if (!(slot in hooks)) hooks[slot] = initial;
+      return [hooks[slot], value => { hooks[slot] = value; }];
+    },
+    useRef: current => hooks[cursor++] ??= { current },
+    useMemo: fn => fn(),
+    useEffect(effect, deps) {
+      const slot = cursor++;
+      const prior = hooks[slot];
+      if (prior && deps.every((dep, i) => Object.is(dep, prior.deps[i]))) return;
+      prior?.cleanup?.();
+      hooks[slot] = { deps, cleanup: effect() };
+    },
+  },
+  '@/features/interaction-preview/model.mjs': { resolveEventClock, createPlaybackClockController },
+  './client': {
+    ...modules['./client'],
+    async eventCall({ operation, id }) {
+      requests.push([operation, id]);
+      if (requests.length === 1) throw new Error('temporary failure');
+      return { tracks: {}, measurements: { accounts: {} } };
+    },
+  },
+};
+const retry = {};
+runInNewContext(outputText, {
+  exports: retry, require: name => retryModules[name], AbortController, performance,
+  requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+});
+const delivered = { id: 'same-event', result: {
+  format: 'coip-dual-track-v2', verdict: 'PASS_DUAL_TRACK',
+  stage: { ...v2Stage, pts_seconds: v2Stage.source_indices.map(i => i / 24), size: [16, 16], actor_delta: [0, 0] },
+} };
+const onError = message => errors.push(message);
+async function renderPlayback(event) {
+  cursor = 0;
+  const view = retry.Playback({ event, onError });
+  await new Promise(resolve => setImmediate(resolve));
+  return view;
+}
+await renderPlayback(delivered);
+assert.deepEqual(errors, ['temporary failure']);
+await renderPlayback(delivered);
+assert.equal(requests.length, 1, 'An ordinary rerender must not retry automatically');
+const reopened = structuredClone(delivered);
+await renderPlayback(reopened);
+assert.deepEqual(requests, [['playback', delivered.id], ['playback', delivered.id]]);
+assert.equal((await renderPlayback(reopened)).props.className, 'ev-result');
+assert.equal(requests.length, 2, 'Rendering the loaded media must not fetch it again');
+console.log('Reopening the same event retries failed playback once and renders the recovered media.');

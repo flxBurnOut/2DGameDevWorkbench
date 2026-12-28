@@ -107,6 +107,7 @@ export function Playback({
     }
     controllerRef.current = createPlaybackClockController(clockSpec);
   }, [clockSpec, event.id]);
+  // Reopening the same ID supplies a fresh event snapshot and retries failed media loads.
   useEffect(() => {
     const ctrl = new AbortController();
     void eventCall<Media>({ operation: 'playback', id: event.id }, ctrl.signal)
@@ -126,7 +127,7 @@ export function Playback({
         if (!ctrl.signal.aborted) onError(err.message);
       });
     return () => ctrl.abort();
-  }, [event.id, onError]);
+  }, [event, onError]);
   useEffect(() => {
     const controller = controllerRef.current;
     if (!controller || !media) return;

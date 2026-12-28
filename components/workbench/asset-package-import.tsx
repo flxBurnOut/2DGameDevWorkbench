@@ -161,9 +161,11 @@ export function AssetPackageImport({ onClose, onImported }: { onClose: () => voi
           <h3 className="[overflow-wrap:anywhere]">{inspection.filename}</h3>
           {inspection.candidates.map(candidate => {
             const key = keyFor(inspection.inspectionId, candidate.id), value = choices[key] || {};
+            // An event's frame count describes the delivered tracks. Its preview is one animated GIF.
+            const previewFrames = candidate.kind === 'event' ? 1 : candidate.frameCount || candidate.metadata?.frameCount || 1;
             return <fieldset key={key} disabled={disabled || candidate.status === 'incomplete'} className="border-b border-[var(--wb-line)] py-4">
               <label><input type="checkbox" checked={selected.includes(key)} onChange={event => toggle(key, event.target.checked)} /> {candidate.label} · {kinds[candidate.kind] || candidate.kind} · {statuses[candidate.status]}</label>
-              {candidate.previewUrl && <PackageCandidatePreview key={candidate.previewUrl + String(value.fps) + String(value.loop)} url={candidate.previewUrl} frames={candidate.frameCount || candidate.metadata?.frameCount || 1} fps={value.fps} loop={value.loop} durations={candidate.metadata?.frameDurations} />}
+              {candidate.previewUrl && <PackageCandidatePreview key={candidate.previewUrl + String(value.fps) + String(value.loop)} url={candidate.previewUrl} frames={previewFrames} fps={value.fps} loop={value.loop} durations={candidate.metadata?.frameDurations} />}
               <p>{candidate.recoverable.join('；')}</p>
               {candidate.duplicate && <p>{candidate.duplicate.exact ? '相同素材已存在，将复用已有资产。' : '同来源存在不同内容，将保留原件并创建副本。'}</p>}
               {[...candidate.warnings, ...candidate.missing].map((message, i) => <p key={i} className="wb-muted">{message}</p>)}

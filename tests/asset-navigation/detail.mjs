@@ -87,3 +87,42 @@ assert.ok(projectLink, 'Existing project import remains available');
 assert.equal(new URL(projectLink.props.href, 'http://localhost:3000').searchParams.get('importPurpose'), 'interactable');
 assert.throws(() => imports.importLink('reference-art', 'image', 'character:fixture'), /不支持的导入目标/, 'The manifest capability itself is unchanged');
 console.log('Asset details: PNG/JPEG/WebP/GIF character rendering, supported appearance/project imports, GIF preview/download and original tool links passed with the real import module and manifest.');
+
+// Render the import dialog and its preview with the choices populated by inspection.
+const dialogCode = await compile('../../components/workbench/asset-package-import.tsx');
+const selection = load(await compile('../../lib/workbench/asset-package-selection.ts'), {});
+function renderImportPreview(kind, metadata) {
+  const previewUrl = '/api/workbench/assets/packages/preview?inspectionId=test&candidateId=one';
+  const candidate = { id: 'one', kind, metadata, previewUrl, requiredParameters: [], recoverable: [], warnings: [], missing: [] };
+  const choices = { [selection.packageSelectionKey('test', 'one')]: { fps: metadata.fps } };
+  const values = [[{ inspectionId: 'test', candidates: [candidate] }], choices, []];
+  const images = [], timers = [];
+  function render(type, props) {
+    if (typeof type === 'function') return type(props);
+    if (type === 'img') images.push(props.src);
+    return jsx(type, props);
+  }
+  const { AssetPackageImport } = load(dialogCode, {
+    react: {
+      useState: initial => [values.length ? values.shift() : initial, () => {}],
+      useRef: current => ({ current }),
+      useEffect: effect => effect(),
+    },
+    'react/jsx-runtime': { jsx: render, jsxs: render },
+    '@/lib/workbench/asset-package-selection': selection,
+    '@/components/ui/native-select': {},
+    '@/components/ui/dialog': {},
+    '@/lib/workbench/editor-session': {},
+  }, { setTimeout: (_, delay) => timers.push(delay) });
+  AssetPackageImport({});
+  return { previewUrl, images, timers };
+}
+for (const fps of [8, 24]) {
+  const preview = renderImportPreview('event', { frameCount: 8, fps });
+  assert.deepEqual(preview.images, [preview.previewUrl], 'An event has one animated GIF, including variable-hold packages');
+  assert.deepEqual(preview.timers, [], 'Never request subsequent frames of the GIF');
+}
+const sequence = renderImportPreview('animation', { frameCount: 8, fps: 8, frameDurations: [2] });
+assert.deepEqual(sequence.images, [sequence.previewUrl + '&frame=0']);
+assert.deepEqual(sequence.timers, [250], 'PNG sequences still advance according to individual frame durations');
+console.log('Import previews use a single GIF for events and timed frame requests for PNG sequences.');

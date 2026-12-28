@@ -37,22 +37,64 @@ export function objectAnchorAt(context,state,id,frame) {
   return sample?.state==='visible'&&sample.point?objectWorldPoint(sample.point,context,state):null;
 }
 
-export function objectAt(context, seconds) {
-  let id = context.initial_state, start = 0;
-  for (const event of context.events) {
-    if (event.time > seconds) break;
-    id = event.to_state;
-    start = event.time;
+// Use a multiplication only to locate the candidate interval. Compare its
+// boundaries in seconds so adjacent representable times stay on their own sides.
+function intervalAt(seconds, estimate, boundary) {
+  const i = Math.max(0, Math.floor(estimate));
+  if (i > 0 && seconds < boundary(i)) return i - 1;
+  return seconds >= boundary(i + 1) ? i + 1 : i;
+}
+
+// An event on another track's frame (e.g. 5/12 s at 10 FPS) starts at a
+// fractional tick. Accept a continued fraction only if it round-trips exactly.
+function offsetTicks(seconds, fps) {
+  let n = 1, d = 0, previousN = 0, previousD = 1;
+  for (let value = seconds * fps; Number.isFinite(value); value = 1 / (value % 1)) {
+    const whole = Math.floor(value);
+    [previousN, n] = [n, previousN + whole * n];
+    [previousD, d] = [d, previousD + whole * d];
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(d)) break;
+    if (n / (d * fps) === seconds) return [n, d];
   }
-  const state = context.object_states.find(s => s.id === id);
-  const duration = state.frames.reduce((sum, f) => sum + f.duration, 0);
-  let tick = Math.max(0, seconds - start) * state.fps;
-  tick = state.loop ? tick % duration : Math.min(tick, duration - 1e-8);
-  let frame = 0;
-  while (frame < state.frames.length - 1 && tick >= state.frames[frame].duration) {
-    tick -= state.frames[frame++].duration;
+  return [seconds * fps, 1];
+}
+
+function objectClock(context, event) {
+  const start = event?.time ?? 0;
+  const state = context.object_states.find(s => s.id === (event?.to_state ?? context.initial_state));
+  // Object holds can be fractional ticks. Accumulate them once in decimal
+  // sub-ticks, and divide only after adding the event offset and full cycles.
+  const [n, d] = offsetTicks(start, state.fps);
+  const scale = 10 ** Math.max(...state.frames.map(f =>
+    Number.isInteger(f.duration) ? 0 : String(f.duration).split('.')[1].length));
+  const rate = state.fps * scale;
+  let cycle = 0;
+  const ends = state.frames.map(f => (cycle += Math.round(f.duration * scale)));
+  function at(ticks) {
+    if (ticks === 0) return start;
+    const numerator = n * scale + ticks * d, denominator = d * scale;
+    // Reduce before scaling FPS: 100 / (100 * 29.97) can differ from 1 / 29.97.
+    if (denominator === 1) return numerator / state.fps;
+    let a = numerator, b = denominator;
+    while (b) [a, b] = [b, a % b];
+    return (numerator / a) / ((denominator / a) * state.fps);
+  }
+  return { state, start, ends, cycle, rate, at };
+}
+
+function sampleObject({ state, start, ends, cycle, rate, at }, seconds) {
+  const round = state.loop ? intervalAt(seconds, (seconds - start) * rate / cycle, n => at(n * cycle)) : 0;
+  let frame = 0, last = ends.length - 1;
+  while (frame < last) {
+    const mid = (frame + last) >> 1;
+    if (seconds < at(round * cycle + ends[mid])) last = mid;
+    else frame = mid + 1;
   }
   return { state, frame, image: state.frames[frame], state_started: start };
+}
+
+export function objectAt(context, seconds) {
+  return sampleObject(objectClock(context, context.events.findLast(e => e.time <= seconds)), seconds);
 }
 
 const V2_CLOCK_FIELDS = ['clock_version', 'base_hz', 'total_ticks', 'hold_ticks', 'frame_durations'];
@@ -175,13 +217,12 @@ export function slotStartSeconds(slot, count, fps, timing = null) {
 }
 
 export function interactionClock(count, fps, seconds, timing = null) {
-  if (!timing) {
-    const time = Math.max(0, Math.min(seconds, count / fps - 1e-8));
-    return { time, frame: Math.floor(time * fps + 1e-9) };
-  }
-  const clock = eventClockTiming(count, fps, timing);
-  const time = Math.max(0, Math.min(seconds, clock.totalDuration - 1e-8));
-  const tick = time * clock.baseHz + 1e-9;
+  const clock = timing ? eventClockTiming(count, fps, timing) : null;
+  const duration = clock?.totalDuration ?? count / fps;
+  // Keep the exclusive clip end on the last frame without erasing a short final interval.
+  const time = Math.max(0, Math.min(seconds, duration - duration * Number.EPSILON / 2));
+  const tick = intervalAt(time, time * fps, i => i / fps);
+  if (!clock) return { time, frame: Math.min(count - 1, tick) };
   let frame = count - 1;
   for (let i = 0; i < count; i++) {
     if (tick < clock.boundaries[i + 1]) {
@@ -192,7 +233,7 @@ export function interactionClock(count, fps, seconds, timing = null) {
   return {
     time,
     frame,
-    tick: Math.min(clock.totalTicks - 1, Math.floor(tick)),
+    tick: Math.min(clock.totalTicks - 1, tick),
     totalDuration: clock.totalDuration,
     boundaries: clock.boundaries,
   };
@@ -266,8 +307,12 @@ export function createPlaybackClockController(clockSpec) {
 }
 
 export function sampleAt(source, context, seconds) {
+  return samplePair(source, seconds, time => objectAt(context, time));
+}
+
+function samplePair(source, seconds, sampleTrack) {
   const {time, frame} = interactionClock(source.frames.length, source.fps, seconds);
-  return { time, actor: source.frames[frame], object: objectAt(context, time) };
+  return { time, actor: source.frames[frame], object: sampleTrack(time) };
 }
 
 export function anchorAt(anchors, id, frame, placement) {
@@ -278,7 +323,7 @@ export function anchorAt(anchors, id, frame, placement) {
   return sample?.state === 'visible' && sample.point ? worldPoint(sample.point, placement) : null;
 }
 
-function boundaries(source, context, window) {
+function boundaries(source, clocks, window) {
   const duration = source.frames.length / source.fps;
   // A zero-width window at the exclusive clip end has no real frame. Do not
   // clamp it backwards and accidentally report the last frame as a contact.
@@ -286,29 +331,35 @@ function boundaries(source, context, window) {
       window.start < 0 || window.end < window.start || window.start >= duration || window.end > duration) return [];
   const points = new Set([window.start, Math.min(window.end, duration)]);
   for (let i = 0; i <= source.frames.length; i++) points.add(i / source.fps);
-  const starts = [{ time: 0, to_state: context.initial_state }, ...context.events];
-  for (let index = 0; index < starts.length; index++) {
-    const start = starts[index], end = Math.min(starts[index + 1]?.time ?? duration, duration);
-    if (start.time >= end) continue;
-    const state = context.object_states.find(s => s.id === start.to_state);
-    const cycle = state.frames.reduce((sum, f) => sum + f.duration / state.fps, 0);
-    points.add(start.time);
-    for (let round = start.time; round < end; round += cycle) {
-      let t = round;
-      for (const frame of state.frames) { t += frame.duration / state.fps; if (t < end) points.add(t); }
+  for (let index = 0; index < clocks.length; index++) {
+    const { start, state, ends, cycle, at } = clocks[index];
+    const end = Math.min(clocks[index + 1]?.start ?? duration, window.end);
+    if (start >= end || end <= window.start) continue;
+    points.add(start);
+    for (let round = 0; at(round * cycle) < end; round++) {
+      for (const offset of ends) {
+        const t = at(round * cycle + offset);
+        if (t >= end || (!state.loop && offset === cycle)) break;
+        points.add(t);
+      }
       if (!state.loop) break;
     }
   }
   const sorted = [...points].filter(t => t >= window.start && t <= window.end && t <= duration).sort((a,b) => a-b);
   // Half-open intervals cover every distinct actor/object frame combination,
   // including a faster object's frames between two actor samples.
-  return window.start === window.end ? [window.start] : sorted.slice(0,-1).map((t,i)=>(t + sorted[i+1])/2);
+  return window.start === window.end ? [window.start] : sorted.slice(0,-1).map((t,i) => {
+    const mid = (t + sorted[i+1]) / 2;
+    return mid < sorted[i+1] ? mid : t;
+  });
 }
 
 export function evaluateInteraction(source, context) {
+  const clocks = [objectClock(context), ...context.events.map(event => objectClock(context, event))];
+  const sampleTrack = time => sampleObject(clocks.findLast(clock => clock.start <= time), time);
   return context.relations.map(relation => {
-    const samples = boundaries(source, context, relation.window).map(seconds => {
-      const sample = sampleAt(source, context, seconds);
+    const samples = boundaries(source, clocks, relation.window).map(seconds => {
+      const sample = samplePair(source, seconds, sampleTrack);
       const a = anchorAt(context.actor_anchors, relation.actor_anchor, sample.actor.index, context.actor);
       const b = objectAnchorAt(context,sample.object.state,relation.object_anchor,sample.object.frame);
       let distance = a && b ? Math.hypot(a.x-b.x,a.y-b.y) : null;

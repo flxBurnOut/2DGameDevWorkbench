@@ -8,7 +8,7 @@ import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import GifImagePlugin, Image, ImageDraw, ImageFont
 
 from ._common import (
     PathLike,
@@ -89,19 +89,24 @@ def build_gif(
     )
     temporary = Path(handle.name)
     handle.close()
-    save_options: dict[str, object] = {
-        "format": "GIF",
-        "save_all": True,
-        "append_images": indexed[1:],
-        "duration": delays,
-        "disposal": 2,
-        "transparency": 255,
-        "optimize": False,
-    }
+    options = {"disposal": 2, "transparency": 255, "optimize": False}
     if loop:
-        save_options["loop"] = 0
+        options["loop"] = 0
     try:
-        indexed[0].save(temporary, **save_options)
+        # With disposal=2 Pillow can write a second GIF header when the next
+        # frame has no foreground. Encode those sequences as full frames using
+        # the same global palette and delays, without inventing visible pixels.
+        if any(frame.getbbox() is None and previous.getbbox() is not None
+               for previous, frame in zip(loaded, loaded[1:])):
+            with temporary.open("wb") as stream:
+                header, _ = GifImagePlugin.getheader(indexed[0], info=options)
+                stream.writelines(header)
+                for frame, delay in zip(indexed, delays, strict=True):
+                    stream.writelines(GifImagePlugin.getdata(frame, duration=delay, **options))
+                stream.write(b";")
+        else:
+            indexed[0].save(temporary, format="GIF", save_all=True, append_images=indexed[1:],
+                            duration=delays, **options)
         os.replace(temporary, target)
     finally:
         if temporary.exists():

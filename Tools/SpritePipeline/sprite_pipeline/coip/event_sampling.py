@@ -9,7 +9,6 @@ from .contact_order import order_risks
 from .interaction_policy import cumulative_tick_boundaries, slot_boundaries_seconds, window_indices
 from .temporal_rd import (
     DEFAULT_BASE_HZ,
-    ExposureSheet,
     RationalClock,
     TemporalRDParams,
     TemporalTimeline,
@@ -17,9 +16,8 @@ from .temporal_rd import (
     build_interval_distortion_tables,
     check_declarative_feasibility,
     evaluate_delivered_frames_against_clip,
-    solve_cap_matched_rd,
-    solve_unconstrained_rd,
-    solve_with_honest_fallback,
+    solve_dual_track_candidate,
+    solve_merged_fallback,
 )
 
 
@@ -155,6 +153,7 @@ def contact_coverage(
     retained = sorted({indices[j] for j in shown})
     status = ("unobservable" if not native else "no_part_evidence" if not witnessed else
               "sampling_loss" if not retained else "partial" if retained != witnessed else "covered")
+    playback = {}
     if hold_ticks is not None:
         hz = float(base_hz if base_hz is not None else fps)
         bounds = cumulative_tick_boundaries(hold_ticks)
@@ -165,6 +164,16 @@ def contact_coverage(
             slot for slot, (a, b) in enumerate(zip(bounds, bounds[1:]))
             if b > w0 and a < w1
         ]
+        # Retime all selected poses independently of native-window retention. A pose
+        # sampled outside the source window can still be held inside the display window.
+        playback["display_contact"] = None
+        if actual is not None and source is not None and w1 > w0:
+            slots = [j for j in planned
+                     if _part_edge(actual, indices[j]) and _part_edge(source, indices[j])]
+            overlap = sum(min(bounds[j + 1], w1) - max(bounds[j], w0) for j in slots)
+            playback["display_contact"] = dict(
+                slots=slots, seconds=overlap / hz, window_fraction=overlap / (w1 - w0),
+            )
         display = [
             dict(slot=j, frame=indices[j], source_seconds=pts[indices[j]],
                  seconds=intervals[j][0], ends=intervals[j][1],
@@ -180,7 +189,7 @@ def contact_coverage(
         ]
     return dict(window=list(window), planned=planned,
                 native=native, witnessed=witnessed, retained=retained, status=status,
-                display=display)
+                display=display, **playback)
 
 
 def collect_v2_frame_risks(
@@ -414,7 +423,7 @@ def sample_branch_rd(
             v2_vetoes=effective_vetoes,
         )
 
-    solved = solve_with_honest_fallback(
+    solved = solve_dual_track_candidate(
         timeline, dist, tick_cost, k=k, m=ticks, base_hz=base_hz, params=rd_params, eligible=timeline.eligible,
     )
 
@@ -443,11 +452,7 @@ def sample_branch_rd(
         if not contact_ok and "missing_required_contact_coverage" not in cand_reasons:
             cand_reasons.append("missing_required_contact_coverage")
 
-    candidate_passed = (
-        bool(solved["dual_track_feasible"])
-        and bool((cand_audit or {}).get("causal_ok"))
-        and contact_ok
-    )
+    candidate_passed = solved["dual_track_feasible"] and contact_ok
 
     rejected_candidate_diagnostics: dict[str, Any] | None = None
     fallback_schedule_audit: dict[str, Any] | None = None
@@ -476,32 +481,14 @@ def sample_branch_rd(
             "candidate_contact_coverage": cand_report,
         }
         merged_ref = fallback_frames_rgba if fallback_frames_rgba is not None else frames_rgba
-        fb_tables = build_interval_distortion_tables(merged_ref, clock, ticks)
+        fb_tables = tables if merged_ref is frames_rgba else build_interval_distortion_tables(merged_ref, clock, ticks)
         fb_dist = fb_tables["pairwise_rgb_l1"]
         fb_tick_cost = fb_tables["tick_rgb_l1"]
 
-        fb_raw = solve_cap_matched_rd(
+        sheet, fallback_mode = solve_merged_fallback(
             timeline, fb_dist, fb_tick_cost, k, ticks, base_hz=base_hz, params=rd_params,
         )
-        fallback_mode = "cap_matched_merged"
-        enforce_caps = True
-        if fb_raw is None:
-            fb_raw = solve_unconstrained_rd(
-                timeline, fb_dist, fb_tick_cost, k, ticks, base_hz=base_hz, params=rd_params,
-            )
-            fallback_mode = "unconstrained_merged"
-            enforce_caps = False
-        if fb_raw is None:
-            raise ValueError("No feasible merged fallback exposure sheet exists")
-
-        sheet = ExposureSheet.from_schedule(
-            source_indices=fb_raw.source_indices,
-            hold_ticks=fb_raw.hold_ticks,
-            pts_seconds=fb_raw.pts_seconds,
-            base_hz=fb_raw.base_hz,
-            objective_cost=fb_raw.objective_cost,
-            mode="merged_fallback",
-        )
+        enforce_caps = fallback_mode != "unconstrained_merged"
         fb_ok, fb_violations = check_declarative_feasibility(
             timeline,
             fb_dist,

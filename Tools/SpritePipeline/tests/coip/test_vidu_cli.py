@@ -351,6 +351,53 @@ def test_filling_missing_anchor_preserves_source_and_reports_derived_plan(tmp_pa
     assert r["orientation"][0]["status"]=="geometry_missing"
 
 
+def test_export_rejects_changed_original_sprite_sampling_and_palette(tmp_path, capsys, clip):
+    inputs(tmp_path)
+    row, = call(tmp_path, capsys, "preview", "--id", "clock", "--first", "0.png",
+                "--prompt", "Move.", "--mock-video", clip, "--frames", "4")["steps"]
+    token = row["approval_token"]
+    call(tmp_path, capsys, "submit", "--id", "clock", "--approve", token)
+    assert call(tmp_path, capsys, "poll", "--id", "clock")["steps"][0]["state"] == "completed"
+    path = tmp_path / "coip-vidu" / token / "sprites.json"
+    original = json.loads(path.read_bytes())
+    assert original["source_indices"] == [0, 1, 3, 4]
+    for change in ({"span": [1, 4]}, {"frames": original["frames"][:-1]}, {"palette": ["#abcdef"]},
+                   {"frames": original["frames"][::-1]},
+                   {"source_indices": [0, 1, 2, 4]}, {"source_indices": [0, 1, 3, 5]}):
+        path.write_text(json.dumps({**original, **change}))
+        error = call(tmp_path, capsys, "export", "--id", "clock", "--out", "output", code=1)
+        assert "sprite" in error["error"] and not (tmp_path / "output").exists()
+
+
+def test_upgrade_resumes_only_byte_identical_legacy_result_before_saved_poll(tmp_path, capsys, clip, monkeypatch):
+    inputs(tmp_path)
+    row, = call(tmp_path, capsys, "preview", "--id", "upgrade", "--first", "0.png",
+                "--prompt", "Move.", "--mock-video", clip)["steps"]
+    token = row["approval_token"]
+    call(tmp_path, capsys, "submit", "--id", "upgrade", "--approve", token)
+    result_path = tmp_path / "coip-results" / f"{token}.json"
+    poll_path = tmp_path / "coip-polls" / f"{token}.json"
+    poll = ("poll", "--id", "upgrade")
+
+    def crash_before_poll(self, compiled, result):
+        legacy = result.model_copy(update={"sprite_manifest": None})
+        result_path.parent.mkdir(exist_ok=True)
+        result_path.write_bytes(legacy.canonical_json().encode())
+        raise OSError("interrupted after writing a pre-upgrade receipt")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TokenHubVideoBackend, "_success", crash_before_poll)
+        assert call(tmp_path, capsys, *poll)["steps"][0]["detail"] == "poll_interrupted"
+    original = result_path.read_bytes()
+    monkeypatch.setattr(TokenHubVideoBackend, "_vidu_clip", lambda *a: pytest.fail("repeated provider call"))
+    result_path.write_bytes(original + b"\n")
+    assert "immutable provider artifact" in call(tmp_path, capsys, *poll, code=1)["error"]
+    assert not poll_path.exists() and result_path.read_bytes() == original + b"\n"
+    result_path.write_bytes(original)
+    assert call(tmp_path, capsys, *poll)["steps"][0]["state"] == "completed"
+    assert poll_path.exists() and result_path.read_bytes() == original
+
+
 def test_saved_sam_manifest_and_original_ack_recovery(tmp_path,capsys,clip,monkeypatch):
     inputs(tmp_path)
     row=call(tmp_path,capsys,"preview","--id","recover","--first","0.png","--prompt","Move.","--mock-video",clip)["steps"][0]

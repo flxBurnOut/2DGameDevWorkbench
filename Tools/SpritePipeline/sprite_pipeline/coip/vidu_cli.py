@@ -407,7 +407,10 @@ def advance(root, args, status, recover_step):
     def verify_archive(completed):
         if step.compiled is None:
             raise LedgerConflict("missing compiled Vidu approval")
-        tokenhub_video.TokenHubVideoBackend.validate_plate_archive(root, step.compiled, require_sprites=completed)
+        if completed:
+            tokenhub_video.TokenHubVideoBackend.read_archive(root, step.compiled)
+        else:
+            tokenhub_video.TokenHubVideoBackend.validate_plate_archive(root, step.compiled, require_sprites=False)
 
     def verified_status(**options):
         result = status(runner, **options)

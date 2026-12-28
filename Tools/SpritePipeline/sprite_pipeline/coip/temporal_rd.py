@@ -23,7 +23,7 @@ Dependencies: stdlib + numpy + PIL + existing V2 COIP modules ONLY (zero V3 impo
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 import itertools
 import json
@@ -703,7 +703,13 @@ def build_pairwise_distortion_matrices(
     frames: np.ndarray | Sequence[Image.Image | np.ndarray],
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute exact symmetric N x N pairwise foreground-union premultiplied RGB L1 and Alpha L1."""
-    premul, alpha_f64, fg = premultiply_rgba(frames)
+    # Pixels transparent in every frame cannot belong to any pair's foreground
+    # union. Compact them out once, preserving raster order and per-pair masks.
+    rgba = _frames_to_rgba_uint8(frames)
+    active = rgba[..., 3].any(axis=0)
+    if not active.all():
+        rgba = np.take(rgba.reshape(len(rgba), 1, -1, 4), np.flatnonzero(active), axis=2)
+    premul, alpha_f64, fg = premultiply_rgba(rgba)
     n = premul.shape[0]
     rgb_dist = np.zeros((n, n), dtype=np.float64)
     alpha_dist = np.zeros((n, n), dtype=np.float64)
@@ -1627,12 +1633,14 @@ class ConstrainedRDProblem:
             raise ValueError(f"expected finite ({self.n}, {self.n}) distances, got {self.distances.shape}")
         self.prefix = np.pad(self.tick_cost.cumsum(axis=1), ((0, 0), (1, 0))).tolist()
 
-        base_elig = timeline.eligible if eligible is None else tuple(bool(v) for v in eligible)
-        if len(base_elig) != self.n:
-            raise ValueError(f"eligible length ({len(base_elig)}) != N ({self.n})")
-        self.base_eligible = base_elig
+        if eligible is not None and len(eligible) != self.n:
+            raise ValueError(f"eligible length ({len(eligible)}) != N ({self.n})")
+        # Caller restrictions may exclude further frames, never undo a V2 veto.
+        self.base_eligible = tuple(
+            safe and (eligible is None or bool(eligible[i])) for i, safe in enumerate(timeline.eligible)
+        )
         forbidden = {int(idx) for idx in extra_ineligible}
-        self.allowed = tuple((not self.health or bool(v)) and i not in forbidden for i, v in enumerate(base_elig))
+        self.allowed = tuple((not self.health or v) and i not in forbidden for i, v in enumerate(self.base_eligible))
         self.blocked = frozenset((int(a), int(b)) for a, b in blocked_transitions)
 
         # Exact rational hold cap and timing coordinates.
@@ -1806,8 +1814,6 @@ class ConstrainedRDProblem:
                 # Allowed only if simultaneously completing and releasing on a confirmed separated frame.
                 if not (final and t.done is not None and j >= t.done and t.release is not None and j >= t.release and sep):
                     return None
-            if t.release is not None and j >= t.release and t.continuous and not (final and t.done is not None and j >= t.done):
-                return None
             if final and t.done is not None and j >= t.done:
                 phase = DONE
 
@@ -1821,6 +1827,10 @@ class ConstrainedRDProblem:
             elif t.continuous and t.contact_first and t.release is not None and j < t.release and not c:
                 return None
 
+        # Even without contact-first ordering, a continuous hold cannot release
+        # while still waiting for motion. Completion on this slot is sufficient.
+        if t.continuous and t.release is not None and j >= t.release and phase != RELEASED:
+            return None
         return phase, timer
 
     def advance(self, phase: int, timer: int, j: int, m: int, d: int) -> tuple[int, int] | None:
@@ -2027,8 +2037,8 @@ def audit_delivered_sheet(
     exp_hz = _require_positive_int(expected_base_hz, "expected_base_hz")
     dist = np.asarray(distances, dtype=np.float64)
     n = timeline.num_frames
-    if dist.shape != (n, n):
-        raise ValueError(f"expected ({n}, {n}) distances matrix, got {dist.shape}")
+    if dist.shape != (n, n) or not np.isfinite(dist).all():
+        raise ValueError(f"expected finite ({n}, {n}) distances matrix, got {dist.shape}")
 
     reasons: list[str] = list(timeline.v2_vetoes) + list(timeline.source_errors)
     transitions: list[tuple[int, int, str]] = []
@@ -2072,6 +2082,8 @@ def audit_delivered_sheet(
             reasons.append("max_hold_exceeded")
         if j < 0 or j >= n:
             continue
+        if sheet.pts_seconds[slot] != float(timeline.clock.pts_seconds[j]):
+            reasons.append("source_pts_mismatch")
         if health and not timeline.eligible[j]:
             reasons.append("ineligible_delivered_slot")
         if slot_valid_flags is not None and not bool(slot_valid_flags[slot]):
@@ -2106,12 +2118,17 @@ def audit_delivered_sheet(
         moved = timeline.is_moved(j)
         terminal = timeline.is_completed(j)
 
+        if timeline.contact_first and touch_at is None and timeline.on is not None and j >= timeline.on:
+            pre_contact = True
+            reasons.append("pre_contact_response")
         if moved and onset_at is None:
             onset_at = m_cur
             if timeline.contact_first:
                 if touch_at is None or (timeline.strict and touch_at == onset_at):
                     pre_contact = True
                     reasons.append("displayed_response_without_prior_touch")
+                if timeline.continuous and timeline.release is not None and j >= timeline.release:
+                    reasons.append("onset_at_or_after_release")
             if timeline.on is None or j < timeline.on:
                 reasons.append("unconfirmed_response")
 
@@ -2198,7 +2215,7 @@ def audit_delivered_sheet(
     }
 
 
-def solve_with_honest_fallback(
+def solve_dual_track_candidate(
     timeline: TemporalTimeline,
     distances: np.ndarray,
     tick_cost: np.ndarray,
@@ -2212,11 +2229,7 @@ def solve_with_honest_fallback(
     extra_ineligible: Sequence[int] = (),
     blocked_transitions: Sequence[tuple[int, int]] = (),
 ) -> dict[str, Any]:
-    """Solve constrained dual-track RD; honestly fall back to merged while preserving all failure reasons.
-
-    Monotonic veto-only semantics: V2 vetoes or causal/audit failures ALWAYS produce
-    `dual_track_feasible=False` with complete preserved failure reasons.
-    """
+    """Solve and audit only the dual candidate. Its pixels may not be the merged reference."""
     problem = ConstrainedRDProblem(
         timeline,
         distances,
@@ -2250,20 +2263,31 @@ def solve_with_honest_fallback(
             slot_valid_flags=tuple(problem.allowed[j] for j in sheet.source_indices),
             blocked_transitions=blocked_transitions,
         )
-        if audit["causal_ok"]:
-            return {
-                "sheet": sheet,
-                "candidate_sheet": sheet,
-                "dual_track_feasible": True,
-                "reasons": [],
-                "audit": audit,
-                "fallback_mode": None,
-            }
         failure_reasons = list(audit["causal_errors"])
     else:
         failure_reasons = list(problem.errors) or ["infeasible_causal_sheet"]
         audit = None
+    return {
+        "candidate_sheet": sheet,
+        "dual_track_feasible": audit is not None and audit["causal_ok"],
+        "reasons": sorted(set(failure_reasons)),
+        "audit": audit,
+    }
 
+
+def solve_merged_fallback(
+    timeline: TemporalTimeline,
+    distances: np.ndarray,
+    tick_cost: np.ndarray,
+    k: int,
+    m: int,
+    *,
+    base_hz: int = DEFAULT_BASE_HZ,
+    params: TemporalRDParams = DEFAULT_TEMPORAL_RD_PARAMS,
+    endpoint_policy: str = "pinned",
+    blocked_transitions: Sequence[tuple[int, int]] = (),
+) -> tuple[ExposureSheet, str]:
+    """Schedule the actual merged reference after rejecting the dual candidate."""
     # Honest fallback: prefer cap-matched merged sheet; if caps themselves make merged infeasible,
     # fall back to unconstrained merged sheet while recording the exact fallback_mode.
     fallback_sheet = solve_cap_matched_rd(
@@ -2293,22 +2317,35 @@ def solve_with_honest_fallback(
     if fallback_sheet is None:
         raise ValueError("No feasible merged fallback exposure sheet exists")
 
-    merged_sheet = ExposureSheet.from_schedule(
-        source_indices=fallback_sheet.source_indices,
-        hold_ticks=fallback_sheet.hold_ticks,
-        pts_seconds=fallback_sheet.pts_seconds,
-        base_hz=fallback_sheet.base_hz,
-        objective_cost=fallback_sheet.objective_cost,
-        mode="merged_fallback",
+    return replace(fallback_sheet, mode="merged_fallback"), fallback_mode
+
+
+def solve_with_honest_fallback(
+    timeline: TemporalTimeline,
+    distances: np.ndarray,
+    tick_cost: np.ndarray,
+    k: int,
+    m: int,
+    *,
+    base_hz: int = DEFAULT_BASE_HZ,
+    params: TemporalRDParams = DEFAULT_TEMPORAL_RD_PARAMS,
+    eligible: Sequence[bool] | None = None,
+    endpoint_policy: str = "pinned",
+    extra_ineligible: Sequence[int] = (),
+    blocked_transitions: Sequence[tuple[int, int]] = (),
+) -> dict[str, Any]:
+    """Solve both branches against a common reference, preserving all dual-track vetoes."""
+    result = solve_dual_track_candidate(
+        timeline, distances, tick_cost, k, m, base_hz=base_hz, params=params, eligible=eligible,
+        endpoint_policy=endpoint_policy, extra_ineligible=extra_ineligible, blocked_transitions=blocked_transitions,
     )
-    return {
-        "sheet": merged_sheet,
-        "candidate_sheet": sheet,
-        "dual_track_feasible": False,
-        "reasons": sorted(set(failure_reasons)),
-        "audit": audit,
-        "fallback_mode": fallback_mode,
-    }
+    sheet, mode = result["candidate_sheet"], None
+    if not result["dual_track_feasible"]:
+        sheet, mode = solve_merged_fallback(
+            timeline, distances, tick_cost, k, m, base_hz=base_hz, params=params,
+            endpoint_policy=endpoint_policy, blocked_transitions=blocked_transitions,
+        )
+    return {**result, "sheet": sheet, "fallback_mode": mode}
 
 
 # ---------------------------------------------------------------------------
@@ -2343,6 +2380,9 @@ def check_declarative_feasibility(
     """
     violations: list[str] = []
     n = timeline.num_frames
+    distances = np.asarray(distances, dtype=np.float64)
+    if distances.shape != (n, n) or not np.isfinite(distances).all():
+        raise ValueError(f"expected finite ({n}, {n}) distances matrix, got {distances.shape}")
     # Strictly reject non-integer / fractional / bool indices or holds without int() coercion (CR-M4).
     if any(not _is_int(v) for v in indices) or any(not _is_int(v) for v in holds):
         return False, ["non_integer_schedule"]
@@ -2366,10 +2406,11 @@ def check_declarative_feasibility(
                 break
 
     # Eligibility / health.
-    base_elig = timeline.eligible if eligible is None else tuple(bool(v) for v in eligible)
+    if eligible is not None and len(eligible) != n:
+        raise ValueError(f"eligible length ({len(eligible)}) != N ({n})")
     forbidden = {int(v) for v in extra_ineligible}
     for j in idx_list:
-        if j in forbidden or (health and not base_elig[j]):
+        if j in forbidden or (health and (not timeline.eligible[j] or (eligible is not None and not eligible[j]))):
             violations.append("ineligible_frame")
             break
 
@@ -2854,6 +2895,8 @@ __all__ = [
     "solve_cap_matched_rd",
     "solve_constrained_rd_dp",
     "solve_constrained_rd_exhaustive",
+    "solve_dual_track_candidate",
+    "solve_merged_fallback",
     "solve_unconstrained_rd",
     "solve_with_honest_fallback",
     "validate_exposure_sheet",

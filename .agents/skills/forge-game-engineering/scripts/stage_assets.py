@@ -44,6 +44,7 @@ else:
         expected = {key: stage[key] for key in _FALLBACK_CLOCK_KEYS}
         expected.update(
             fps=24,
+            pts_seconds=stage["pts_seconds"],
             source_indices=stage["source_indices"],
             indices=stage["source_indices"],
             package_source_indices=stage["source_indices"],
@@ -56,7 +57,8 @@ else:
                 continue
             got = holder.get(key)
             if isinstance(value, list):
-                valid = isinstance(got, list) and all(type(n) is int for n in got)
+                types = (int, float) if key == "pts_seconds" else (int,)
+                valid = isinstance(got, list) and all(type(n) in types for n in got)
             else:
                 valid = type(got) is int or (key == "fps" and type(got) is float)
             if not valid or got != value:
@@ -557,7 +559,8 @@ def _validate_measurements_consistency(score, stage, stage_clock, is_v2, playabl
         if action != "review":
             replay_obj = audit.get("replay")
             if not (
-                action in ("ask", "direct")
+                not is_v2
+                and action in ("ask", "direct")
                 and playable
                 and isinstance(kr, dict)
                 and kr.get("delivered_prop_mode") == "parametric"

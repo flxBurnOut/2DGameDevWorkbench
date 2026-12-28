@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import sharp from 'sharp';
 import { getTaskResult } from '../../lib/workbench/agent-api.mjs';
+import { eventRequest } from '../../lib/workbench/adapters/interaction-event.mjs';
 import { planImageGenerationSize, imageAspectMatches } from '../../lib/workbench/adapters/image-generation-size.mjs';
 
 import {
@@ -18,6 +19,7 @@ import {
 } from '../../lib/workbench/runtime.mjs';
 
 const requests = [];
+let eventReply;
 const generatedFrame = await sharp({
   create: {
     width: 2,
@@ -51,7 +53,8 @@ const server = http.createServer(async (request, response) => {
     // FastAPI rejects duplicate or comma-joined content-type values.
     assert.equal(contentType, 'application/json');
     const state = body.operation === 'poll' ? 'completed' : body.id.startsWith('f') ? 'unknown' : 'submitted';
-    response.end(JSON.stringify({ ok: true, data: { state, id: body.id, revision: 2 } }));
+    const result = state === 'completed' ? { assetId: 'event:' + body.id } : null;
+    response.end(JSON.stringify({ ok: true, data: { state, id: body.id, revision: 2, result, ...eventReply } }));
     return;
   }
   if (request.method === 'POST' && request.url === '/v1/jobs') {
@@ -306,6 +309,40 @@ try {
   assert.equal((await refreshTask(manifest,uncertain.task.id)).task.status,'attention_required');
   assert.deepEqual(requests.filter(r=>r.url==='/v1/interaction-events').map(r=>r.body.operation),
     ['submit','get','poll','submit','get']);
+  const interrupted = await runConnector(manifest, event, { ...submit, id: 'b'.repeat(32) });
+  const beforeRefresh = requests.length;
+  for (const state of ['frozen', 'authorization_required', 'attention_required', 'completed']) {
+    eventReply = { state, result: null };
+    const check = await refreshTask(manifest, interrupted.task.id);
+    assert.equal(check.task.status, 'attention_required', state);
+    assert.equal(check.task.adapter.eventId, interrupted.task.adapter.eventId);
+  }
+  eventReply = { state: 'completed', result: { assetId: 'event:' + interrupted.task.adapter.eventId } };
+  assert.equal((await refreshTask(manifest, interrupted.task.id)).task.status, 'completed');
+  assert.deepEqual(requests.slice(beforeRefresh).map(r => r.body.operation), Array(5).fill('get'));
+  const get = { operation: 'get', id: submit.id };
+  const beforeReads = requests.length;
+  for (const state of ['frozen', 'submitted', 'processing', 'unknown', 'failed', 'attention_required']) {
+    eventReply = { state, result: null };
+    const read = await runConnector(manifest, event, get);
+    assert.equal(read.task.status, 'completed');
+    await refreshTask(manifest, read.task.id);
+  }
+  assert.deepEqual(requests.slice(beforeReads).map(r => r.body.operation), Array(6).fill('get'));
+  eventReply = { state: 'completed', result: { assetId: 'event:' + 'd'.repeat(32) } };
+  const mismatch = await eventRequest(manifest, get);
+  assert.equal(mismatch.state, 'attention_required');
+  assert.equal(mismatch.result, null);
+  const freeze = { operation: 'freeze', id: submit.id, revision: 2, spec: submit.spec };
+  eventReply = { id: 'a'.repeat(32), revision: 3 };
+  await assert.rejects(eventRequest(manifest, freeze), /原始事件或版本/);
+  eventReply = { revision: 2 };
+  await assert.rejects(eventRequest(manifest, freeze), /原始事件或版本/);
+  eventReply = { state: 'frozen', revision: 4 };
+  assert.equal((await eventRequest(manifest, freeze)).revision, 4);
+  for (const operation of ['invalidate', 'poll', 'recover'])
+    await assert.rejects(eventRequest(manifest, { operation, id: submit.id, revision: 2 }), /原始事件或版本/);
+  eventReply = undefined;
 
   assert.throws(() => planImageGenerationSize(0, 100), /无效/);
   assert.throws(() => planImageGenerationSize(400, 100), /3:1/);

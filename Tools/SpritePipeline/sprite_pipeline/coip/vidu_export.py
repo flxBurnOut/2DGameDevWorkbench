@@ -12,7 +12,7 @@ from ..jsonio import inside
 from ..processing.preview import build_gif
 from ..processing.sheet_export import build_sprite_sheet
 from .backends import _blob, _publish
-from .backends.tokenhub_video import SpritePostprocess, SpriteVideo, TokenHubVideoBackend, VideoFrames
+from .backends.tokenhub_video import SpritePostprocess, SpriteVideo, TokenHubVideoBackend
 from .contracts import FileRef
 from .ledger import ExperimentLedger, LedgerConflict
 
@@ -104,20 +104,10 @@ class PlateSeparationError(ValueError):
 
 def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="uniform", palette=None, masks=None):
     compiled, result = ExperimentLedger.read_completed(inside(root,root/"ledger.db"),key)
-    if (compiled.request.request_id!=key or result.request_id!=key or compiled.condition_report.backend_name!="tokenhub_video"
-            or result.condition_report!=compiled.condition_report or not compiled.backend_variant.startswith("tokenhub-video/vidu-v1/")):
+    if compiled.request.request_id != key:
         raise ValueError("a completed Vidu request with matching conditions is required")
-    archive = TokenHubVideoBackend(root)
-    archive.validate_plate_archive(root, compiled, require_sprites=True)
-    saved_ref = archive.sprite_manifest(compiled)
-    saved = SpriteVideo.model_validate_json(saved_ref.read_bytes(root))
-    if saved.native_manifest != archive.video_manifest(compiled):
-        raise LedgerConflict("sprite copy does not reference the registered native video")
-    native = VideoFrames.model_validate_json(saved.native_manifest.read_bytes(root))
-    if native.frames!=result.raw_frames or (native.width,native.height,native.fps)!=(result.width,result.height,result.fps):
-        raise LedgerConflict("native video differs from the completed ledger result")
-    if (saved.width,saved.height,saved.fps) != (compiled.request.target_width,compiled.request.target_height,compiled.request.fps):
-        raise LedgerConflict("sprite delivery grid or clock differs from the registered request")
+    archive = TokenHubVideoBackend.read_archive(root, compiled, result=result)
+    saved_ref, saved, native = archive.sprite_ref, archive.sprites, archive.native
     opt = SpritePostprocess(adaptive_key=adaptive,despill=despill,sampling=sampling)
     options = None if opt==SpritePostprocess() else opt
     output = output.resolve()
@@ -132,8 +122,8 @@ def export_sprites(root, key, output, *, adaptive=False, despill=0., sampling="u
         # Earlier studio archives could omit the low-confidence flag on adaptive copies.
         # Re-derive ownership from the verified native frames before exporting them.
         if saved.plate_contract_sha256 or refs is not None or palette is not None or options is not None:
-            derived = archive.copy_from_archive(root,compiled,output=scratch,foreground_masks=refs,mask_root=mask_root,
-                                                palette=palette,postprocess=options)
+            derived = archive.derive(scratch, foreground_masks=refs, mask_root=mask_root,
+                                     palette=palette, postprocess=options)
             sprites, frame_root = SpriteVideo.model_validate_json(derived.read_bytes(scratch)), scratch
         else:
             native.source.verify(root)

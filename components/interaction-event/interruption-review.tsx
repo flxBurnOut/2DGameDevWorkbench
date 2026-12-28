@@ -83,6 +83,14 @@ function Question({
   );
 }
 
+function completePlan(plan: SwitchPlan | undefined, count: number) {
+  return !!plan && Array.isArray(plan.indices) && plan.indices.length === count &&
+    plan.indices.every(Number.isSafeInteger) && typeof plan.worst_lag_ms === 'string' &&
+    Number.isFinite(plan.peak_jump_mpx) &&
+    (plan.issue_slot === null || (Number.isSafeInteger(plan.issue_slot) &&
+      plan.issue_slot >= 0 && plan.issue_slot < count && Number.isSafeInteger(plan.physics_tick)));
+}
+
 function Plan({ plan, base }: { plan: SwitchPlan; base: number[] }) {
   const [numerator, denominator] = plan.worst_lag_ms.split('/').map(Number);
   const lag = denominator
@@ -190,26 +198,38 @@ export function InterruptionReview({
     report.mode !== 'shadow' ||
     report.applied_to_measured_tracks !== false ||
     report.applied_to_playback !== false ||
-    report.source_indices.length !== order.length ||
+    !Array.isArray(report.source_indices) || report.source_indices.length !== order.length ||
     order.some((x, i) => x !== report.source_indices[i])
   ) {
     return <p className="ev-warning">诊断与当前交付不一致，请重新核对。</p>;
   }
   const sync = report.synchronization;
+  const prefix = report.prefix_mpx;
+  const question = report.slot_question;
+  if (
+    !sync ||
+    (sync.action === 'direct' && !completePlan(sync.plan, order.length)) ||
+    (sync.action === 'ask' && (!completePlan(sync.question?.yes, order.length) ||
+      !completePlan(sync.question?.no, order.length))) ||
+    (question && (!question.yes || !question.no)) ||
+    (prefix && (!Array.isArray(prefix) || prefix.length < 2 || !prefix[order[slot]] ||
+      !prefix.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite))))
+  ) {
+    return <p className="ev-warning">中断诊断证据不完整，请复核原片。</p>;
+  }
   const policy = report.replay?.policy;
   const guide = {
     images: readings,
-    origin: report.replay?.evidence.position_mpx[0],
+    origin: report.replay?.evidence?.position_mpx?.[0],
     width,
   };
   const example = report.witnesses?.event ?? report.witnesses?.slot;
-  const question = report.slot_question;
   const missing = report.missing_gap_frames?.length ?? 0;
   const slotAnswer = (value: number | null) =>
     value === null ? '不过线' : `槽 #${value}`;
   return (
     <details className="ev-switch-report">
-      <summary>中断同步实验 · {decisions[report.decision]}</summary>
+      <summary>中断同步实验 · {decisions[report.decision] ?? decisions.unavailable}</summary>
       <div>
         <p>
           仅供作者复核。此处按共同位移达到半程模拟开关，无法证明实际握持。原帧和槽均从
@@ -228,9 +248,9 @@ export function InterruptionReview({
             {range(report.slot_range)}。
           </p>
         )}
-        {report.prefix_mpx && report.threshold_mpx && (
+        {prefix && report.threshold_mpx && (
           <Bounds
-            prefix={report.prefix_mpx}
+            prefix={prefix}
             threshold={report.threshold_mpx}
             indices={order}
             slot={slot}

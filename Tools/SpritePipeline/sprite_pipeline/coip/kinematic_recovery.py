@@ -15,7 +15,7 @@ from PIL import Image, ImageChops, ImageFilter
 from pixel_prop.quantize import oklab
 
 from .backends.tokenhub_video import _observe_key, boundary_foreground
-from .conditioning import (BackgroundPlateContract, boundary_foreground_plate,
+from .conditioning import (BackgroundPlateContract, _max_channel_delta, _min_palette_l2, boundary_foreground_plate,
                            find_conserved_plate_holes, narrow_band_unmix_plate)
 from .dual_track import EntityPalettes, Observation, alpha_sweep, measure_visible, project_visible, translate_observation
 from .gates import color_mask, palette as extract_palette
@@ -65,18 +65,7 @@ def _normalize_palette(colors: Collection[RGB] | np.ndarray) -> tuple[set[RGB], 
 
 def _min_palette_dist(rgb_arr: np.ndarray, pal_arr: np.ndarray) -> np.ndarray:
     """Exact Euclidean RGB distance from each pixel (N, 3) to nearest color in pal_arr (K, 3)."""
-    n = rgb_arr.shape[0]
-    out = np.empty(n, dtype=np.float32)
-    if n == 0:
-        return out
-    pal_f = pal_arr.astype(np.float32)
-    # Bound the number of pixel/colour pairs even for dense reference palettes.
-    chunk = max(1, min(65536, 1_048_576 // len(pal_f)))
-    for i in range(0, n, chunk):
-        pts = rgb_arr[i:i + chunk].astype(np.float32)
-        d2 = np.sum((pts[:, None, :] - pal_f[None, :, :]) ** 2, axis=2)
-        out[i:i + chunk] = np.sqrt(np.min(d2, axis=1))
-    return out
+    return _min_palette_l2(rgb_arr, pal_arr.astype(np.float32, copy=False))
 
 
 def _mask_iou(a: np.ndarray, b: np.ndarray) -> float:
@@ -156,8 +145,8 @@ def _find_conserved_bg_mask(
     ext_bg = ~ext_fg
 
     bg = np.array(bg_rgb, dtype=np.int16)
-    diff = np.abs(hd_rgb.astype(np.int16) - bg[None, None, :])
-    close_bg = np.max(diff, axis=2) <= tol
+    diff = np.abs(np.subtract(hd_rgb, bg, dtype=np.int16))
+    close_bg = _max_channel_delta(diff) <= tol
     cand = close_bg & (~ext_bg)
     if not np.any(cand):
         return ext_bg, np.zeros((h, w), dtype=bool)
@@ -190,81 +179,11 @@ def _narrow_band_unmix_hd(
     - ``alpha_delete_thresh <= alpha* < 0.96`` -> RGB despill only, keep alpha intact
     - Never alters interior pixels outside the narrow background-contact band.
     """
-    h, w, _ = frame_rgb.shape
-    bg_mask = ~fg_mask
-    bg_img = Image.fromarray((bg_mask.astype(np.uint8) * 255), mode="L")
-    dilated_bg = np.array(bg_img.filter(ImageFilter.MaxFilter(2 * band_px + 1))) > 127
-    rim = fg_mask & dilated_bg
-    pure_fg = fg_mask & (~rim)
-
-    out_rgb = frame_rgb.copy()
-    out_fg = fg_mask.copy()
-    bg_f = np.array(bg_rgb, dtype=np.float32)
-    pal_f = c_guard_arr.astype(np.float32)
-
-    ys, xs = np.nonzero(rim)
-    punched = 0
-    despilled = 0
-    skipped = 0
-
-    for y, x in zip(ys, xs):
-        obs = frame_rgb[y, x].astype(np.float32)
-        d_pal = np.sqrt(np.sum((pal_f - obs[None, :]) ** 2, axis=1))
-        if float(np.min(d_pal)) <= 18.0:
-            skipped += 1
-            continue
-
-        y0, y1 = max(0, y - 2), min(h, y + 3)
-        x0, x1 = max(0, x - 2), min(w, x + 3)
-        local_mask = pure_fg[y0:y1, x0:x1]
-        if np.any(local_mask):
-            local_cols = np.unique(frame_rgb[y0:y1, x0:x1][local_mask], axis=0).astype(np.float32)
-            # Filter local witnesses so background-contaminated colors cannot impersonate pure foreground.
-            d_loc_pal = np.sqrt(np.min(np.sum((local_cols[:, None, :] - pal_f[None, :, :]) ** 2, axis=2), axis=1))
-            d_loc_bg = np.sqrt(np.sum((local_cols - bg_f[None, :]) ** 2, axis=1))
-            clean_local = local_cols[(d_loc_pal <= 48.0) | (d_loc_pal < d_loc_bg)]
-            if len(clean_local) > 0:
-                cands = np.vstack([clean_local, pal_f]) if len(clean_local) <= 12 else clean_local
-            else:
-                cands = pal_f
-        else:
-            # Thin 1-px feature with no inward pure_fg witness: constrain to C_guard.
-            cands = pal_f
-
-        v = cands - bg_f[None, :]
-        v_norm2 = np.sum(v * v, axis=1)
-        valid = v_norm2 > 100.0
-        if not np.any(valid):
-            skipped += 1
-            continue
-        v = v[valid]
-        v_norm2 = v_norm2[valid]
-        cands_v = cands[valid]
-
-        u = obs - bg_f
-        alpha = np.clip(np.sum(v * u[None, :], axis=1) / v_norm2, 0.0, 1.0)
-        recon = bg_f[None, :] + alpha[:, None] * v
-        err = np.sqrt(np.sum((obs[None, :] - recon) ** 2, axis=1))
-
-        best_idx = int(np.argmin(err))
-        best_err = float(err[best_idx])
-        best_alpha = float(alpha[best_idx])
-        best_f = cands_v[best_idx]
-
-        if best_err > max_perp_err:
-            skipped += 1
-            continue
-
-        if best_alpha < alpha_delete_thresh:
-            out_fg[y, x] = False
-            punched += 1
-        elif best_alpha < 0.96:
-            out_rgb[y, x] = np.clip(np.round(best_f), 0, 255).astype(np.uint8)
-            despilled += 1
-        else:
-            skipped += 1
-
-    return out_rgb, out_fg, dict(rim_px=int(len(ys)), punched=punched, despilled=despilled, skipped=skipped)
+    background = np.broadcast_to(np.asarray(bg_rgb, dtype=np.float32), frame_rgb.shape)
+    return narrow_band_unmix_plate(
+        frame_rgb, fg_mask, background, c_guard_arr, band_px=band_px,
+        alpha_delete_thresh=alpha_delete_thresh, max_perp_err=max_perp_err,
+    )
 
 
 def _apply_medoid_to_full_cells(
@@ -282,42 +201,56 @@ def _apply_medoid_to_full_cells(
     if min(sw / tw, sh / th) < 3.0:
         return area_projected, 0
 
-    arr = np.array(hd_rgba.convert("RGBA"))
     out = np.array(area_projected.convert("RGBA"), copy=True)
-    cols = _axis_overlaps(sw, tw)
-    rows = _axis_overlaps(sh, th)
+    yy, xx = np.nonzero(out[..., 3])
+    if not len(yy):
+        return Image.fromarray(out, mode="RGBA"), 0
+    arr = np.asarray(hd_rgba.convert("RGBA"))
+
+    def spans(source, target):
+        # Pad fractional footprints with zero weight. The core excludes the
+        # first and last real samples on each axis, independently of padding.
+        cells = _axis_overlaps(source, target)
+        width = max(map(len, cells))
+        indices = np.zeros((target, width), dtype=np.intp)
+        weights = np.zeros((target, width), dtype=np.int64)
+        interior = np.zeros((target, width), dtype=bool)
+        for i, cell in enumerate(cells):
+            indices[i, :len(cell)], weights[i, :len(cell)] = zip(*cell)
+            interior[i, 1:len(cell)-1] = True
+        return indices, weights, interior
+
+    ys, heights, y_core = spans(sh, th)
+    xs, widths, x_core = spans(sw, tw)
     full_area = full_cov_thresh * (sw * sh)
     medoid_cells = 0
-
-    for ty, row in enumerate(rows):
-        ys = [y for y, _ in row]
-        y_ws = [h for _, h in row]
-        if len(ys) < 3:
+    batch = max(1, 131072 // (ys.shape[1] * xs.shape[1]))
+    for start in range(0, len(yy), batch):
+        y, x = yy[start:start + batch], xx[start:start + batch]
+        patches = arr[ys[y, :, None], xs[x, None, :]]
+        visible = patches[..., 3] > 0
+        weights = heights[y, :, None] * widths[x, None, :]
+        coverage = (weights * visible).sum(axis=(1, 2))
+        core = visible & y_core[y, :, None] & x_core[x, None, :]
+        counts = core.sum(axis=(1, 2))
+        keep = (coverage >= full_area) & (counts > 0)
+        if not keep.any():
             continue
-        for tx, col in enumerate(cols):
-            if out[ty, tx, 3] == 0:
-                continue
-            xs = [x for x, _ in col]
-            x_ws = [w for _, w in col]
-            if len(xs) < 3:
-                continue
-            patch = arr[ys[0]:ys[-1] + 1, xs[0]:xs[-1] + 1]
-            a_mask = patch[:, :, 3] > 0
-            if not np.any(a_mask):
-                continue
-            w_grid = np.outer(y_ws, x_ws)
-            cov_area = int(np.sum(w_grid[a_mask]))
-            if cov_area < full_area:
-                continue
-            core = patch[1:-1, 1:-1]
-            core_a = core[:, :, 3] > 0
-            if not np.any(core_a):
-                continue
-            pts = core[core_a][:, :3].astype(np.float32)
-            med = np.median(pts, axis=0)
-            idx = int(np.argmin(np.sum((pts - med[None, :]) ** 2, axis=1)))
-            out[ty, tx, :3] = pts[idx].astype(np.uint8)
-            medoid_cells += 1
+
+        # 255 sorts after every smaller channel. Index only the valid prefix,
+        # even when a channel actually contains 255. Work with twice the
+        # median so half-integers are exact and argmin keeps raster-order ties.
+        rgb = patches[keep, 1:-1, 1:-1, :3].reshape(keep.sum(), -1, 3)
+        valid = core[keep, 1:-1, 1:-1].reshape(rgb.shape[:2])
+        rgb[~valid] = 255
+        ordered = np.sort(rgb, axis=1)
+        idx, n = np.arange(len(rgb)), counts[keep]
+        med2 = ordered[idx, (n - 1) // 2].astype(np.int32) + ordered[idx, n // 2]
+        delta = 2 * rgb.astype(np.int32) - med2[:, None, :]
+        distances = np.einsum("ijk,ijk->ij", delta, delta)
+        distances[~valid] = np.iinfo(np.int32).max
+        out[y[keep], x[keep], :3] = rgb[idx, distances.argmin(axis=1)]
+        medoid_cells += len(rgb)
 
     return Image.fromarray(out, mode="RGBA"), medoid_cells
 

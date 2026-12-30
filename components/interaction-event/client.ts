@@ -354,6 +354,33 @@ export type Recent = {
   samples: { id: string; title: string }[];
 };
 
+export function editableEvent(state: string) {
+  return ['draft', 'frozen', 'stale'].includes(state);
+}
+
+export async function eventReferences(spec: EventSpec, state = 'draft') {
+  const art: Partial<Record<Role, Art>> = {};
+  await Promise.all(
+    (['actor', 'prop', 'terminal', 'surface_reference'] as const).map(
+      async (role) => {
+        const item = spec[role];
+        if (!item) return;
+        try {
+          art[role] = await eventCall<Art>({
+            operation: 'reference',
+            role,
+            sha256: item.sha256,
+          });
+        } catch (error) {
+          // An accepted job uses its frozen preview and original receipt.
+          if (editableEvent(state)) throw error;
+        }
+      },
+    ),
+  );
+  return art;
+}
+
 export function source(art: Art): Source {
   return {
     sha256: art.sha256,

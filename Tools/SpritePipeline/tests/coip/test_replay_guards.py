@@ -68,9 +68,55 @@ def test_source_witness_and_actual_time_not_repeated_coverage():
     for src in (None,observed(pts,w,"silhouette_proxy"),observed(pts,w,"missing_effector")):
         assert result([0,1,4],src)["status"]=="no_part_evidence"
     out=result([0,1,1,3,4],a)
+    assert "display_contact" not in out
     assert out["status"]=="partial" and out["retained"]==[1,3]
     assert out["display"][1]==dict(frame=1,slot=2,source_seconds=1.1,seconds=.25,ends=.375)
     assert result([0,1,2,3,4],a)["status"]=="covered"
+
+
+@pytest.mark.parametrize("ticks", [24, 48])
+def test_rd_display_contact_is_independent_of_native_retention(ticks):
+    pts = [i / 24 for i in range(ticks + 1)]
+    window = (.5, .55)
+    mid = ticks // 2
+    indices = [0, ticks // 8, ticks // 4, 3 * ticks // 8, mid - 1, mid, 3 * ticks // 4, ticks]
+    actual, source = observed(pts, window), observed(pts, window)
+    for row in source["frames"]:
+        if row["index"] not in (mid - 1, mid):
+            row["contact"]["status"] = "separated"
+
+    def report():
+        return contact_coverage(window, pts, indices, 24, actual, source, hold_ticks=[ticks // 8] * 8)
+
+    # Slot 4 displays a pose from before the native window. Slot 5 retains the
+    # only native witness but starts after the display window has closed.
+    full = report()
+    assert full["status"] == "covered" and full["retained"] == [mid]
+    assert [d["slot"] for d in full["display"]] == [5]
+    assert full.pop("display_contact") == dict(
+        slots=[4], seconds=pytest.approx(.05 * ticks / 24), window_fraction=1.,
+    )
+    source["frames"][mid - 1]["contact"]["status"] = "separated"
+    empty = report()
+    assert empty.pop("display_contact") == dict(slots=[], seconds=0., window_fraction=0.)
+    assert empty == full
+
+
+def test_rd_display_contact_clips_holds_and_requires_both_observations():
+    pts = [i / 24 for i in range(25)]
+    window = (.25, .5)
+    seq = observed(pts, window)
+
+    def report(actual, source):
+        return contact_coverage(window, pts, [0, 6, 9, 12, 24], 8, actual, source,
+                                hold_ticks=[6, 2, 5, 5, 6], base_hz=24)["display_contact"]
+
+    # The first pose ends exactly at the boundary. The third is held one tick past it.
+    actual = observed(pts, window)
+    actual["frames"][6]["scope"] = "silhouette_proxy"
+    assert report(actual, seq) == dict(slots=[2], seconds=4 / 24, window_fraction=4 / 6)
+    assert report(None, seq) is None
+    assert report(seq, None) is None
 
 
 @pytest.mark.parametrize("verdict",[ed.PASS,ed.FALLBACK])

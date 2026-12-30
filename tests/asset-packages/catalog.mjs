@@ -1,6 +1,6 @@
 import '../helpers/runtime-workspace.mjs';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
@@ -48,6 +48,23 @@ try {
   assert.equal(catalog.coverage.nativeAvailable, false);
   assert.equal(catalog.coverage.runtimeRecords, 0);
   const records = await listImportedAssets(repositoryRoot, destination);
+  // A same-size change after the first listing must also invalidate the summary.
+  const animation = records.find(record => record.kind === 'animation');
+  const frame = await resolveImportedAssetFile(repositoryRoot, animation, animation.payload.framePaths[1], destination);
+  const original = await readFile(frame);
+  const changed = Buffer.from(original);
+  changed[changed.length - 1] ^= 1;
+  const listed = async () => (await listAssets(destination, {})).assets.find(asset => asset.id === animation.id);
+  try {
+    await writeFile(frame, changed);
+    assert.equal((await listed()).availability, 'missing');
+    const detail = (await getAsset(destination, { assetId: animation.id })).asset;
+    assert.equal(detail.availability, 'missing');
+    assert.equal(detail.readiness.filesAvailable, false);
+  } finally {
+    await writeFile(frame, original);
+  }
+  assert.equal((await listed()).availability, 'available');
   for (const record of records) {
     const asset = (await getAsset(destination, { assetId: record.id })).asset;
     assert.equal(asset.readiness.filesAvailable, true);

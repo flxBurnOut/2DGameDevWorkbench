@@ -174,7 +174,11 @@ func _run() -> void:
 	check(bool(player.call("start")), "restart for rebound->restore_confirmed")
 	player.call("advance_time", 15.0 / 24.0)
 	check(bool(player.call("interrupt", "spring_rebound")), "enter rebound from slot 3")
+	player.call("advance_time", 2.0 / 24.0)
+	var restored_slots: Array[int] = []
+	player.connect("event_interrupted", func(_policy: String, slot: int): restored_slots.append(slot), CONNECT_ONE_SHOT)
 	check(bool(player.call("interrupt", "restore_confirmed")), "restore_confirmed during rebound succeeds")
+	check(restored_slots == [1], "restore reports the displayed rebound slot, not the original interruption")
 	check(player.call("get_verification_snapshot")["state"] == "RESTORED" and prop_node.animation == &"confirmed", "restore_confirmed during rebound restores confirmed prop immediately")
 
 	# Full rebound completion back to P_S0
@@ -223,6 +227,23 @@ func _run() -> void:
 	check(bool(player.call("interrupt", "restore_confirmed")), "restore_confirmed on consecutive action succeeds")
 	var latest_confirmed_tex: Texture2D = player.call("get_displayed_prop_texture")
 	check(latest_confirmed_tex != null and _is_magenta(latest_confirmed_tex.get_image().get_pixel(16, 16)), "restore_confirmed restores latest confirmed prop state (P_S1 MAGENTA)")
+
+	# The first confirmation on each instance must preserve the active or frozen pose.
+	for policy in ["playing", "latch", "spring_rebound"]:
+		var instance := pass_scene.instantiate()
+		root.add_child(instance)
+		var prop := instance.get_node("PropLayer") as AnimatedSprite2D
+		instance.call("start")
+		instance.call("advance_time", 23.0 / 24.0)
+		if policy != "playing":
+			check(instance.call("interrupt", policy), "enter " + policy)
+		var pose: Texture2D = instance.call("get_displayed_prop_texture")
+		var slot := prop.frame
+		check(instance.call("commit_terminal_as_confirmed"), "commit during " + policy)
+		check(slot > 0 and prop.frame == slot and instance.call("get_displayed_prop_texture") == pose, "commit preserves pose during " + policy)
+		instance.call("reset")
+		check(instance.call("get_displayed_prop_texture") == instance.call("get_prop_terminal_texture"), "reset uses new confirmation after " + policy)
+		instance.queue_free()
 
 	# 5. FALLBACK_MERGED strict transition table & diagnostic track isolation
 	var fb_scene: PackedScene = load("res://Assets/FallbackEvent/event.tscn") as PackedScene

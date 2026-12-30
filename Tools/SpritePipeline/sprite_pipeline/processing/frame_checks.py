@@ -14,7 +14,7 @@ from typing import Any
 from PIL import Image
 
 from ._common import PathLike, image_source_has_alpha, resolve_frame_paths, sha256_file
-from .frame_alignment import clean_transparent_rgb
+from .frame_alignment import _visibility_mask, _visible_rgba, clean_transparent_rgb
 
 
 DEFAULT_QA_THRESHOLDS: dict[str, int | float | None] = {
@@ -767,36 +767,29 @@ def _source_alpha_metadata(
     return result
 
 
+def _row_counts(mask: Image.Image) -> list[int]:
+    pixels = mask.tobytes()
+    width = mask.width
+    return [pixels.count(255, i, i + width) for i in range(0, len(pixels), width)]
+
+
 def _content_metrics(image: Image.Image, alpha_threshold: int) -> dict[str, object]:
-    width, height = image.size
-    alpha = image.getchannel("A").tobytes()
-    area = 0
-    sum_x = 0
-    sum_y = 0
-    left = width
-    top = height
-    right = -1
-    bottom = -1
-    for offset, value in enumerate(alpha):
-        if value <= alpha_threshold:
-            continue
-        x = offset % width
-        y = offset // width
-        area += 1
-        sum_x += x
-        sum_y += y
-        left = min(left, x)
-        top = min(top, y)
-        right = max(right, x)
-        bottom = max(bottom, y)
-    if area == 0:
+    mask = _visibility_mask(image, alpha_threshold)
+    bbox = mask.getbbox()
+    if bbox is None:
         return {"area": 0, "area_ratio": 0.0, "bbox": None, "centroid": None, "ground_y": None}
+    # Count visible pixels per axis, with the same integer moments as a full scan.
+    rows = _row_counts(mask)
+    columns = _row_counts(mask.transpose(Image.Transpose.TRANSPOSE))
+    area = sum(rows)
+    sum_x = sum(x * n for x, n in enumerate(columns))
+    sum_y = sum(y * n for y, n in enumerate(rows))
     return {
         "area": area,
-        "area_ratio": round(area / (width * height), 6),
-        "bbox": [left, top, right + 1, bottom + 1],
+        "area_ratio": round(area / (image.width * image.height), 6),
+        "bbox": list(bbox),
         "centroid": [round(sum_x / area, 6), round(sum_y / area, 6)],
-        "ground_y": bottom,
+        "ground_y": bbox[3] - 1,
     }
 
 
@@ -922,12 +915,7 @@ def _rgba_pixels(image: Image.Image) -> list[bytes]:
 def _mask_below_alpha_threshold(image: Image.Image, alpha_threshold: int) -> Image.Image:
     if alpha_threshold <= 0:
         return image
-    rgba = image.convert("RGBA")
-    pixels = bytearray(rgba.tobytes())
-    for offset in range(0, len(pixels), 4):
-        if pixels[offset + 3] <= alpha_threshold:
-            pixels[offset : offset + 4] = b"\x00\x00\x00\x00"
-    return Image.frombytes("RGBA", rgba.size, bytes(pixels))
+    return _visible_rgba(image, alpha_threshold)
 
 
 def _add_hard_failure(

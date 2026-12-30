@@ -20,7 +20,8 @@ def check_schedule(holder, stage, *, required=()):
         raise ValueError("invalid v2 clock record")
     bounds = list(accumulate(stage["hold_ticks"], initial=0))
     expected = {key: stage[key] for key in CLOCK_KEYS}
-    expected.update(fps=24, source_indices=stage["source_indices"], indices=stage["source_indices"],
+    expected.update(fps=24, pts_seconds=stage["pts_seconds"],
+                    source_indices=stage["source_indices"], indices=stage["source_indices"],
                     package_source_indices=stage["source_indices"], boundaries_ticks=bounds,
                     start_ticks=bounds[:-1], end_ticks=bounds[1:])
     for key, value in expected.items():
@@ -28,11 +29,51 @@ def check_schedule(holder, stage, *, required=()):
             continue
         got = holder.get(key)
         if isinstance(value, list):
-            valid = isinstance(got, list) and all(type(n) is int for n in got)
+            types = (int, float) if key == "pts_seconds" else (int,)
+            valid = isinstance(got, list) and all(type(n) in types for n in got)
         else:
             valid = type(got) is int or (key == "fps" and type(got) is float)
         if not valid or got != value:
             raise ValueError(f"{key} disagrees with canonical stage clock (变拍时钟不一致)")
+
+
+def check_interruption(score, stage, verdict):
+    """Optional diagnostics are shadow-only on legacy and variable-hold tracks."""
+    if not isinstance(score, dict):
+        raise ValueError("invalid event measurements")
+    quality = score.get("interaction_quality")
+    if quality is None:
+        return
+    if not isinstance(quality, dict):
+        raise ValueError("invalid interaction_quality")
+    audit = quality.get("interruption")
+    if audit is None:
+        return
+    if (not isinstance(audit, dict) or type(audit.get("version")) is not int or audit["version"] != 1
+            or audit.get("mode") != "shadow" or audit.get("status") != "experimental"
+            or audit.get("applied_to_playback") is not False or audit.get("applied_to_measured_tracks") is not False):
+        raise ValueError("invalid interruption audit metadata")
+    replay = audit.get("replay")
+    if replay is not None and not isinstance(replay, dict):
+        raise ValueError("invalid interruption replay")
+    for holder in (audit, replay):
+        if holder is None:
+            continue
+        if "hold_ticks" in stage:
+            check_schedule(holder, stage, required=("source_indices",) if holder is audit else ())
+        elif holder is audit or "source_indices" in holder:
+            indices = holder.get("source_indices")
+            if indices != stage["source_indices"] or any(type(i) is not int for i in indices):
+                raise ValueError("interruption source_indices disagree with stage")
+    sync = audit.get("synchronization")
+    action = sync.get("action") if isinstance(sync, dict) else None
+    kr = score.get("kinematic_reconstruction")
+    if action != "review" and not (
+        "hold_ticks" not in stage and action in ("ask", "direct") and verdict == "PASS_DUAL_TRACK"
+        and isinstance(kr, dict) and kr.get("delivered_prop_mode") == "parametric"
+        and audit.get("branch") == "parametric" and replay is not None and replay.get("retained_mpx") is not None
+    ):
+        raise ValueError("invalid interruption synchronization action")
 
 
 def check_measurements(score, stage, verdict):
@@ -69,11 +110,7 @@ def check_measurements(score, stage, verdict):
         child = parent.get("sampling", {})
         if "exposure_sheet" in child:
             check_schedule(child["exposure_sheet"], stage)
-    audit = score.get("interaction_quality", {}).get("interruption")
-    if isinstance(audit, dict):
-        check_schedule(audit, stage)
-        if audit.get("replay") is not None:
-            check_schedule(audit["replay"], stage)
+    check_interruption(score, stage, verdict)
 
 
 def check_zip_prefixes(files, directories):

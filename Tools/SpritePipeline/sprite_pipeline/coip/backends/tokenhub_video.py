@@ -15,7 +15,6 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 from statistics import median
 import subprocess
 import tempfile
@@ -36,7 +35,8 @@ from ..contracts import (BackendCapabilities, BackendRequest, BackendResult, Com
 from ..conditioning import (BackgroundPlateContract, ConditioningProfile, boundary_foreground_plate,
                             build_studio_plate_contract, compose_anchor_on_plate, despill_edge_plate,
                             has_duplicate_cue, verify_native_plate_bytes)
-from ..ledger import LedgerConflict
+from ..frame_ops import exterior_mask as _exterior
+from ..ledger import ExperimentLedger, LedgerConflict
 from ..pixelize import pixelize_frames
 from ..prompt_compiler import MotionProgram, phase_cue
 from ..sam_bridge import _binary
@@ -178,29 +178,6 @@ def opaque_anchor(image: Image.Image, matte: SpriteMatte) -> Image.Image:
     out = Image.new("RGB", rgba.size, matte.background)
     out.paste(rgba.convert("RGB"), mask=rgba.getchannel("A"))
     return out.resize(tuple(v*matte.scale for v in out.size), Image.Resampling.NEAREST)
-
-
-def _exterior(candidate: Image.Image) -> Image.Image:
-    """Only the four-connected component reachable from outside a binary image."""
-    # The white ring joins every border seed; a black sentinel on either side bounds
-    # each scanline. Visit whole spans rather than enqueueing every HD background pixel.
-    padded = ImageOps.expand(ImageOps.expand(candidate, 1, 255), 1, 0)
-    stride = padded.width
-    data = bytearray(padded.tobytes())
-    runs = re.compile(b"\xff+")
-    stack = [stride + 1]
-    while stack:
-        p = stack.pop()
-        if data[p] != 255:
-            continue
-        row = p // stride * stride
-        left = data.rfind(b"\x00", row, p) + 1
-        right = data.find(b"\x00", p, row + stride)
-        data[left:right] = b"\x80" * (right-left)
-        for offset in (-stride, stride):
-            stack.extend(m.start() for m in runs.finditer(data, left+offset, right+offset))
-    filled = Image.frombytes("L", padded.size, bytes(data)).crop((2, 2, candidate.width+2, candidate.height+2))
-    return filled.point([0]*128 + [255] + [0]*127)
 
 
 def boundary_foreground(frame: Image.Image, background: RGB, tolerance: int) -> Image.Image:
@@ -504,7 +481,10 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
             res = boundary_foreground_plate(
                 frame, plate_contract, native_plate, foreground_palette=colors or None
             )
-            plate_cache[i] = res
+            # Uniform delivery knows its selected slots before observation.
+            # Only active sampling may revisit an arbitrary native frame.
+            if enhanced and (options.sampling == "active" or i in indices):
+                plate_cache[i] = res
         return res
 
     plate_low_conf: list[int] = []
@@ -668,8 +648,11 @@ def extract_video_frames(root: Path, source: FileRef, *, max_frames: int = 600,
         if min(width, height) < 1 or width * height > _MAX_PIXELS:
             raise ValueError("video canvas exceeds decode limits")
         limit = min(max_frames, max_total_pixels // (width * height))
+        # Only parallelize independent PNG encodes. Bound the in-flight RGBA
+        # inputs to 16 MiB, or a single frame for larger canvases.
+        threads = min(4, os.cpu_count() or 1, max(1, (4 << 20) // (width * height)))
         _run([ffmpeg, "-nostdin", "-v", "error", "-noautorotate", *input_args, "-map", "0:v:0", "-an", "-sn",
-              "-dn", "-noautoscale", "-fps_mode", "passthrough", "-frames:v", str(limit + 1), "-threads", "1",
+              "-dn", "-noautoscale", "-fps_mode", "passthrough", "-frames:v", str(limit + 1), "-threads", str(threads),
               "-c:v", "png", "-pix_fmt", "rgba", "%08d.png"], folder)
         files = sorted(folder.glob("*.png"))
         if not 0 < len(files) <= limit:
@@ -1236,6 +1219,7 @@ class TokenHubVideoBackend(_RecordedBackend):
         compiled: CompiledRequest,
         *,
         require_sprites: bool = False,
+        upload: dict | None = None,
     ) -> tuple[BackgroundPlateContract | None, Image.Image | None]:
         """Validate immutable studio plate contract against compiled canvas, upload.json, plate PNG, and sprites."""
         canvas_cond = next((c.applied for c in compiled.condition_report.conditions if c.name == "canvas"), None)
@@ -1250,19 +1234,26 @@ class TokenHubVideoBackend(_RecordedBackend):
         digest = compiled.fingerprint()
         upload_path = inside(root, root / f"coip-vidu/{digest}/upload.json")
         expects_plate = "plate_contract_sha256" in canvas or canvas.get("background_mode") == "neutral_studio"
-        if not expects_plate:
-            if upload_path.is_file():
-                try:
-                    upload = json.loads(upload_path.read_bytes())
-                except (OSError, ValueError) as exc:
-                    raise LedgerConflict("corrupt upload.json in Vidu archive") from exc
-                if isinstance(upload, dict) and ("plate_contract" in upload or "plate_png" in upload):
-                    raise LedgerConflict("unexpected studio plate metadata in legacy scalar upload")
-            return None, None
-        if not upload_path.is_file():
-            raise LedgerConflict("missing upload.json for studio plate contract")
+        if upload is None:
+            if not expects_plate and not require_sprites and not upload_path.is_file():
+                return None, None  # Reconciliation can precede the upload.
+            try:
+                upload = json.loads(upload_path.read_bytes())
+            except (OSError, ValueError) as exc:
+                raise LedgerConflict("missing or corrupt upload.json in Vidu archive") from exc
         try:
-            upload = json.loads(upload_path.read_bytes())
+            matches = (canvas["palette_sha256"] == hashlib.sha256(_json_bytes(upload["palette"])).hexdigest()
+                       and canvas["background"] == "#%02x%02x%02x" % tuple(upload["background"])
+                       and canvas["key_tolerance"] == upload["tolerance"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise LedgerConflict("invalid Vidu upload conditions") from exc
+        if not matches:
+            raise LedgerConflict("sprite processing differs from the registered upload conditions")
+        if not expects_plate:
+            if "plate_contract" in upload or "plate_png" in upload:
+                raise LedgerConflict("unexpected studio plate metadata in legacy scalar upload")
+            return None, None
+        try:
             if not isinstance(upload, dict) or "plate_contract" not in upload or "plate_png" not in upload:
                 raise LedgerConflict("upload.json is missing studio plate_contract or plate_png")
             contract = BackgroundPlateContract.model_validate(upload["plate_contract"])
@@ -1297,12 +1288,70 @@ class TokenHubVideoBackend(_RecordedBackend):
                 raise LedgerConflict("sprites.json plate_contract_sha256 differs from compiled studio plate")
         return contract, native_plate
 
+    @staticmethod
+    def read_archive(root: Path, compiled: CompiledRequest, *, result: BackendResult | None = None,
+                     upload: dict | None = None) -> _ViduArchive:
+        """Bind the exact native bytes used for playback to the Vidu receipt, including its PTS."""
+        request = compiled.request
+        if result is None:
+            registered, result = ExperimentLedger.read_completed(inside(root, root / "ledger.db"), request.request_id)
+            if registered != compiled:
+                raise LedgerConflict("Vidu approval differs from the completed request")
+        if (result.request_id != request.request_id or result.condition_report != compiled.condition_report
+                or compiled.condition_report.backend_name != "tokenhub_video"
+                or not compiled.backend_variant.startswith("tokenhub-video/vidu-v1/")):
+            raise LedgerConflict("a completed Vidu request with matching conditions is required")
+        digest = compiled.fingerprint()
+        folder = Path("coip-vidu") / digest
+        sprite_path = folder / "sprites.json"
+        if result.sprite_manifest is not None and result.sprite_manifest.path != sprite_path.as_posix():
+            raise LedgerConflict("sprite manifest does not belong to the registered Vidu request")
+        try:
+            if upload is None:
+                upload = json.loads(inside(root, root / folder / "upload.json").read_bytes())
+            sprite_ref = result.sprite_manifest or FileRef.capture(root, sprite_path)
+            saved = SpriteVideo.model_validate_json(sprite_ref.read_bytes(root))
+        except (ValueError, OSError) as exc:
+            raise LedgerConflict("missing or corrupt Vidu upload or sprite manifest") from exc
+        contract, plate = TokenHubVideoBackend.validate_plate_archive(root, compiled, upload=upload)
+        if saved.plate_contract_sha256 != (contract.fingerprint() if contract else None):
+            raise LedgerConflict("sprites.json differs from the approved background plate")
+        if (saved.width, saved.height, saved.fps) != (request.target_width, request.target_height, request.fps):
+            raise LedgerConflict("sprite delivery grid or clock differs from the registered request")
+        if (saved.background != tuple(upload["background"]) or saved.key_tolerance != upload["tolerance"]
+                or _json_bytes(saved.palette) != _json_bytes(upload["palette"])):
+            raise LedgerConflict("sprite processing differs from the registered upload conditions")
+        ref = saved.native_manifest
+        if ref.path != f"coip-video/{digest}.json":
+            raise LedgerConflict("sprite copy does not reference the registered native video")
+        try:
+            native = VideoFrames.model_validate_json(ref.read_bytes(root))
+        except (ValueError, OSError) as exc:
+            raise LedgerConflict("missing or changed native video manifest") from exc
+        # Historical receipts bind frame order and dimensions, with the manifest digest in sprites.json.
+        if (native.frames != result.raw_frames
+                or (native.width, native.height, native.fps) != (result.width, result.height, result.fps)
+                or len(native.pts_seconds) != len(native.frames)
+                or any(a >= b for a, b in zip(native.pts_seconds, native.pts_seconds[1:]))):
+            raise LedgerConflict("native video differs from the recorded Vidu result")
+        # The original Vidu copy always uses the approved span and nearest PTS. Adaptive copies live separately.
+        start, stop = saved.span
+        frames = next((c.applied for c in compiled.condition_report.conditions if c.name == "frames"), None)
+        if (not 0 <= start < stop <= request.target_frames or len(saved.frames) != stop - start
+                or not (frames or "").startswith(f"span [{start},{stop});")
+                or saved.source_indices != resample_indices(native.pts_seconds, stop - start)):
+            raise LedgerConflict("sprite sampling differs from the registered Vidu timeline")
+        return _ViduArchive(root, compiled, sprite_ref, saved, native, contract, plate)
+
     def poll(self, job_id: str) -> PollResult:
         compiled = self._bound(job_id)
         saved = self._saved_poll(compiled, job_id)
         if saved:
             if self.model is not None:
-                self.validate_plate_archive(self.root, compiled, require_sprites=(saved.status == "succeeded"))
+                if saved.status == "succeeded":
+                    self.read_archive(self.root, compiled, result=self.normalize_output(saved, compiled))
+                else:
+                    self.validate_plate_archive(self.root, compiled)
             return saved
         digest = compiled.fingerprint()
         relative = f"coip-clips/{digest}.json"
@@ -1362,14 +1411,10 @@ class TokenHubVideoBackend(_RecordedBackend):
             return self._save_poll(compiled, PollResult(job_id=job_id, status="failed",
                                    failure_evidence=FailureEvidence(files=(clip.source,), cost_usd=clip.cost_usd)))
         native = _publish(self.root, f"coip-video/{digest}.json", batch.canonical_json().encode())
+        sprite_ref = None
         if self.model is not None:
-            plate_contract, native_plate = self.validate_plate_archive(self.root, compiled, require_sprites=False)
             upload = json.loads(inside(self.root,self.root/f"coip-vidu/{digest}/upload.json").read_bytes())
-            canvas = json.loads(next(c.applied for c in compiled.condition_report.conditions if c.name=="canvas"))
-            if (canvas["palette_sha256"] != hashlib.sha256(_json_bytes(upload["palette"])).hexdigest()
-                    or canvas["background"] != "#%02x%02x%02x" % tuple(upload["background"])
-                    or canvas["key_tolerance"] != upload["tolerance"]):
-                raise LedgerConflict("sprite processing differs from the registered upload conditions")
+            plate_contract, native_plate = self.validate_plate_archive(self.root, compiled, upload=upload)
             req = compiled.request
             span_use = self.span or (0,req.target_frames)
             anchor_refs = ()
@@ -1382,11 +1427,18 @@ class TokenHubVideoBackend(_RecordedBackend):
                                      palette=upload["palette"],
                                      reference_images=anchor_refs,
                                      plate_contract=plate_contract,native_plate=native_plate)
-            _publish(self.root,f"coip-vidu/{digest}/sprites.json",sprites.canonical_json().encode())
-        return self._success(compiled, BackendResult(request_id=compiled.request.request_id, provider_job_id=job_id,
-                             width=batch.width, height=batch.height, fps=batch.fps, raw_frames=batch.frames,
-                             effective_indices=tuple(range(len(batch.frames))), condition_report=compiled.condition_report,
-                             cost_usd=clip.cost_usd))
+            sprite_ref = _publish(self.root, f"coip-vidu/{digest}/sprites.json", sprites.canonical_json().encode())
+        result = BackendResult(request_id=compiled.request.request_id, provider_job_id=job_id,
+                               width=batch.width, height=batch.height, fps=batch.fps, raw_frames=batch.frames,
+                               effective_indices=tuple(range(len(batch.frames))), condition_report=compiled.condition_report,
+                               cost_usd=clip.cost_usd)
+        if sprite_ref is not None:
+            # A pre-upgrade process may have published the result just before the poll receipt.
+            # Only its exact canonical bytes qualify. _success still enforces immutable publication.
+            existing = inside(self.root, self.root / f"coip-results/{digest}.json")
+            if not existing.is_file() or existing.read_bytes() != result.canonical_json().encode():
+                result = result.model_copy(update={"sprite_manifest": sprite_ref})
+        return self._success(compiled, result)
 
     def video_manifest(self, compiled: CompiledRequest) -> FileRef:
         return FileRef.capture(self.root, Path("coip-video") / (compiled.fingerprint() + ".json"))
@@ -1408,9 +1460,25 @@ class TokenHubVideoBackend(_RecordedBackend):
                           foreground_masks: Sequence[FileRef | None] | None = None, mask_root: Path | None = None,
                           palette: Sequence[str] | None = None, postprocess: SpritePostprocess | None = None) -> FileRef:
         """Read the registered span and anchors; write only derived blobs and their manifest to output."""
-        plate_contract, native_plate = TokenHubVideoBackend.validate_plate_archive(root, compiled, require_sprites=True)
+        archive = TokenHubVideoBackend.read_archive(root, compiled)
+        return archive.derive(output, foreground_masks=foreground_masks, mask_root=mask_root,
+                              palette=palette, postprocess=postprocess)
+
+
+@dataclass(frozen=True)
+class _ViduArchive:
+    root: Path
+    compiled: CompiledRequest
+    sprite_ref: FileRef
+    sprites: SpriteVideo
+    native: VideoFrames
+    plate_contract: BackgroundPlateContract | None
+    native_plate: Image.Image | None
+
+    def derive(self, output: Path, *, foreground_masks, mask_root, palette, postprocess) -> FileRef:
+        root, compiled, saved = self.root, self.compiled, self.sprites
+        plate_contract, native_plate = self.plate_contract, self.native_plate
         folder = f"coip-vidu/{compiled.fingerprint()}"
-        saved = SpriteVideo.model_validate_json(inside(root,root/folder/"sprites.json").read_bytes())
         refs = ()
         if postprocess is not None or palette == "source" or plate_contract is not None:
             _, first, _, last = _endpoints(compiled.request, *saved.span)

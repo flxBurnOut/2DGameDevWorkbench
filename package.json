@@ -27,7 +27,7 @@
     "test:mcp": "node scripts/test-workbench-mcp.mjs",
     "preview:motion": "node tests/motion-workflow/preview.mjs",
     "test:motion-workflow": "node tests/motion-workflow/run.mjs",
-    "test:interaction-preview": "node tests/interaction-preview/run.mjs",
+    "test:interaction-preview": "node tests/interaction-preview/run.mjs && node tests/interaction-preview/boundaries.mjs",
     "test:interactable-copyworms": "node tests/interactable-editor/copyworms.mjs",
     "test:interactable": "node tests/interactable-editor/run.mjs",
     "test:interactable-http": "node tests/interactable-editor/http.mjs",

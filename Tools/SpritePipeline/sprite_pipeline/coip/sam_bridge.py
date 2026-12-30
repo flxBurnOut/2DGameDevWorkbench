@@ -124,15 +124,19 @@ def _regions(root: Path, folder: Path, source: FileRef, parts: list, names: tupl
 
 class SamBridge:
     def __init__(self, root: Path, *, runtime: Path | None = None,
-                 device: Literal["auto", "cpu", "cuda", "mps"] = "auto", timeout: float = 300):
+                 device: Literal["auto", "cpu", "cuda", "mps"] | None = None, timeout: float = 300,
+                 saved_receipts: dict | None = None):
         self.root = root.resolve()
         self.runtime = runtime or _REPO / "work" / "visual-structure-runtime"
         self.weights = self.runtime / "checkpoints" / "sam2.1_hiera_tiny.pt"
         self.python = self.runtime / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         self.profile = json.loads((_TOOLS / "runtime-profile.json").read_text(encoding="utf-8"))
         self.device, self.timeout = device, timeout
+        if saved_receipts is not None and (not isinstance(saved_receipts, dict) or set(saved_receipts) != {"segment", "track"}):
+            raise ValueError("expected the original segmentation and tracking receipts")
+        self.saved_receipts = saved_receipts
 
-    def _job(self, operation: str, fields: dict) -> tuple[Path, dict, FileRef]:
+    def _run_worker(self, operation: str, fields: dict) -> FileRef:
         if not self.python.is_file() or not self.weights.is_file():
             raise FileNotFoundError("local VisualStructure runtime or checkpoint is unavailable")
         jobs = inside(self.root, self.root / "sam-jobs")
@@ -140,25 +144,52 @@ class SamBridge:
         folder = Path(tempfile.mkdtemp(prefix=operation + "-", dir=jobs))
         output = folder / "output"
         job_path = folder / "job.json"
-        atomic_write_json(job_path, dict(fields, weights=str(self.weights.resolve()),
-                          weights_sha256=self.profile["weightsSha256"], output=str(output), device=self.device))
+        job = dict(fields, weights=str(self.weights.resolve()),
+                   weights_sha256=self.profile["weightsSha256"], output=str(output))
+        # An explicit job override wins. Otherwise let the worker consult
+        # FORGE_STRUCTURE_DEVICE and the local runtime configuration.
+        if self.device is not None:
+            job["device"] = self.device
+        atomic_write_json(job_path, job)
         # Configure only our isolated worker, before Python imports torch or initializes cuBLAS.
         env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1",
                "FORGE_COIP_SAM_POLICY": "replay_v1", "CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONHASHSEED": "0"}
-        proc = subprocess.run([str(self.python), "-B", str(_TOOLS / "worker.py"), operation, "--job", str(job_path)],
-                              cwd=folder, env=env, capture_output=True, timeout=self.timeout, check=False,
-                              creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        try:
+            proc = subprocess.run([str(self.python), "-B", str(_TOOLS / "worker.py"), operation, "--job", str(job_path)],
+                                  cwd=folder, env=env, capture_output=True, timeout=self.timeout, check=False,
+                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        except subprocess.TimeoutExpired as exc:
+            # Stop ordinary polling from launching another full local inference.
+            raise RuntimeError(f"local {operation} timed out in {folder.name}") from exc
         if proc.returncode:
             (folder / "worker-error.log").write_bytes(proc.stderr[-8192:])
             raise RuntimeError(f"local {operation} failed, see {folder.name}/worker-error.log")
-        ref = FileRef.capture(self.root, inside(folder, output / "receipt.json"))
+        return FileRef.capture(self.root, inside(folder, output / "receipt.json"))
+
+    def _job(self, operation: str, fields: dict) -> tuple[Path, dict, FileRef]:
+        # Reprocessing must use the exact original observation. Recompute the
+        # input checks below for both fresh and restored receipts.
+        if self.saved_receipts is not None:
+            ref = FileRef.model_validate(self.saved_receipts[operation])
+            path = ref.verify(self.root)
+            if (path != self.root / ref.path or path.parent.parent.parent != self.root / "sam-jobs"
+                    or not path.parent.parent.name.startswith(operation + "-")
+                    or path.parent.name != "output" or path.name != "receipt.json"):
+                raise ValueError("SAM receipt outside the original job")
+        else:
+            ref = self._run_worker(operation, fields)
         receipt = json.loads(ref.read_bytes(self.root))
         if (receipt.get("operation") != operation or receipt.get("version") != 1 or receipt.get("paid_calls") != 0
                 or receipt.get("source_unchanged") is not True or receipt.get("weights_sha256") != self.profile["weightsSha256"]):
             raise ValueError("worker receipt does not match the frozen job")
         if receipt.get("device") == "cuda" and receipt.get("compute_policy") != "replay_v1":
             raise ValueError("COIP CUDA worker did not attest the requested inference policy")
-        return output, receipt, ref
+        if self.saved_receipts is not None:
+            if (receipt.get("paid_calls_measured") is not True or receipt.get("network_egress_attempts") != 0
+                    or (operation == "segment" and [p["prompt"] for p in receipt["parts"]] != fields["parts"])
+                    or (operation == "track" and receipt.get("tracking_policy") != fields["tracking_policy"])):
+                raise ValueError("SAM receipt does not match the original inference inputs")
+        return (self.root / ref.path).parent, receipt, ref
 
     def segment(self, source: FileRef, prompts: tuple[Prompt, ...], *, semantics_origin: str) -> Segmentation:
         size = _png(self.root, source).size

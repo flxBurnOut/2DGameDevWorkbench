@@ -52,6 +52,7 @@ try {
     assert.deepEqual(workspaceGroups.find((group) => group.id === 'interactable').tools.map((tool) => tool.id), ['interactable-motion', 'interactable-editor']);
   });
   const {
+    eventReferences,
     formatApprovedColors,
     freezeBlocker,
     initial,
@@ -60,6 +61,24 @@ try {
     propTrackReview,
     selectEventAsset,
   } = await server.ssrLoadModule('/components/interaction-event/client.ts');
+  test('submitted events can reopen from frozen previews without the editable PNGs', async () => {
+    const original = globalThis.fetch;
+    const spec = { actor: { sha256: 'a'.repeat(64) }, prop: { sha256: 'b'.repeat(64) } };
+    try {
+      globalThis.fetch = async (_, init) => {
+        const { role } = JSON.parse(init.body);
+        return role === 'actor'
+          ? Response.json({ error: 'Missing editable image' }, { status: 409 })
+          : Response.json({ role, png: 'present' });
+      };
+      for (const state of ['submitted', 'processing', 'unknown', 'attention_required'])
+        assert.deepEqual(await eventReferences(spec, state), { prop: { role: 'prop', png: 'present' } });
+      for (const state of ['draft', 'frozen', 'stale'])
+        await assert.rejects(eventReferences(spec, state), /Missing editable image/);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
   test('prop review follows the delivered branch and maps native risks to actual slots', () => {
     const result = { verdict: 'PASS_DUAL_TRACK', stage: { source_indices: [0, 3, 10, 10, 24] } };
     const kin = {
@@ -120,6 +139,25 @@ try {
     assert.match(render({ ...report, source_indices: [1] }), /交付不一致/);
     assert.match(render({ ...report, decision: 'unavailable',
       synchronization: { action: 'review', reason: 'merged_only' } }), /合体播放无法验证/);
+    const unavailable = {
+      status: 'experimental', mode: 'shadow', applied_to_measured_tracks: false, applied_to_playback: false,
+      source_indices: order, decision: 'unavailable', synchronization: { action: 'review', reason: 'unsupported_clock' },
+    };
+    for (const replay of [undefined, {}, { evidence: {} }]) {
+      const output = render({ ...unavailable, replay });
+      assert.match(output, /等间隔原始时间轴/);
+      assert.doesNotMatch(output, /物理步|所有可行轨迹都过线|NaN/);
+    }
+    for (const patch of [
+      { prefix_mpx: [] }, { prefix_mpx: [[0, 0], [0, 9000]] },
+      { synchronization: { action: 'direct' } }, { synchronization: { action: 'ask' } },
+      { synchronization: { action: 'ask', question: { ...report.synchronization.question, no: undefined } } },
+    ]) {
+      const output = render({ ...report, ...patch });
+      assert.match(output, /复核/);
+      assert.doesNotMatch(output, /物理步|所有可行轨迹都过线|NaN/);
+    }
+    assert.match(render({ ...report, synchronization: { action: 'direct', plan } }), /物理步.*75/);
     const timing = renderToStaticMarkup(createElement(InteractionTiming, {
       draft: { ...initial, interaction: { version: 1, contact: [0.2, 0.8], interruption: {} } },
       locked: true, edit: () => assert.fail('render must not edit'),

@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import struct
 import unicodedata
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -16,7 +17,13 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from PIL import Image, ImageChops
 
 from ..jsonio import read_json, sha256_file
-from ..event_archive import CLOCK_KEYS as _V2_CLOCK_KEYS, check_measurements, check_schedule, check_zip_prefixes
+from ..event_archive import (
+    CLOCK_KEYS as _V2_CLOCK_KEYS,
+    check_interruption,
+    check_measurements,
+    check_schedule,
+    check_zip_prefixes,
+)
 from . import dual_track as dual
 from .backends.tokenhub_video import (
     TokenHubVideoBackend,
@@ -43,6 +50,7 @@ from .stage_ops import visible_mask
 from .temporal_rd import DEFAULT_BASE_HZ, RationalClock, evaluate_delivered_frames_against_clip
 
 _MAX_DELIVERY_BYTES = 128 * 1024 * 1024
+_MAX_DELIVERY_FRAMES = 256
 
 ACCOUNTS = ("Pre_Calibration", "Post_L1", "after_local_repair")
 PASS = "PASS_DUAL_TRACK"
@@ -78,6 +86,38 @@ def _read_bounded_zip_member(archive: ZipFile, name: str, remaining_bytes: int) 
                 raise ValueError("交互包解压体积超过限制")
             chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _check_sheet(data, size, count):
+    """Match Godot's PNG pixel budget and allow multi-row grids with spare cells."""
+    w, h = size
+    try:
+        with Image.open(BytesIO(data), formats=("PNG",)) as sheet:
+            sw, sh = sheet.size
+            if sw * sh > 64_000_000 or sw % w or sh % h or (sw // w) * (sh // h) < count:
+                raise ValueError("spritesheet 尺寸或帧容量无效")
+            sheet.verify()  # Check PNG integrity without expanding the entire sheet.
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("spritesheet PNG 无效") from exc
+
+
+def _check_preview(data, size):
+    """Decode one frame at a time. GIF encoders may combine identical slots."""
+    try:
+        if struct.unpack_from("<HH", data, 6) != size or not data.endswith(b";"):
+            raise ValueError("预览 GIF 画布尺寸或结束标记无效")
+        with Image.open(BytesIO(data), formats=("GIF",)) as gif:
+            for index in range(_MAX_DELIVERY_FRAMES):
+                if gif.size != size:
+                    raise ValueError("预览 GIF 尺寸与舞台不一致")
+                gif.load()
+                try:
+                    gif.seek(index + 1)
+                except EOFError:
+                    return
+            raise ValueError("预览 GIF 超出帧数限制")
+    except (OSError, SyntaxError, EOFError, IndexError, struct.error, Image.DecompressionBombError) as exc:
+        raise ValueError("预览 GIF 无效") from exc
 
 
 def inspect_delivery(path: Path, *, playback=False, measurements=None):
@@ -133,11 +173,17 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
             seen.add(name)
             return content
 
-        manifest = json.loads(read_member("manifest.json"))
+        def record(data):
+            value = json.loads(data)
+            if not isinstance(value, dict):
+                raise ValueError("交互包清单必须是 JSON 对象")
+            return value
+
+        manifest = record(read_member("manifest.json"))
         is_v1 = manifest.get("format") == "coip-dual-track-v1"
         is_v2 = manifest.get("format") == "coip-dual-track-v2"
-        if (not (is_v1 or is_v2) or manifest["verdict"] not in (PASS, FALLBACK)
-                or manifest["applied_to_measured_tracks"] is not False):
+        if (not (is_v1 or is_v2) or manifest.get("verdict") not in (PASS, FALLBACK)
+                or manifest.get("applied_to_measured_tracks") is not False):
             raise ValueError("交互包版本、门禁或原始测量标记无效")
         dual_playable = manifest["verdict"] == PASS
         capabilities = ("dual_tracks_playable", "actor_track_status", "prop_track_status",
@@ -149,10 +195,18 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
                          or manifest.get("uncertainty_semantics") != "ownership_audit_only"
                          or manifest.get("terminal_requires_actor_restore") is not True):
             raise ValueError("交互包轨道能力与交付判定矛盾")
-        stage = json.loads(get(manifest["S"]))
-        size = tuple(stage["size"])
-        indices, pts = stage["source_indices"], stage["pts_seconds"]
-        count = len(indices)
+        stage = record(get(manifest.get("S")))
+        size, fps = stage.get("size"), stage.get("fps")
+        indices, pts = stage.get("source_indices"), stage.get("pts_seconds")
+        if (not isinstance(size, list) or len(size) != 2 or any(type(v) is not int or not 1 <= v <= 1024 for v in size)
+                or type(fps) not in (int, float) or not 0 < fps <= 240
+                or not isinstance(indices, list) or not 1 <= len(indices) <= _MAX_DELIVERY_FRAMES
+                or not isinstance(pts, list) or len(pts) != len(indices)
+                or any(type(i) is not int or i < 0 for i in indices)
+                or any(type(t) not in (float, int) or not 0 <= t < float("inf") for t in pts)
+                or not isinstance(manifest.get("uncertainty"), list) or len(manifest["uncertainty"]) != len(indices)):
+            raise ValueError("共享舞台或时钟无效")
+        size, count = tuple(size), len(indices)
 
         def _has_any_v2_clock(obj):
             return isinstance(obj, dict) and any(k in obj for k in _V2_CLOCK_KEYS)
@@ -203,22 +257,21 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
         delta = [b - a for a, b in zip(stage["actor_origin_start"], stage["actor_origin_end"], strict=True)]
         if delta != stage["actor_delta"]:
             raise ValueError("角色位移 actor_delta 与起止坐标之差不符")
-        if (len(size) != 2 or min(size) < 1 or max(size) > 1024 or not 1 <= count <= 256
-                or not 0 < stage["fps"] <= 240 or len(pts) != count or sorted(pts) != pts
-                or any(type(i) is not int or i < 0 for i in indices)
-                or any(type(t) not in (float, int) or not 0 <= t < float("inf") for t in pts)
-                or any((a == b) != (t == u) for a,b,t,u in zip(indices,indices[1:],pts,pts[1:]))
-                or sorted(indices) != indices or len(manifest["uncertainty"]) != count):
+        if (sorted(pts) != pts or sorted(indices) != indices
+                or any((a == b) != (t == u) for a,b,t,u in zip(indices,indices[1:],pts,pts[1:]))):
             raise ValueError("共享舞台或时钟无效")
 
         def raster(data):
-            with Image.open(BytesIO(data)) as picture:
-                if picture.format != "PNG" or picture.size != size:
-                    raise ValueError("分轨尺寸与舞台不一致")
-                picture.verify()
+            try:
+                with Image.open(BytesIO(data), formats=("PNG",)) as picture:
+                    if picture.size != size:
+                        raise ValueError("分轨尺寸与舞台不一致")
+                    picture.verify()
+            except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+                raise ValueError("分轨 PNG 无效") from exc
             return base64.b64encode(data).decode("ascii") if playback else None
 
-        raster(get(stage["sweep"]))
+        raster(get(stage.get("sweep")))
         expected_sweep = None
         if "sweep_regions" in stage:
             regions = stage["sweep_regions"]
@@ -238,7 +291,7 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
             actual_sweep = Image.new("L", size)
         for ref in manifest["uncertainty"]:
             raster(get(ref))
-        terminal = raster(get(manifest["P_S1"]))
+        terminal = raster(get(manifest.get("P_S1")))
         tracks = {}
         comparators = {}
         preview = None
@@ -246,14 +299,15 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
         if "raw_observed_comparator" in manifest:
             roles.append(("raw_observed", "raw_observed_comparator"))
         for role, key in roles:
-            ref = manifest[key]
+            ref = manifest.get(key)
             if not isinstance(ref, dict) or ref.get("path") != role + "/manifest.json":
                 raise ValueError("轨道路径无效")
-            track = json.loads(get(ref))
+            track = record(get(ref))
             expected_role_format = "coip-role-playback-v2" if is_v2 else "coip-role-playback-v1"
-            if (track["role"] != role or track.get("format") != expected_role_format
-                    or len(track["frames"]) != count or track["fps"] != stage["fps"]
-                    or (track["width"], track["height"]) != size):
+            if (track.get("role") != role or track.get("format") != expected_role_format
+                    or not isinstance(track.get("frames"), list) or len(track["frames"]) != count
+                    or type(track.get("fps")) not in (int, float) or track["fps"] != fps
+                    or (track.get("width"), track.get("height")) != size):
                 raise ValueError("轨道顺序与共享时钟不匹配")
             if is_v1:
                 if _has_any_v2_clock(track):
@@ -267,7 +321,7 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
             frames = []
             nonempty = False
             for index, item in enumerate(track["frames"], 1):
-                if item["path"] != f"frames/{index:04}.png":
+                if not isinstance(item, dict) or item.get("path") != f"frames/{index:04}.png":
                     raise ValueError("交互包帧序错误")
                 payload = get(item, prefix)
                 frames.append(raster(payload))
@@ -281,8 +335,9 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
                 expected = "playable" if dual_playable else "diagnostic_only" if nonempty else "empty_placeholder"
                 if manifest.get(role+"_track_status") != expected or (dual_playable and not nonempty):
                     raise ValueError("交互包角色或物件轨道状态与内容不符")
-            get(track["spritesheet"], prefix)
-            gif = get(track["preview"], prefix)
+            _check_sheet(get(track.get("spritesheet"), prefix), size, count)
+            gif = get(track.get("preview"), prefix)
+            _check_preview(gif, size)
             if role == "merged":
                 preview = gif
             if playback:
@@ -326,6 +381,8 @@ def inspect_delivery(path: Path, *, playback=False, measurements=None):
 
         if is_v2 and measurements is not None:
             check_measurements(measurements, stage, manifest["verdict"])
+        elif measurements is not None:
+            check_interruption(measurements, stage, manifest["verdict"])
 
         contract = dict(
             verdict=manifest["verdict"],
@@ -410,13 +467,12 @@ def _load_plate_from_upload(
     expected_plate_sha256: str | None = None,
     expect_studio: bool | None = None,
     legacy_scalar_upload_sha256: str | None = None,
-) -> tuple[BackgroundPlateContract | None, Image.Image | None]:
-    """Fail-closed validation of studio plate contract against immutable ledger approval (CR-H3)."""
+) -> tuple[BackgroundPlateContract | None, Image.Image | None, dict]:
+    """Return the verified background and native timeline from the same completed request."""
     compiled = _compiled_for_digest(root, token)
     if compiled is not None:
-        contract, native_plate = TokenHubVideoBackend.validate_plate_archive(
-            root, compiled, require_sprites=False,
-        )
+        archive = TokenHubVideoBackend.read_archive(root, compiled, upload=matte)
+        contract = archive.plate_contract
         if expect_studio is False and contract is not None:
             raise LedgerConflict("approved scalar delivery disagrees with compiled studio plate")
         if expect_studio and contract is None:
@@ -424,7 +480,7 @@ def _load_plate_from_upload(
         if expected_plate_sha256 is not None:
             if contract is None or contract.fingerprint() != expected_plate_sha256:
                 raise LedgerConflict("verified studio plate contract digest does not match frozen approval")
-        return contract, native_plate
+        return contract, archive.native_plate, archive.native.model_dump(mode="json")
 
     # Only independently hash-pinned, pre-ledger scalar fixtures are eligible.
     # Absence of studio fields on replaceable media proves nothing about approval.
@@ -433,7 +489,7 @@ def _load_plate_from_upload(
             or matte.get("background_mode", "legacy_scalar") != "legacy_scalar"
             or sha256_file(root / "coip-vidu" / token / "upload.json") != legacy_scalar_upload_sha256):
         raise LedgerConflict("delivery requires an immutable CompiledRequest binding in ledger.db")
-    return None, None
+    return None, None, read_json(root / "coip-video" / (token + ".json"))
 
 
 def _resolve_verified_rd_clock(root: Path, native: dict, frame_count: int, manifest_pts: list[float]) -> RationalClock:
@@ -480,9 +536,20 @@ def split_video(
     expect_studio: bool | None = None,
     legacy_scalar_upload_sha256: str | None = None,
     delivery_total_ticks: int | None = None,
+    output: Path | None = None,
+    saved_sam: dict | None = None,
+    observed_sam: dict | None = None,
 ):
     """Track at native resolution, retain measurement and L1, then repair only a copy."""
-    native = read_json(root / "coip-video" / (token + ".json"))
+    matte = read_json(root / "coip-vidu" / token / "upload.json")
+    plate_contract, native_plate, native = _load_plate_from_upload(
+        root,
+        token,
+        matte,
+        expected_plate_sha256=expected_plate_sha256,
+        expect_studio=expect_studio,
+        legacy_scalar_upload_sha256=legacy_scalar_upload_sha256,
+    )
     frames = [FileRef.model_validate(f) for f in native["frames"]]
     pts = native["pts_seconds"]
     validate_clock(pts, len(frames))
@@ -493,18 +560,11 @@ def split_video(
         # CR-H4: Verify source media and use one exact normalized rational timeline everywhere.
         rational_clock = _resolve_verified_rd_clock(root, native, len(frames), pts)
         pts = list(rational_clock.pts_floats)
+    elif "source" in native:  # Only pre-ledger fixtures may omit the source.
+        FileRef.model_validate(native["source"]).verify(root)
     a0, p0 = anchors["actor-start"], anchors["prop-start"]
     a1, p1 = anchors["actor-end"], anchors["prop-end"]
     size = a0.size
-    matte = read_json(root / "coip-vidu" / token / "upload.json")
-    plate_contract, native_plate = _load_plate_from_upload(
-        root,
-        token,
-        matte,
-        expected_plate_sha256=expected_plate_sha256,
-        expect_studio=expect_studio,
-        legacy_scalar_upload_sha256=legacy_scalar_upload_sha256,
-    )
     if plate_contract is not None and ground != plate_contract.ground_y:
         raise ValueError(
             f"delivery ground_y ({ground}) disagrees with frozen studio plate ground_y ({plate_contract.ground_y})"
@@ -514,11 +574,14 @@ def split_video(
         if plate_contract is not None
         else None
     )
-    bridge = SamBridge(root)
+    bridge = SamBridge(root) if saved_sam is None else SamBridge(root, saved_receipts=saved_sam)
     base_reasons = []
     tracking = None
-    if bridge.weights.is_file() and bridge.python.is_file():
+    if saved_sam is not None or (bridge.weights.is_file() and bridge.python.is_file()):
         tracking = dual.track_owners(bridge, frames, a0, p0, native["fps"], mode="auto-subparts")
+        if observed_sam is not None:
+            observed_sam.update(segment=tracking.initial.receipt.model_dump(mode="json"),
+                                track=tracking.playback.receipt.model_dump(mode="json"))
     else:
         base_reasons.append("本机缺少 SAM 2.1 运行时或权重，使用合体轨道。")
     observed = []
@@ -970,7 +1033,7 @@ def split_video(
             diagnostic["reading_sha256"] = {
                 str(q["frame"]): frames[q["frame"]].sha256 for q in questions if q}
             quality["interruption"] = diagnostic
-        (folder.parent / "delivery.zip").replace(root / "delivery.zip")
+        (folder.parent / "delivery.zip").replace((output or root) / "delivery.zip")
     return dict(accounts=accounts, reasons=reasons, registration=list(alignment.l1_shift_xy_px),
                 **({"applied_to_measured_tracks": False} if use_rd else {}),
                 source="sam-auto-subparts" if tracking else "merged-only",
@@ -1059,7 +1122,9 @@ def _frozen_plate(request, preview):
     return ("neutral_studio" in modes if modes else None), plates[0].fingerprint() if plates else None
 
 
-def publish(root, record, replay=None):
+def publish(root, record, replay=None, *, output: Path | None = None, saved_sam: dict | None = None):
+    """Read the original evidence in place and optionally stage derived files for recovery."""
+    output = output or root
     anchors = {}
     for key, expected in record["anchors"].items():
         path = root / (key + ".png")
@@ -1068,7 +1133,7 @@ def publish(root, record, replay=None):
         with Image.open(path) as im:
             anchors[key] = im.convert("RGBA")
     spec = record["spec"]
-    pack = root / "delivery.zip"
+    pack = output / "delivery.zip"
     request, preview = record["request"], record["preview"]
     kinematics = dict(preview.get("kinematics") or {})
     expect_studio, expected_plate_sha256 = _frozen_plate(request, preview)
@@ -1083,8 +1148,11 @@ def publish(root, record, replay=None):
         if compiled is not None:
             plate, _ = TokenHubVideoBackend.validate_plate_archive(root, compiled)
             expect_studio = plate is not None
-    if replay and (expect_studio or rd):
+    if replay and (expect_studio or rd or saved_sam is not None):
         raise ValueError("research delivery requires fresh reconstruction")
+    # Only a completed, approved job has an identity to bind for recovery.
+    completed = record.get("approval") and (record.get("receipt") or {}).get("state") == "completed"
+    observed_sam = {} if completed and saved_sam is None else None
     if replay:
         # The replay is an operator-installed, hash-pinned archive, never a client path.
         shutil.copyfile(replay / "dual-track.zip", pack)
@@ -1117,6 +1185,9 @@ def publish(root, record, replay=None):
             expect_studio=expect_studio,
             legacy_scalar_upload_sha256=request.get("legacy_scalar_upload_sha256"),
             delivery_total_ticks=total_ticks,
+            output=output,
+            saved_sam=saved_sam,
+            observed_sam=observed_sam,
         )
     contract, gif, _ = inspect_delivery(pack, measurements=score)
     stage = contract["stage"]
@@ -1130,14 +1201,18 @@ def publish(root, record, replay=None):
             raise ValueError("交互包终态与冻结终态不一致")
     if set(score["accounts"]) != set(ACCOUNTS) or (contract["verdict"] == FALLBACK and not score["reasons"]):
         raise ValueError("缺少三账或降级原因")
-    (root / "preview.gif").write_bytes(gif)
+    (output / "preview.gif").write_bytes(gif)
     from ..jsonio import atomic_write_json
     if score.get("applied_to_measured_tracks", False) is not False:
         raise ValueError("局修不能写入测量层")
-    atomic_write_json(root / "measurements.json", {**score, "applied_to_measured_tracks": False})
-    files = [file_descriptor(root / name, key) for name, key in (
-        ("delivery.zip", "package"), ("preview.gif", "preview"), ("measurements.json", "measurements"),
+    atomic_write_json(output / "measurements.json", {**score, "applied_to_measured_tracks": False})
+    files = [file_descriptor(output / name, key) for name, key in (
+        ("delivery.zip", "package"), ("preview.gif", "preview"), ("measurements.json", "measurements"))]
+    files.extend(file_descriptor(root / name, key) for name, key in (
         ("actor-start.png", "actor-start"), ("actor-end.png", "actor-end"), ("prop-start.png", "prop-start"),
-        ("prop-end.png", "prop-end"))]
-    return dict(**contract, files=files, source=score["source"], reasons=score["reasons"],
-                accounts=list(ACCOUNTS), assetId="event:" + record["id"])
+        ("prop-end.png", "prop-end")))
+    result = dict(**contract, files=files, source=score["source"], reasons=score["reasons"],
+                  accounts=list(ACCOUNTS), assetId="event:" + record["id"])
+    if observed_sam:
+        result["sam_receipts"] = observed_sam
+    return result

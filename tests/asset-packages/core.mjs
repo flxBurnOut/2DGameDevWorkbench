@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { fixtureReconstruction } from '../game-engineering/measurement-fixture.mjs';
 import fs, { mkdtemp, mkdir, readFile, writeFile, rm, readdir, utimes } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
+import { deflateRawSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -146,6 +147,26 @@ try {
   const duplicateSelection = await commitAssetPackages(root, manifest, { commandId: 'duplicate-new', selections: [manifestInspection, otherInspection].map(item => ({ inspectionId: item.inspectionId, candidateId: item.candidates[0].id })) });
   assert.equal(duplicateSelection.importedCount, 1); assert.equal(duplicateSelection.reusedCount, 0);
   const exact = await inspect(await zipBytes(manifestZip)); assert.equal(exact.candidates[0].duplicate.exact, true);
+  const reusedReceipt = await commit(exact, 'valid-reuse');
+  assert.equal(reusedReceipt.reusedCount, 1);
+  const original = await readImportedAsset(root, reusedReceipt.assets[0].id, manifest);
+  const oldFile = await resolveImportedAssetFile(root, original, 'prop.png', manifest);
+  const damaged = Buffer.from(png);
+  damaged[damaged.length - 1] ^= 1;
+  await writeFile(oldFile, damaged); // Same length as the source, after a successful inspection.
+  assert.deepEqual(await commit(exact, 'valid-reuse'), reusedReceipt);
+  await assert.rejects(commit(exact, 'corrupt-reuse'), /same.*prop\.png.*还原/);
+  assert.equal(await readAssetPackageCommit(root, manifest, 'corrupt-reuse'), null);
+  assert.deepEqual(await readFile(oldFile), damaged);
+  const damagedCandidate = (await inspect(await zipBytes(manifestZip))).candidates[0];
+  assert.equal(damagedCandidate.status, 'incomplete');
+  assert.equal(damagedCandidate.duplicate, undefined);
+  assert.match(damagedCandidate.missing.join(' '), /same.*prop\.png.*还原/);
+  await fs.rename(oldFile, oldFile + '.damaged');
+  await assert.rejects(commit(exact, 'missing-reuse'), /same.*prop\.png.*还原/);
+  assert.deepEqual(await readFile(oldFile + '.damaged'), damaged);
+  await writeFile(oldFile, png, { flag: 'wx' });
+  assert.equal((await commit(exact, 'corrupt-reuse')).reusedCount, 1);
   newManifest.entries[0].files[0].sha256 = '0'.repeat(64);
   manifestZip.file('forge-assets.json', JSON.stringify(newManifest));
   assert.equal((await inspect(await zipBytes(manifestZip))).candidates[0].status, 'incomplete');
@@ -161,6 +182,31 @@ try {
   const corrupted = Buffer.from(await zipBytes(new JSZip().file('file.txt', 'content')));
   corrupted[38] ^= 1;
   assert.throws(() => readBoundedAssetZip(corrupted), /校验|解压/);
+
+  // JSZip stores directories without compression. Construct a DEFLATE entry
+  // with the same zero-length declaration produced by Python's zipfile.
+  async function directoryZip(encoded, crc = 0) {
+    const zip = new JSZip().file('actor_', encoded).file('actor/frame.png', png, { createFolders: false });
+    const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' });
+    const central = bytes.readUInt32LE(bytes.length - 6);
+    for (const [header, name] of [[8, 30], [central + 10, central + 46]]) {
+      bytes.write('actor/', name);
+      bytes.writeUInt16LE(8, header);
+      bytes.writeUInt32LE(crc, header + 6);
+      bytes.writeUInt32LE(0, header + 14);
+    }
+    return bytes;
+  }
+  const emptyDirectory = deflateRawSync(Buffer.alloc(0));
+  const members = readBoundedAssetZip(await directoryZip(emptyDirectory));
+  assert.deepEqual([...members.keys()], ['actor/frame.png']);
+  assert.deepEqual(members.get('actor/frame.png'), png);
+  for (const bytes of [
+    await directoryZip(emptyDirectory, 1),
+    await directoryZip(deflateRawSync(Buffer.from('x'))),
+    await directoryZip(Buffer.concat([emptyDirectory, Buffer.from('x')])),
+    await directoryZip(emptyDirectory.subarray(0, 1)),
+  ]) assert.throws(() => readBoundedAssetZip(bytes), /目录|校验|解压/);
 
   // Re-check all staged hashes before the atomic publication.
   const tamper = await inspect(png, 'tamper.png');
@@ -372,8 +418,18 @@ try {
   const withDiagnostic = (fields) => ({ interaction_quality: { applied_to_measured_tracks: false,
     interruption: { ...diagnostic, ...fields } } });
   assert.equal((await inspectCapabilities(explicit, withDiagnostic({}))).status, 'material');
+  const parametric = { delivered_prop_mode: 'parametric', applied_to_measured_tracks: false };
+  const syncDiagnostic = (action, source_indices) => withDiagnostic({
+    source_indices, synchronization: { action }, branch: 'parametric', replay: { retained_mpx: 0 },
+  });
+  for (const action of ['direct', 'ask']) {
+    const patch = { ...syncDiagnostic(action, [0]), kinematic_reconstruction: parametric };
+    assert.equal((await inspectCapabilities(explicit, patch)).status, 'material');
+  }
   for (const patch of [{ interaction_quality: { applied_to_measured_tracks: true } },
       withDiagnostic({ source_indices: [2] }), withDiagnostic({ applied_to_playback: true }),
+      withDiagnostic({ source_indices: [JSON.rawJSON('0e0')] }), withDiagnostic({ version: JSON.rawJSON('1.0') }),
+      withDiagnostic({ replay: [] }),
       withDiagnostic({ synchronization: { action: 'direct' } }),
       withDiagnostic({ replay: { source_indices: [3] } }),
       { interaction_quality: { applied_to_measured_tracks: false, source_indices: [99] } },
@@ -430,24 +486,25 @@ try {
     roleFormat = 'coip-role-playback-v2',
     sourceIndices = null,
     ptsSeconds = null,
+    stagePatch = {},
     measurementPatch = {},
     mutate = () => {},
-    fakeGif = false,
-    undersizedSheet = false,
+    previewGifBytes = gifBytes,
+    sheetOverride = null,
+    firstFrame = png,
   } = {}) {
     const count = holdTicks.length;
     const realSheet = await sharp({ create: { width: 16 * count, height: 16, channels: 4, background: '#00000000' } })
       .composite(Array.from({ length: count }, (_, i) => ({ input: i % 2 === 0 ? png : frame2, left: i * 16, top: 0 })))
       .png()
       .toBuffer();
-    const sheetBytes = undersizedSheet ? png : realSheet;
-    const previewGifBytes = fakeGif ? Buffer.from('GIF89a') : gifBytes;
+    const sheetBytes = sheetOverride ?? realSheet;
     const inner = new JSZip();
     const roleRefs = {};
     for (const role of ['actor', 'prop', 'merged']) {
       const frames = [];
       for (let i = 0; i < count; i++) {
-        const frameBytes = i % 2 === 0 ? png : frame2;
+        const frameBytes = i === 0 ? firstFrame : i % 2 === 0 ? png : frame2;
         const rel = `frames/${String(i + 1).padStart(4, '0')}.png`;
         inner.file(`${role}/${rel}`, frameBytes, { createFolders: false });
         frames.push({ path: rel, sha256: sha(frameBytes) });
@@ -498,7 +555,7 @@ try {
       hold_ticks: holdTicks,
       frame_durations: frameDurations,
     };
-    const stageBuf = Buffer.from(JSON.stringify(stageObj));
+    const stageBuf = Buffer.from(JSON.stringify({ ...stageObj, ...stagePatch }));
     inner.file('stage.json', stageBuf, { createFolders: false });
     const isPass = verdict === 'PASS_DUAL_TRACK';
     const manifestObj = {
@@ -584,7 +641,48 @@ try {
   assert.equal(v2Fallback.metadata.verdict, 'FALLBACK_MERGED');
   assert.equal(v2Fallback.metadata.dual_tracks_playable, false);
 
-  for (const { label, opts } of [
+  // JSON.stringify would otherwise normalize integer-valued floats before validation.
+  const animated = await sharp([png, frame2], { join: { animated: true } }).gif().toBuffer();
+  const corruptGif = Buffer.from(animated);
+  corruptGif.subarray(-10, -2).fill(0xff); // Break only the second image's LZW data, preserving the trailer.
+  assert.equal((await sharp(corruptGif, { animated: true }).metadata()).pages, 2);
+  const floating = await buildV2OuterEvent({
+    stageFps: JSON.rawJSON('24.0'),
+    stagePatch: { pts_seconds: [JSON.rawJSON('0e0'), .25, .5, .75, 1, 1.25, 1.5, 1.75] },
+    mutate: kr => { kr.sampling.exposure_sheet.pts_seconds = [0, .25, .5, .75, 1, 1.25, 1.5, 1.75]; },
+    measurementPatch: {
+      ...withDiagnostic({ source_indices: [0, 6, 12, 18, 24, 30, 36, 42], reason: 'unsupported_clock' }),
+      diagnostics: { total_ticks: JSON.rawJSON('48.0'), sample: [0.125] },
+    },
+    previewGifBytes: animated,
+  });
+  assert.equal(floating.status, 'material', JSON.stringify(floating.missing));
+  const wrongSheet = await sharp(png).resize(128, 16).jpeg().toBuffer();
+  const rejectedCases = [
+    ...['direct', 'ask'].map(action => ({ label: `v2 interruption ${action}`, opts: {
+      mutate: kr => Object.assign(kr, parametric),
+      measurementPatch: syncDiagnostic(action, [0, 6, 12, 18, 24, 30, 36, 42]),
+    } })),
+    { label: 'contradictory exposure timestamps', opts: { mutate: kr => {
+      kr.sampling.exposure_sheet.pts_seconds = [0, .25, .5, .75, 1, 1.25, 1.5, 2];
+    } } },
+    { label: 'boolean timestamp', opts: { mutate: (_, m) => { m.pts_seconds = [false, .25, .5, .75, 1, 1.25, 1.5, 1.75]; } } },
+    { label: 'three-dimensional stage', opts: { stagePatch: { size: [16, 16, 1] } } },
+    { label: 'float stage size', opts: { stagePatch: { size: [16, JSON.rawJSON('16.0')] } } },
+    { label: 'float source index', opts: { stagePatch: { source_indices: [0, JSON.rawJSON('6e0'), 12, 18, 24, 30, 36, 42] } } },
+    { label: 'float hold', opts: { stagePatch: { hold_ticks: [JSON.rawJSON('4.0'), 6, 5, 8, 7, 5, 6, 7] } } },
+    { label: 'float manifest clock', opts: { mutate: (_, m) => { m.base_hz = JSON.rawJSON('2.4e1'); } } },
+    { label: 'float role duration', opts: { roleClockOverride: { actor: {
+      clock_version: 1, base_hz: 24, total_ticks: 48, hold_ticks: v2Pass.metadata.hold_ticks,
+      frame_durations: [4, 6, 5, 8, 7, 5, 6, JSON.rawJSON('7.0')],
+    } } } },
+    { label: 'float measurement boundary', opts: { mutate: kr => { kr.temporal_rd.boundaries_ticks[0] = JSON.rawJSON('0.0'); } } },
+    { label: 'GIF in place of frame PNG', opts: { firstFrame: gifBytes } },
+    { label: 'JPEG in place of sheet PNG', opts: { sheetOverride: wrongSheet } },
+    { label: 'GIF missing trailer', opts: { previewGifBytes: animated.subarray(0, -1) } },
+    { label: 'corrupt second GIF image', opts: { previewGifBytes: corruptGif } },
+    { label: 'fake 6-byte GIF89a', opts: { previewGifBytes: Buffer.from('GIF89a') } },
+    { label: 'undersized 1-frame spritesheet', opts: { sheetOverride: png } },
     { label: 'missing merged_source', opts: { mutate: (_, m) => { delete m.merged_source; } } },
     { label: 'legacy merged_source', opts: { mutate: (_, m) => { m.merged_source = 'legacy_observed_foreground'; } } },
     { label: 'wrong branch', opts: { mutate: (kr) => { kr.merged_source = 'purified_merged_fallback'; } } },
@@ -601,17 +699,18 @@ try {
     { label: 'mixed coip-role-playback-v1 inside v2', opts: { roleFormatOverride: { actor: 'coip-role-playback-v1' } } },
     { label: 'repeated source_indices in v2', opts: { sourceIndices: [0, 6, 6, 18, 24, 30, 36, 42], ptsSeconds: [0, 0.25, 0.25, 0.75, 1.0, 1.25, 1.5, 1.75] } },
     { label: 'contradictory measurement hold_ticks', opts: { measurementPatch: { kinematic_reconstruction: { applied_to_measured_tracks: false, sampling: { hold_ticks: [6, 4, 5, 8, 7, 5, 6, 7] } } } } },
-    { label: 'fake 6-byte GIF89a', opts: { fakeGif: true } },
-    { label: 'undersized 1-frame spritesheet', opts: { undersizedSheet: true } },
     { label: 'non-positive hold_ticks', opts: { holdTicks: [0, 6, 5, 8, 7, 5, 6, 11], frameDurations: [0, 6, 5, 8, 7, 5, 6, 11] } },
     { label: 'stage fps != base_hz', opts: { stageFps: 8 } },
     { label: 'missing explicit capabilities in v2', opts: { omitExplicitCapabilities: true } },
     { label: 'role track clock mismatch', opts: { roleClockOverride: { prop: { clock_version: 1, base_hz: 24, total_ticks: 48, hold_ticks: [6, 4, 5, 8, 7, 5, 6, 7], frame_durations: [6, 4, 5, 8, 7, 5, 6, 7] } } } },
     { label: 'v1 mixing v2 clock fields rejected', opts: { format: 'coip-dual-track-v1', roleFormat: 'coip-role-playback-v1' } },
-  ]) {
+  ];
+  const accepted = [];
+  for (const { label, opts } of rejectedCases) {
     const bad = await buildV2OuterEvent(opts);
-    assert.notEqual(bad?.status, 'material', `expected rejection for: ${label}`);
+    if (bad?.status !== 'incomplete') accepted.push(label);
   }
+  assert.deepEqual(accepted, []);
 
   console.log('Package core passed: mixed/legacy archives, missing parameters/media, grouped objects, exact playback, source/Godot wrappers, hash/path/duplicate/link defenses, atomic/idempotent commit, interrupted lock recovery, event raw_observed_comparator, and coip-dual-track-v2 validation.');
 } finally { await rm(root, { recursive: true, force: true }); }

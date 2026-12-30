@@ -332,6 +332,20 @@ def test_premultiplied_alpha_conventions_empty_partial_and_hidden_rgb():
     assert np.array_equal(d_alpha, d_alpha_p)
 
 
+def test_pairwise_distortion_ignores_only_globally_transparent_pixels():
+    rng = np.random.default_rng(917)
+    pixels = rng.integers(0, 256, size=(6, 1, 12, 4), dtype=np.uint8)
+    pixels[::2, :, ::2, 3] = 0
+    pixels[1::2, :, 1::2, 3] = 0
+    padded = rng.integers(0, 256, size=(6, 7, 9, 4), dtype=np.uint8)
+    padded[..., 3] = 0
+    assert all(not matrix.any() for matrix in trd.build_pairwise_distortion_matrices(padded))
+    padded[:, 1::2, 1:8:2] = pixels.reshape(6, 3, 4, 4)
+    for sparse, dense in zip(trd.build_pairwise_distortion_matrices(padded),
+                             trd.build_pairwise_distortion_matrices(pixels), strict=True):
+        np.testing.assert_array_equal(sparse, dense)
+
+
 @pytest.mark.parametrize("n,m,vfr", [(25, 24, False), (49, 48, False), (11, 16, True)])
 def test_direct_interval_distortion_oracle_matches_dw_t(n: int, m: int, vfr: bool):
     frames = _make_synthetic_clip(n, h=6, w=10, seed=100 + n, partial_alpha=True)
@@ -516,6 +530,35 @@ def test_v2_monotonic_veto_cannot_be_overridden():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("ticks,k,shared", [(24, 8, True), (48, 8, False), (48, 5, False)])
+def test_merged_fallback_solves_once_on_the_delivered_reference(ticks, k, shared):
+    from unittest.mock import patch
+    from sprite_pipeline.coip.event_sampling import sample_branch_rd
+
+    clock = _make_real_clock(ticks + 1)
+    purified = _make_synthetic_clip(ticks + 1, partial_alpha=True)
+    candidate = purified if shared else np.zeros_like(purified)
+    with (
+        patch.object(trd, "solve_constrained_rd_dp", wraps=trd.solve_constrained_rd_dp) as solve,
+        patch.object(trd, "build_pairwise_distortion_matrices", wraps=trd.build_pairwise_distortion_matrices) as build,
+    ):
+        result = sample_branch_rd(
+            clock, candidate, None, None, {}, {"motion": "in_place"}, k=k, total_ticks=ticks,
+            fallback_frames_rgba=purified,
+        )
+
+    modes = ["constrained_rd", "cap_matched_rd"]
+    if k == 5:  # Five slots cannot cover 48 ticks at the 8-tick cap.
+        modes.append("unconstrained_rd")
+    assert [call.kwargs["mode"] for call in solve.call_args_list] == modes
+    assert build.call_count == (1 if shared else 2)
+    assert not result["dual_track_feasible"] and result["fallback_schedule_audit"]["schedule_ok"]
+    oracle = trd.direct_interval_distortion_oracle(
+        purified, clock, ticks, source_indices=result["indices"], hold_ticks=result["hold_ticks"],
+    )
+    assert result["objective_cost"] == pytest.approx(oracle["sheet_total_rgb_l1"], abs=1e-12)
+
+
 def test_rational_ms_bounds_and_canonical_1s_2s_fixtures():
     # Exact rational 1000/3 ms admits 8 ticks @ 24 Hz; truncated 333 ms rejects 8 ticks!
     assert trd.ms_to_max_ticks(Fraction(1000, 3), 24) == 8
@@ -563,6 +606,15 @@ def test_rational_ms_bounds_and_canonical_1s_2s_fixtures():
         tl49, sheet_2s, dist49, expected_k=8, expected_total_ticks=48, params=trd.TemporalRDParams.for_2s(),
     )
     assert audit_ok["causal_ok"], audit_ok["causal_errors"]
+    shifted_pts = trd.ExposureSheet.from_schedule(indices_2s, holds_2s, [t + 1 / 24 for t in sheet_2s.pts_seconds])
+    bounds = dict(expected_k=8, expected_total_ticks=48)
+    assert "source_pts_mismatch" in trd.audit_delivered_sheet(tl49, shifted_pts, dist49, **bounds)["causal_errors"]
+    invalid = dist49.copy()
+    invalid[indices_2s[0], indices_2s[1]] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        trd.audit_delivered_sheet(tl49, sheet_2s, invalid, **bounds)
+    with pytest.raises(ValueError, match="finite"):
+        trd.check_declarative_feasibility(tl49, invalid, indices_2s, holds_2s, **bounds)
 
     # Truncated 333 ms MUST reject the 8-tick hold!
     audit_333 = trd.audit_delivered_sheet(
@@ -607,6 +659,78 @@ def test_rational_ms_bounds_and_canonical_1s_2s_fixtures():
         tl25, sheet_1s, dist25, expected_k=8, expected_total_ticks=24, params=trd.TemporalRDParams.for_1s(),
     )
     assert audit_1s["causal_ok"], audit_1s["causal_errors"]
+
+
+@pytest.mark.parametrize("scale", [1, 2])
+def test_continuous_contact_can_finish_but_not_start_on_release(scale):
+    n = 24 * scale + 1
+    clock = _make_real_clock(n)
+    indices = [i * scale for i in (0, 3, 6, 9, 12, 16, 20, 24)]
+    holds = [h * scale for h in (2, 4, 3, 3, 3, 3, 3, 3)]
+    sheet = trd.ExposureSheet.from_schedule(indices, holds, [clock.pts_floats[i] for i in indices])
+    states = ["adjacent" if 3 * scale <= i < 12 * scale else "separated" for i in range(n)]
+    params = trd.TemporalRDParams(max_prop_step=1.0)
+    dist = np.zeros((n, n))
+    bounds = dict(expected_k=8, expected_total_ticks=n - 1, params=params)
+    for onset in (9, 12):
+        positions = [0 if i < onset * scale else 3 if i < 12 * scale else 10 for i in range(n)]
+        timeline = trd.V2TemporalAdapter(params).adapt(
+            clock, {"motion": "translate", "interaction": {"contact_first": True}},
+            _make_v2_observation(clock, positions=positions, contact_statuses=states),
+        )
+        ok, reasons = trd.check_declarative_feasibility(timeline, dist, indices, holds, **bounds)
+        audit = trd.audit_delivered_sheet(timeline, sheet, dist, **bounds)
+        assert ok == (onset < 12)
+        assert audit["causal_ok"] == ok
+        assert audit["causal_errors"] == reasons
+
+
+def test_reversible_response_cannot_hide_native_onset_before_displayed_touch():
+    clock = _make_real_clock(8)
+    timeline = trd.V2TemporalAdapter().adapt(
+        clock, {"motion": "in_place", "interaction": {"contact_first": True, "reversible": True}},
+        _make_v2_observation(clock, activations=[0, 1, 1, 0, 0, 1, 1, 0],
+                             contact_statuses=["separated", "adjacent", "adjacent", "unknown"] + ["adjacent"] * 4),
+    )
+    indices = [0, 3, 4, 5, 7]
+    sheet = trd.ExposureSheet.from_schedule(indices, [1, 1, 1, 2, 3], [clock.pts_floats[i] for i in indices])
+    audit = trd.audit_delivered_sheet(timeline, sheet, np.zeros((8, 8)), expected_k=5, expected_total_ticks=8)
+    assert audit["pre_contact_violation"] and "pre_contact_response" in audit["causal_errors"]
+
+
+def test_continuous_release_before_motion_does_not_displace_a_feasible_optimum():
+    clock = _make_real_clock(8)
+    timeline = trd.V2TemporalAdapter().adapt(
+        clock, {"motion": "in_place", "interaction": {"contact_first": False, "reversible": True, "contact": [0, 1]}},
+        _make_v2_observation(clock, activations=[0] * 6 + [1, 1],
+                             contact_statuses=["adjacent"] * 3 + ["separated"] * 5),
+        continuous_contact=True,
+    )
+    cost = np.ones((8, 6))
+    cost[5] = 0  # Cheap, but this separated frame precedes the response.
+    problem = trd.ConstrainedRDProblem(timeline, np.zeros((8, 8)), cost, k=4, m=6)
+    sheet = trd.solve_constrained_rd_dp(problem)
+    assert sheet is not None and 5 not in sheet.source_indices
+    assert sheet.objective_cost == trd.solve_constrained_rd_exhaustive(problem)
+
+
+def test_caller_eligibility_cannot_reinstate_unsafe_frames():
+    clock = _make_real_clock(6)
+    timeline = trd.V2TemporalAdapter().adapt(
+        clock, {"motion": "in_place"}, _make_v2_observation(clock, activations=[0, 0, 0, 1, 1, 1]),
+        frame_eligible=[True, False, True, True, True, True],
+    )
+    allowed = [True, True, True, True, False, True]
+    dist = np.zeros((6, 6))
+    cost = np.ones((6, 6))
+    cost[1] = 0
+    result = trd.solve_dual_track_candidate(timeline, dist, cost, k=4, m=6, eligible=allowed)
+    assert result["dual_track_feasible"]
+    assert result["candidate_sheet"].source_indices == (0, 2, 3, 5)
+    ok, reasons = trd.check_declarative_feasibility(
+        timeline, dist, [0, 1, 3, 5], [1, 2, 1, 2], expected_k=4, expected_total_ticks=6, eligible=allowed,
+    )
+    assert not ok and "ineligible_frame" in reasons
 
 
 def test_128_trial_exhaustive_exactness_and_declarative_oracle():

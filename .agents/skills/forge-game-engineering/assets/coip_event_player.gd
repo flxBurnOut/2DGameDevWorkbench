@@ -274,7 +274,6 @@ func set_confirmed_prop_texture(texture: Texture2D, confirmed_id: String = "cust
 		return
 	_confirmed_prop_texture = texture
 	_confirmed_prop_id = confirmed_id
-	_write_confirmed_frame_texture(texture)
 	if _state == State.IDLE or _state == State.RESTORED:
 		_show_confirmed_prop()
 
@@ -288,6 +287,10 @@ func commit_terminal_as_confirmed(confirmed_id: String = "P_S1") -> bool:
 
 func _write_confirmed_frame_texture(texture: Texture2D) -> void:
 	if prop_layer == null or prop_layer.sprite_frames == null:
+		return
+	var current := prop_layer.sprite_frames
+	if (current.has_animation(&"confirmed") and current.get_frame_count(&"confirmed") > 0
+			and current.get_frame_texture(&"confirmed", 0) == texture):
 		return
 	if not _prop_frames_cloned:
 		prop_layer.sprite_frames = prop_layer.sprite_frames.duplicate(true) as SpriteFrames
@@ -317,6 +320,9 @@ func _show_confirmed_prop() -> void:
 	prop_layer.z_as_relative = true
 	prop_layer.z_index = Z_PROP
 	prop_layer.stop()
+	# Replacing SpriteFrames resets the displayed frame. Defer until leaving the event pose.
+	if _confirmed_prop_texture != null:
+		_write_confirmed_frame_texture(_confirmed_prop_texture)
 	if prop_layer.sprite_frames != null and prop_layer.sprite_frames.has_animation(&"confirmed"):
 		prop_layer.animation = &"confirmed"
 		prop_layer.set_frame_and_progress(0, 0.0)
@@ -425,7 +431,6 @@ func reset(reset_confirmed_to_initial: bool = false) -> void:
 	if reset_confirmed_to_initial and _initial_prop_texture != null:
 		_confirmed_prop_texture = _initial_prop_texture
 		_confirmed_prop_id = "P_S0"
-		_write_confirmed_frame_texture(_initial_prop_texture)
 	_enter_idle_visuals()
 	set_process(_clock_mode == ClockMode.AUTO)
 
@@ -589,8 +594,8 @@ func interrupt(policy: String) -> bool:
 				return true
 
 	elif _state == State.REBOUNDING:
+		var rebound_slot: int = _rebound_schedule[clampi(_rebound_step_index, 0, _rebound_schedule.size() - 1)]
 		if policy == "latch":
-			var rebound_slot: int = _rebound_schedule[clampi(_rebound_step_index, 0, _rebound_schedule.size() - 1)]
 			_transition_generation += 1
 			_state = State.LATCHED
 			prop_layer.visible = true
@@ -603,7 +608,6 @@ func interrupt(policy: String) -> bool:
 			event_interrupted.emit(policy, rebound_slot)
 			return true
 		if policy == "restore_confirmed":
-			var interrupted_slot: int = _current_slot
 			_transition_generation += 1
 			_state = State.RESTORED
 			_rebound_schedule = PackedInt32Array()
@@ -613,7 +617,7 @@ func interrupt(policy: String) -> bool:
 			merged_layer.visible = false
 			_show_confirmed_prop()
 			_show_idle_actor()
-			event_interrupted.emit(policy, interrupted_slot)
+			event_interrupted.emit(policy, rebound_slot)
 			return true
 		if policy == "spring_rebound":
 			# Idempotent no-op during active rebound.

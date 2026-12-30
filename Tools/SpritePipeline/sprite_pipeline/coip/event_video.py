@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 from ..errors import ConflictError
@@ -13,7 +15,7 @@ from .backends.tokenhub_video import TokenHubVideoBackend, opaque_anchor, sprite
 from .cli import recover_step, run_status
 from .conditioning import (RouteAResearchConditioningRequest, build_studio_plate_contract,
                            compile_conditioning_prompt, compose_anchor_on_plate)
-from .ledger import ExperimentLedger
+from .ledger import ExperimentLedger, LedgerConflict, readonly_uri
 
 
 def offline():
@@ -224,10 +226,32 @@ def prepare_research(root, identity, request: RouteAResearchConditioningRequest,
     )
 
 
-def current(root, identity):
+def checked_session(root, identity, request=None, receipt=None):
     session, frozen = vidu_cli._read_job(root, identity)
-    if (session.mock_video is not None) != offline():
+    if (session.mock_video is not None) != offline() or (request and request["offline"] != offline()):
         raise ConflictError("后端模式已切换，请在原服务恢复")
+    if request and any(request[key] != frozen[key] for key in ("request_id", "approval_token")):
+        raise LedgerConflict("原始回执与冻结请求不一致")
+    # Opening ExperimentLedger creates a database. A missing receipt must stay missing on recovery.
+    database = inside(root, root / "ledger.db")
+    if not database.is_file():
+        raise LedgerConflict("缺少原始事件账本")
+    if receipt and receipt.get("job_id"):
+        # Check the original job before polling, even when the restored ledger is older than event.json.
+        with closing(sqlite3.connect(readonly_uri(database), uri=True)) as db:
+            latest = db.execute(
+                """SELECT e.state, e.job_id FROM events e JOIN requests r ON r.id=e.request_id
+                   WHERE r.id=? AND r.digest=? ORDER BY e.seq DESC LIMIT 1""",
+                (frozen["request_id"], frozen["approval_token"]),
+            ).fetchone()
+        if (not latest or latest[1] != receipt["job_id"] or receipt.get("request_id") != frozen["request_id"]
+                or receipt.get("state") == "completed" and latest[0] != "completed"):
+            raise LedgerConflict("原始作业与账本回执不一致")
+    return session, frozen
+
+
+def current(root, identity):
+    session, frozen = checked_session(root, identity)
     ledger = ExperimentLedger(root / "ledger.db")
     runner = session.runner(root, ledger, ledger.plan(session.plan_sha256))
     step, = runner.preview()

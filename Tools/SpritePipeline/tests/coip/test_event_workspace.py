@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import io
+import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,10 +15,11 @@ from sprite_pipeline.api_app import create_api
 from sprite_pipeline.asset_catalog import AssetCatalog
 from sprite_pipeline.collaboration.contracts import digest
 from sprite_pipeline.collaboration.structure_parser import PARSER_VERSION
-from sprite_pipeline.coip import event_video
+from sprite_pipeline.coip import event_delivery, event_video
+from sprite_pipeline.coip.backends.tokenhub_video import TokenHubVideoBackend
 from sprite_pipeline.coip.event_stage import EventSpec, stage_images
 from sprite_pipeline.coip.events import Command, Events, fingerprint
-from sprite_pipeline.coip.ledger import ExperimentLedger
+from sprite_pipeline.coip.ledger import ExperimentLedger, LedgerConflict
 from sprite_pipeline.errors import ConflictError
 from sprite_pipeline.jsonio import atomic_write_json
 from sprite_pipeline.service import SpritePipelineService
@@ -193,6 +195,180 @@ def test_freeze_cas_authorization_and_no_double_post(workspace, monkeypatch):
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg required for local fixture")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_interrupted_delivery_verifies_native_archive_before_local_recovery(workspace, monkeypatch, legacy):
+    data = draft(workspace)
+    row = workspace.handle(Command(operation="freeze", revision=0, spec=data))
+    args = dict(id=row["id"], revision=row["revision"])
+    workspace.handle(Command(operation="submit", approval=row["approval"], authorized=True, spec=data, **args))
+    root = workspace.path(row)
+    step, _, ledger = event_video.current(root, row["id"])
+    success = TokenHubVideoBackend._success
+    backends = []
+
+    def capture(self, compiled, result):
+        backends.append(self)
+        if legacy:
+            result = result.model_copy(update={"sprite_manifest": None})
+        return success(self, compiled, result)
+
+    monkeypatch.setattr(TokenHubVideoBackend, "_success", capture)
+    # Interrupt between durable provider completion and local publication.
+    assert event_video.execute(root, "poll", row["id"])["steps"][0]["state"] == "completed"
+    backend, = backends
+    result = ledger.result(step.request_id)
+    native = root / "coip-video" / f"{step.approval_token}.json"
+    folder = root / "coip-vidu" / step.approval_token
+    sprites, upload = folder / "sprites.json", folder / "upload.json"
+    originals = {path: path.read_bytes() for path in (native, sprites, upload)}
+    if legacy:
+        assert "sprite_manifest" not in result.model_dump()
+    else:
+        assert result.sprite_manifest.read_bytes(root) == originals[sprites]
+    history = ledger.history(step.request_id)
+    monkeypatch.setattr(TokenHubVideoBackend, "_submit", lambda *a: pytest.fail("unexpected resubmission"))
+    monkeypatch.setattr(TokenHubVideoBackend, "_vidu_clip", lambda *a: pytest.fail("unexpected provider poll"))
+    monkeypatch.setattr(event_delivery, "SamBridge", lambda root: type("Missing", (), {"weights": root / "missing.pt"})())
+    for change in ("order", "pts", "matte", "sampling"):
+        if change == "matte":
+            values = json.loads(originals[upload])
+            values["tolerance"] += 1
+            atomic_write_json(upload, values)
+        elif change == "sampling":
+            values = json.loads(originals[sprites])
+            values["source_indices"][1] = -1
+            atomic_write_json(sprites, values)
+        else:
+            values = json.loads(originals[native])
+            if change == "order":
+                values["frames"].reverse()
+            else:
+                values["pts_seconds"] = [t * 2 for t in values["pts_seconds"]]
+            atomic_write_json(native, values)
+            if change == "order" or not legacy:
+                # Rebind both replaceable manifests. The receipt still fixes frame order and new PTS.
+                saved = json.loads(originals[sprites])
+                saved["native_manifest"]["sha256"] = hashlib.sha256(native.read_bytes()).hexdigest()
+                atomic_write_json(sprites, saved)
+        with pytest.raises(LedgerConflict):
+            backend.poll(result.provider_job_id)
+        with pytest.raises(LedgerConflict):
+            event_delivery.publish(root, row)
+        interrupted = workspace.handle(Command(operation="recover", **args))
+        assert interrupted["receipt"]["interrupted"] and not (root / "delivery.zip").exists()
+        for path, original in originals.items():
+            path.write_bytes(original)
+    assert workspace.handle(Command(operation="recover", **args))["state"] == "completed"
+    assert ledger.history(step.request_id) == history
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg required for local fixture")
+def test_damaged_delivery_needs_explicit_local_recovery_and_preserves_originals(workspace, monkeypatch):
+    data = draft(workspace)
+    data["interaction"] = dict(version=1, contact=[.2, .8], interruption={"physics_hz": 120})
+    row = workspace.handle(Command(operation="freeze", revision=0, spec=data))
+    args = dict(id=row["id"], revision=row["revision"])
+    workspace.handle(Command(operation="submit", approval=row["approval"], authorized=True, spec=data, **args))
+    monkeypatch.setattr(event_delivery, "SamBridge", lambda root: type("Missing", (), {"weights": root / "missing.pt"})())
+    done = workspace.handle(Command(operation="poll", **args))
+    assert done["state"] == "completed"
+    root = workspace.path(row)
+    ledger = ExperimentLedger(root / "ledger.db")
+    history = ledger.history(row["request"]["request_id"])
+    record = root.parent / "event.json"
+    original_record = record.read_bytes()
+    asset_id = "event:" + row["id"]
+    catalog = AssetCatalog(workspace.service)
+    assert any(asset["id"] == asset_id for asset in catalog.list()["assets"])
+    # A changed clock in event.json must not override the stage inside the verified ZIP.
+    changed = json.loads(original_record)
+    changed["result"]["stage"]["fps"] += 1
+    atomic_write_json(record, changed)
+    assert workspace.record(row["id"])["state"] == "attention_required"
+    assert workspace.handle(Command(operation="recover", **args))["state"] == "attention_required"
+    changed.pop("delivery_digest")  # Older records are checked against the package on playback.
+    atomic_write_json(record, changed)
+    with pytest.raises(ConflictError):
+        workspace.handle(Command(operation="playback", id=row["id"]))
+    record.write_bytes(original_record)
+    # A same-length change must invalidate a previously listed delivery after reopening.
+    damaged = root / "delivery.zip"
+    damaged.write_bytes(b"!" * damaged.stat().st_size)
+    untouched = root / "preview.gif"
+    preview_stat = untouched.stat()
+    workspace = Events(workspace.service)
+    monkeypatch.setattr(event_video, "execute", lambda *a: pytest.fail("local repair touched the provider"))
+    for command in (Command(operation="get", id=row["id"]), Command(operation="poll", **args)):
+        unavailable = workspace.handle(command)
+        assert unavailable["state"] == "attention_required" and not unavailable["result"]
+    assert workspace.handle(Command(operation="list"))["items"][0]["state"] == "attention_required"
+    assert not any(asset["id"] == asset_id for asset in catalog.list()["assets"])
+    assert record.read_bytes() == original_record
+
+    recover = Command(operation="recover", **args)
+    manifest = root / "coip-vidu" / row["request"]["approval_token"] / "sprites.json"
+    original = manifest.read_bytes()
+    manifest.write_bytes(original + b" ")
+    assert workspace.handle(recover)["state"] == "attention_required"
+    assert record.read_bytes() == original_record
+    manifest.write_bytes(original)
+    restored = workspace.handle(recover)
+    assert restored["state"] == "completed" and restored["result"]["stage"] == done["result"]["stage"]
+    assert restored["result"]["verdict"] == done["result"]["verdict"]
+    assert damaged.read_bytes() == b"!" * damaged.stat().st_size
+    assert untouched.stat().st_mtime_ns == preview_stat.st_mtime_ns
+    assert catalog.detail(asset_id)["contentHash"] == restored["result"]["sha256"]
+    assert catalog.file(asset_id, "package").read_bytes()[:2] == b"PK"
+    roots = []
+    monkeypatch.setattr("sprite_pipeline.coip.events.reading_frames", lambda path, *_: roots.append(path) or {})
+    assert workspace.handle(Command(operation="playback", id=row["id"]))["tracks"]["merged"]
+    assert roots == [root]
+    assert workspace.handle(recover) == restored
+    untouched.unlink()
+    repaired = workspace.handle(recover)
+    assert repaired["state"] == "completed" and repaired["result"]["sha256"] == restored["result"]["sha256"]
+    assert catalog.file(asset_id, "preview").is_file()
+    assert ledger.history(row["request"]["request_id"]) == history
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg required for local fixture")
+def test_recovery_requires_original_mode_and_receipt_and_never_reauthorizes(workspace, monkeypatch):
+    data = draft(workspace)
+    row = workspace.handle(Command(operation="freeze", revision=0, spec=data))
+    args = dict(id=row["id"], revision=row["revision"])
+    database = workspace.path(row) / "ledger.db"
+    before = database.read_bytes()
+    submit = Command(operation="submit", approval=row["approval"], authorized=True, spec=data, **args)
+    original = workspace.handle(submit)
+    accepted = database.read_bytes()
+    recover = Command(operation="recover", **args)
+    monkeypatch.setattr(TokenHubVideoBackend, "_submit", lambda *a: pytest.fail("unexpected new request"))
+    submitted = workspace.record(row["id"])
+    workspace.save(dict(submitted, receipt=dict(submitted["receipt"], job_id="different-job")))
+    with monkeypatch.context() as changed:
+        changed.setattr(event_video, "execute", lambda *a: pytest.fail("polling an unrelated job"))
+        assert workspace.handle(recover)["state"] == "unknown"
+    workspace.save(submitted)
+    with monkeypatch.context() as changed:
+        changed.delenv("FORGE_COIP_OFFLINE")
+        changed.setattr(event_video, "execute", lambda *a: pytest.fail("backend mode changed"))
+        with pytest.raises(ConflictError):
+            workspace.handle(recover)
+    database.unlink()
+    assert workspace.handle(recover)["state"] == "unknown"
+    assert not database.exists()
+    database.write_bytes(before)
+    unknown = workspace.handle(recover)
+    assert unknown["state"] == "unknown" and "approval" not in unknown
+    assert unknown["receipt"]["job_id"] == original["receipt"]["job_id"]
+    with pytest.raises(ConflictError):
+        workspace.handle(submit)
+    database.write_bytes(accepted)
+    monkeypatch.setattr(event_delivery, "SamBridge", lambda root: type("Missing", (), {"weights": root / "missing.pt"})())
+    assert workspace.handle(recover)["state"] == "completed"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg required for local fixture")
 def test_no_proof_stays_unknown(workspace, monkeypatch):
     row=workspace.handle(Command(operation="freeze",revision=0,spec=draft(workspace)))
     root=workspace.path(row)
@@ -333,7 +509,8 @@ def test_legacy_recovery_checks_derived_geometry_without_resubmitting(workspace,
 
     def completed(root, action, identity, args):
         calls.append(action)
-        return {"steps": [{"request_id": row["request"]["request_id"], "state": "completed"}]}
+        return {"steps": [{"request_id": row["request"]["request_id"], "state": "completed",
+                           "approval_token": row["request"]["approval_token"]}]}
 
     def deliver(root, record, replay):
         published.append(record["preview"]["kinematics"])

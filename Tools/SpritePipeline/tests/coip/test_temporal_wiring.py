@@ -509,6 +509,16 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
         },
     }
     delivery.inspect_delivery(zip_path, measurements=measurements)
+    for field, invalid in (
+        ("applied_to_playback", True), ("applied_to_measured_tracks", True),
+        ("mode", "live"), ("status", "active"), ("version", 2),
+        ("synchronization", {"action": "direct"}), ("replay", []),
+        ("source_indices", indices_2s[::-1]),
+    ):
+        bad = deepcopy(measurements)
+        bad["interaction_quality"]["interruption"][field] = invalid
+        with pytest.raises(ValueError, match="interruption|source_indices"):
+            delivery.inspect_delivery(zip_path, measurements=bad)
     for key, field, invalid in (
         ("temporal_rd", "boundaries_ticks", [0, 48]),
         ("temporal_rd", "clock_version", True),
@@ -531,7 +541,7 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
     # The user-facing playback path must inspect the measurement bytes it returns.
     service = Events.__new__(Events)
     service.root = tmp_path
-    service.record = lambda identity: {"fixture": True}
+    service.record = lambda identity: {"fixture": True, "result": verified}
     service.file = lambda row, key: zip_path if key == "package" else outer_dir / "measurements.json"
     command = Command(operation="playback", id="a" * 32)
     bad = deepcopy(measurements)
@@ -616,6 +626,32 @@ def test_coip_dual_track_v2_python_and_js_validator_roundtrip_and_tamper_rejecti
     assert js_out["count"] == 1
     assert js_out["verdict"] == delivery.PASS
 
+    # The optional exposure timestamps can mix integer and fractional seconds.
+    # Legacy interruption advice cannot be replayed on a variable-hold clock.
+    with_pts = deepcopy(measurements)
+    with_pts["kinematic_reconstruction"]["sampling"]["exposure_sheet"]["pts_seconds"] = [0, *pts_2s[1:]]
+    delivery.inspect_delivery(zip_path, measurements=with_pts)
+    standalone = tmp_path / "stage_assets.py"
+    standalone.write_bytes(staging_script.read_bytes())
+    stage_copy = runpy.run_path(str(standalone))["stage_event"]
+    for field, value in (("pts_seconds", [0.01, *pts_2s[1:]]), ("pts_seconds", [False, *pts_2s[1:]]),
+                         ("interruption", "ask"), ("interruption", "direct")):
+        bad = deepcopy(with_pts)
+        kr = bad["kinematic_reconstruction"]
+        if field == "pts_seconds":
+            kr["sampling"]["exposure_sheet"][field] = value
+        else:
+            kr["delivered_prop_mode"] = "parametric"
+            bad["interaction_quality"]["interruption"].update(
+                branch="parametric", replay={"retained_mpx": [0] * 49}, synchronization={"action": value},
+            )
+        with pytest.raises(ValueError, match=field):
+            delivery.inspect_delivery(zip_path, measurements=bad)
+        (outer_dir / "measurements.json").write_text(json.dumps(bad), encoding="utf-8")
+        with pytest.raises(ValueError, match=field):
+            stage_copy(build_outer_zip(), tmp_path / "invalid", "Assets/Event")
+    (outer_dir / "measurements.json").write_text(json.dumps(measurements), encoding="utf-8")
+
     # Rebuild both layers so the validators see the same stage, with valid hashes.
     def rewrite_stage(**changes):
         path = outer_dir / "dual-track.zip"
@@ -671,6 +707,29 @@ def _decode_coalesced_gif_timeline(gif_path: Path) -> list[tuple[bytes, int]]:
             else:
                 runs.append((rgba, dur))
     return runs
+
+
+@pytest.mark.parametrize("holds,loop", [(None, False), ([3, 5, 2, 1, 6, 7], True)])
+def test_preview_keeps_fully_transparent_intervals_and_timing(tmp_path, holds, loop):
+    paths = []
+    positions = [None, 1, None, None, 5, None]
+    for i, x in enumerate(positions):
+        frame = Image.new("RGBA", (13, 8))
+        if x is not None:
+            frame.putpixel((x, 3), (40, 44, 52, 255))
+        paths.append(tmp_path / f"{i}.png")
+        frame.save(paths[-1])
+    path = tmp_path / "preview.gif"
+    report = build_gif(paths, path, fps=8, hold_ticks=holds, base_hz=24, loop=loop)
+    with Image.open(path) as gif:
+        assert ("loop" in gif.info) is loop
+        assert gif.size == (13, 8)
+    runs = _decode_coalesced_gif_timeline(path)
+    delays = report["durations_ms"]
+    assert [ms for _, ms in runs] == [delays[0], delays[1], delays[2]+delays[3], delays[4], delays[5]]
+    for (rgba, _), x in zip(runs, (None, 1, None, 5, None), strict=True):
+        image = Image.frombytes("RGBA", (13, 8), rgba)
+        assert image.getbbox() == (None if x is None else (x, 3, x + 1, 4))
 
 
 def test_decoded_gif_variable_hold_observable_timeline_and_spritesheet_order(tmp_path: Path):
@@ -962,6 +1021,51 @@ def test_cr_h9_and_m5_inspect_delivery_rejects_mixed_v1_role_non24hz_mismatch_me
                 zout.writestr(name, data)
         return out_zip
 
+    # Keep both layers of hashes valid so these failures exercise the media decoder.
+    def replace_media(role, field, payload):
+        def edit(blobs):
+            key = f"{role}/manifest.json"
+            track = json.loads(blobs[key])
+            ref = track[field]
+            blobs[f"{role}/{ref['path']}"] = payload
+            ref["sha256"] = hashlib.sha256(payload).hexdigest()
+            blobs[key] = json.dumps(track).encode()
+        return _rebuild_with_edits(tmp_path / "media.zip", edit)
+
+    def image_bytes(fmt, dimensions):
+        output = BytesIO()
+        Image.new("RGB", dimensions).save(output, format=fmt)
+        return output.getvalue()
+
+    gif = image_bytes("GIF", size)
+    for role, field, payload, pattern in (
+        ("merged", "preview", b"GIF89a", "GIF"),
+        ("actor", "preview", image_bytes("GIF", (16, 15)), "GIF"),
+        ("prop", "preview", gif[:-8] + b";", "GIF"),
+        ("merged", "preview", gif[:-1] + b",\x00\x00;", "GIF"),
+        ("merged", "spritesheet", image_bytes("PNG", size), "spritesheet"),
+        ("actor", "spritesheet", image_bytes("PNG", (129, 16)), "spritesheet"),
+        ("prop", "spritesheet", image_bytes("GIF", (128, 16)), "spritesheet"),
+    ):
+        with pytest.raises(ValueError, match=pattern):
+            delivery.inspect_delivery(replace_media(role, field, payload), playback=True)
+    # Coalesced GIFs and grids with a partially filled last row remain valid.
+    assert delivery.inspect_delivery(replace_media("merged", "preview", gif))[1] == gif
+    delivery.inspect_delivery(replace_media("actor", "spritesheet", image_bytes("PNG", (48, 48))))
+
+    for member, field, value in (
+        ("stage.json", "source_indices", None), ("stage.json", "pts_seconds", [0, None, *pts_2s[2:]]),
+        ("stage.json", "size", [16, False]), ("stage.json", "fps", "24"),
+        ("manifest.json", "uncertainty", None), ("actor/manifest.json", "frames", None),
+        ("prop/manifest.json", "frames", [None] * 8),
+    ):
+        def corrupt_container(blobs):
+            obj = json.loads(blobs[member])
+            obj[field] = value
+            blobs[member] = json.dumps(obj).encode()
+        with pytest.raises(ValueError, match="舞台|轨道|帧序"):
+            delivery.inspect_delivery(_rebuild_with_edits(tmp_path / "structure.zip", corrupt_container))
+
     for field, value in (("clock_version", True), ("merged_source", None),
                          ("merged_source", "legacy_observed_foreground")):
         def change_manifest(blobs):
@@ -1053,6 +1157,15 @@ def test_cr_h9_and_m5_inspect_delivery_rejects_mixed_v1_role_non24hz_mismatch_me
     v1_contract, _, _ = delivery.inspect_delivery(v1_zip)
     assert set(v1_contract) == {"verdict", "stage", "applied_to_measured_tracks", "dual_tracks_playable",
                                 "sha256", "verified_files"}
+    audit = dict(version=1, mode="shadow", status="experimental", source_indices=indices_2s,
+                 applied_to_playback=False, applied_to_measured_tracks=False, branch="parametric",
+                 synchronization={"action": "ask"}, replay={"retained_mpx": 0, "source_indices": indices_2s})
+    score = dict(interaction_quality=dict(interruption=audit, applied_to_measured_tracks=False),
+                 kinematic_reconstruction=dict(delivered_prop_mode="parametric"))
+    delivery.inspect_delivery(v1_zip, measurements=score)
+    audit["applied_to_playback"] = True
+    with pytest.raises(ValueError, match="interruption"):
+        delivery.inspect_delivery(v1_zip, measurements=score)
 
 
 def test_cr_h4_extract_video_frames_surfaces_clock_value_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

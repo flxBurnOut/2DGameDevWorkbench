@@ -6,7 +6,7 @@ import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_serializer, model_validator
 
 from ..jsonio import sha256_file
 
@@ -324,6 +324,15 @@ class BackendResult(Contract):
     effective_indices: Annotated[tuple[Count, ...], Field(min_length=1)]
     condition_report: ConditionReport
     cost_usd: Annotated[float, Field(ge=0)] | None = None
+    # The original sprite manifest binds the derived frames and the native video manifest.
+    sprite_manifest: FileRef | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if self.sprite_manifest is None:
+            data.pop("sprite_manifest", None)  # Preserve existing receipts and fingerprints.
+        return data
 
     @model_validator(mode="after")
     def valid_indices(self) -> Self:

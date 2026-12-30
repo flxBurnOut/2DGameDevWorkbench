@@ -5,8 +5,13 @@ import base64
 import hashlib
 import json
 import re
+import sqlite3
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+from stat import S_ISREG
+from tempfile import TemporaryDirectory
 from typing import Literal
 from zipfile import BadZipFile
 
@@ -18,7 +23,19 @@ from ..jsonio import atomic_write_json, inside, read_json, sha256_file, windows_
 from . import event_video as video
 from .event_delivery import inspect_delivery, publish, reading_frames
 from .event_stage import EventSpec, Input, References, stage_images, stage_preview
-from .ledger import LedgerConflict
+from .ledger import ExperimentLedger, LedgerConflict
+
+
+_OUTPUTS = {"package", "preview", "measurements"}
+_ANCHORS = {"actor-start", "actor-end", "prop-start", "prop-end"}
+
+
+def _changed_files(entries):
+    return frozenset(key for key, path, expected, _stamp in entries if sha256_file(path) != expected)
+
+
+# One cache entry per delivery. Downloads and explicit recovery still verify the bytes.
+_catalog_changes = lru_cache(maxsize=1024)(_changed_files)
 
 
 class Command(Input):
@@ -38,6 +55,15 @@ class Command(Input):
 def digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                      separators=(",",":"), allow_nan=False).encode()).hexdigest()
+
+
+def _delivery_digest(row):
+    if "sam_receipts" not in row:
+        return digest(row["result"])
+    # Bind the two exact local observations to this approval and accepted
+    # job. The portable package and its measurement schema stay unchanged.
+    return digest(dict(result=row["result"], approval=row["approval"],
+                       job_id=row["receipt"]["job_id"], sam_receipts=row["sam_receipts"]))
 
 
 def now():
@@ -69,14 +95,17 @@ class Events:
         # Listing already published events must not need the editing service.
         return References(self.service)
 
-    def record(self, identity):
+    def record(self, identity, *, check_delivery=True):
         path = directory(self.root, identity) / "event.json"
         if not path.is_file():
             raise NotFoundError("未找到交互事件")
         row = read_json(path)
         if row["id"] != identity or row["approval"] != fingerprint(row):
             raise ConflictError("交互事件记录校验失败")
-        return row
+        if row["state"] == "authorization_required":
+            # Old clients could persist the runner's pre-submit state after losing a receipt.
+            row.update(state="unknown", message="请恢复原账本并核对受理回执。")
+        return self._available(row) if check_delivery else row
 
     def save(self, row):
         row["updatedAt"] = now()
@@ -95,10 +124,112 @@ class Events:
 
     def public(self, row):
         result = dict(row)
+        result.pop("delivery_digest", None)
+        result.pop("sam_receipts", None)
         if row["state"] != "frozen":
             result.pop("approval", None)
         result["viewPath"] = "/tools/interaction-event?event=" + row["id"]
         return result
+
+    def _damaged(self, row, *, cached=False):
+        root, result = self.path(row), row["result"]
+        if (("delivery_digest" in row or "sam_receipts" in row) and row.get("delivery_digest") != _delivery_digest(row)
+                or result["assetId"] != "event:" + row["id"]):
+            raise LedgerConflict("交付记录与原回执不一致")
+        files = {item["key"]: item for item in result["files"]}
+        if (files.keys() != _OUTPUTS | _ANCHORS or len(files) != len(result["files"])
+                or files["package"]["sha256"] != result["sha256"]
+                or any(files[key]["sha256"] != row["anchors"][key] for key in _ANCHORS)):
+            raise LedgerConflict("交付清单与冻结记录不一致")
+        damaged = set()
+        entries = []
+        for key, item in files.items():
+            path = inside(root, root / item["name"])
+            try:
+                stat = path.stat()
+                if stat.st_size == item["bytes"] and S_ISREG(stat.st_mode):
+                    stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                    entries.append((key, path, item["sha256"], stamp))
+                    continue
+            except FileNotFoundError:
+                pass
+            damaged.add(key)
+        return damaged | (_catalog_changes if cached else _changed_files)(tuple(entries))
+
+    def _available(self, row):
+        if row["state"] != "completed":
+            return row
+        try:
+            if not self._damaged(row, cached=True):
+                return row
+        except (KeyError, TypeError, OSError, ValueError):
+            pass
+        return dict(row, state="attention_required", result=None,
+                    message="交付文件缺失或与回执不一致，请恢复原作业核验并重新生成本地交付。")
+
+    def _delivery_inputs(self, row):
+        replay = None
+        if row["fixture"]:
+            replay = video.samples().get(row["spec"]["sample"])
+            if not replay or sha256_file(replay/"sample.json") != row["fixture"]:
+                raise ConflictError("离线回放样例已变化")
+            for name, key in read_json(replay/"sample.json")["hashes"].items():
+                if sha256_file(inside(replay, replay/name)) != key:
+                    raise ConflictError("回放文件已变化")
+        if "geometry_version" not in row:
+            row = {**row, "preview": self._legacy_geometry(row, before_submit=False)}
+        return row, replay
+
+    def _restore_delivery(self, row, unavailable):
+        """Only an explicit recovery may replace the receipt's references to damaged outputs."""
+        root, request = self.path(row), row["request"]
+        try:
+            damaged = self._damaged(row)
+            if not damaged or not damaged <= _OUTPUTS:
+                return unavailable
+            video.checked_session(root, row["id"], request, row["receipt"])
+            compiled, result = ExperimentLedger.read_completed(root / "ledger.db", request["request_id"])
+            if (compiled.fingerprint() != request["approval_token"] or result.request_id != request["request_id"]
+                    or result.condition_report != compiled.condition_report
+                    or row["receipt"]["state"] != "completed" or row["receipt"]["request_id"] != result.request_id
+                    or result.provider_job_id != row["receipt"]["job_id"]):
+                raise LedgerConflict("原始完成回执与交付记录不一致")
+            verified, replay = self._delivery_inputs(row)
+            if "sam_receipts" in row:
+                if replay or row["result"]["source"] != "sam-auto-subparts" or not row["sam_receipts"]:
+                    raise LedgerConflict("原交付与 SAM 回执不一致")
+            with TemporaryDirectory(dir=root) as tmp:
+                staged = Path(tmp)
+                rebuilt = publish(root, verified, replay, output=staged, saved_sam=row.get("sam_receipts"))
+                original = row["result"]
+                # ZIP member timestamps can change on a rebuild. All other evidence must match.
+                if any(rebuilt.get(k) != original.get(k) for k in (
+                        "verdict", "stage", "dual_tracks_playable", "merged_source", "source", "reasons")):
+                    raise LedgerConflict("恢复后的交付分支或时序发生变化")
+                files = {item["key"]: item for item in rebuilt["files"]}
+                if any(files[f["key"]]["sha256"] != f["sha256"]
+                       for f in original["files"] if f["key"] != "package"):
+                    raise LedgerConflict("恢复后的测量或预览与原回执不一致")
+                # Keep the old files intact. Only publish the new paths after all checks pass.
+                folder = staged / "restored"
+                folder.mkdir()
+                target = root / ("restored-" + uuid.uuid4().hex)
+                for key in damaged:
+                    name = files[key]["name"]
+                    (staged / name).rename(folder / name)
+                    files[key]["name"] = f"{target.name}/{name}"
+                folder.rename(target)
+                restored = [files[f["key"]] if f["key"] in damaged else f for f in original["files"]]
+                updated = dict(original, files=restored,
+                               sha256=rebuilt["sha256"] if "package" in damaged else original["sha256"])
+                candidate = dict(row, result=updated)
+                candidate["delivery_digest"] = _delivery_digest(candidate)
+                if self._damaged(candidate):
+                    raise LedgerConflict("交付文件在恢复时发生变化")
+                self.save(candidate)
+                return candidate
+        except (OSError, ValueError, KeyError, TypeError, BadZipFile, RuntimeError, sqlite3.Error, ConflictError):
+            return dict(unavailable, message="原始证据或本地交付未通过核验，请还原原始文件后重试。")
 
     def _fixture(self, spec):
         if not spec.sample:
@@ -184,6 +315,14 @@ class Events:
             if sha256_file(self.path(row) / (name+".png")) != sha:
                 raise ConflictError("冻结图已变化，请重新确认")
 
+    def _unconfirmed(self, row):
+        message = "原始账本或受理回执缺失，请恢复原始记录后重试。不会重新提交。"
+        receipt = {**(row.get("receipt") or {}), "interrupted": True, "hint": message}
+        if row["state"] != "unknown" or row.get("receipt") != receipt:
+            row.update(state="unknown", receipt=receipt, message=message)
+            self.save(row)
+        return self.public(row)
+
     def advance(self, cmd, row):
         if row["approval"] != fingerprint(row):
             raise ConflictError("交互事件记录校验失败")
@@ -204,28 +343,38 @@ class Events:
             action = "submit"
             args = ["--approve", request["approval_token"]]
         else:
+            if state == "completed":
+                available = self._available(row)
+                if cmd.operation == "recover" and available["state"] == "attention_required":
+                    available = self._restore_delivery(row, available)
+                return self.public(available)
             if state not in ("submitted", "unknown", "processing", "attention_required"):
                 return self.public(row)
-            if state == "unknown":
-                if cmd.operation != "recover":
-                    return self.public(row)
-                try:
+            if state in ("unknown", "attention_required") and cmd.operation != "recover":
+                return self.public(row)
+            try:
+                video.checked_session(root, row["id"], request, row.get("receipt"))
+                if state == "unknown":
                     recovered = video.reconcile(root, row["id"])
-                except (FileNotFoundError, ValueError, LedgerConflict):
-                    recovered = None
-                if not recovered or recovered.state in ("authorization_required", "reserved", "unknown"):
-                    return self.public(row)
+                    if not recovered or recovered.state in ("authorization_required", "reserved", "unknown"):
+                        return self._unconfirmed(row)
+            except (OSError, ValueError, KeyError, sqlite3.Error):
+                return self._unconfirmed(row)
             action, args = "poll", []
         try:
             output = video.execute(root, action, row["id"], args)
+        except sqlite3.Error:
+            return self._unconfirmed(row)
         except (OSError, RuntimeError, ValueError):
             row["message"] = "请求未确认，请按原回执恢复。" if action == "submit" else "查询中断，请继续查询原作业。"
             row["receipt"] = {**(row.get("receipt") or {}), "interrupted": True, "hint": row["message"]}
             self.save(row)
             return self.public(row)
         step, = output["steps"]
-        if step["request_id"] != request["request_id"]:
-            raise ConflictError("原请求编号不匹配")
+        if (step.get("request_id") != request["request_id"] or step.get("approval_token") != request["approval_token"]
+                or step["state"] not in ("reserved", "submitted", "unknown", "completed", "failed")
+                or (row.get("receipt") or {}).get("job_id") not in (None, step.get("job_id"))):
+            return self._unconfirmed(row)
         row["receipt"] = {k:step.get(k) for k in ("request_id","state","job_id","hint")}
         row["receipt"]["interrupted"] = step.get("detail") == "poll_interrupted"
         row["state"] = {"reserved":"unknown","completed":"processing"}.get(step["state"], step["state"])
@@ -239,20 +388,13 @@ class Events:
         self.save(row)
         if row["state"] == "processing":
             try:
-                replay = None
-                if row["fixture"]:
-                    replay = video.samples().get(row["spec"]["sample"])
-                    if not replay or sha256_file(replay/"sample.json") != row["fixture"]:
-                        raise ConflictError("离线回放样例已变化")
-                    for name, key in read_json(replay/"sample.json")["hashes"].items():
-                        if sha256_file(inside(replay, replay/name)) != key:
-                            raise ConflictError("回放文件已变化")
-                verified = row
-                if "geometry_version" not in row:
-                    verified = {**row, "preview": self._legacy_geometry(row, before_submit=False)}
+                verified, replay = self._delivery_inputs(row)
                 row["result"] = publish(root, verified, replay)
+                if "sam_receipts" in row["result"]:
+                    row["sam_receipts"] = row["result"].pop("sam_receipts")
+                row["delivery_digest"] = _delivery_digest(row)
                 row["state"], row["message"] = "completed", None
-            except (OSError, ValueError, KeyError, BadZipFile, RuntimeError) as exc:
+            except (OSError, ValueError, KeyError, BadZipFile, RuntimeError, ConflictError) as exc:
                 row["state"] = "attention_required"
                 row["message"] = f"原片已保存，交付未完成（{type(exc).__name__}）。仅可恢复本机处理。"
             self.save(row)
@@ -292,12 +434,17 @@ class Events:
             path = self.file(row,"package")
             measurements = read_json(self.file(row, "measurements"))
             contract, _, media = inspect_delivery(path, playback=True, measurements=measurements)
+            result = row["result"]
+            if (result["stage"] != contract["stage"] or result["verdict"] != contract["verdict"]
+                    or any(result[key] != contract.get(key) for key in ("dual_tracks_playable", "format", "merged_source")
+                           if key in result)):
+                raise ConflictError("交付记录与包内舞台或分轨判定不一致")
             report = (measurements.get("interaction_quality") or {}).get("interruption")
             if report and not row.get("fixture"):
-                media["reading_frames"] = reading_frames(path.parent, report, contract["stage"]["size"])
+                media["reading_frames"] = reading_frames(self.path(row), report, contract["stage"]["size"])
             return dict(**media, measurements=measurements)
         with self.service.store.global_lock("event-"+identity, timeout_seconds=2):
-            previous = self.record(identity) if (folder/"event.json").exists() else None
+            previous = self.record(identity, check_delivery=False) if (folder/"event.json").exists() else None
             if cmd.revision != (previous["revision"] if previous else 0):
                 raise ConflictError("该事件已在其他窗口更新，请重新读取")
             if op == "freeze":

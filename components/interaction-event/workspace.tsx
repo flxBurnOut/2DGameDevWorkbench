@@ -12,7 +12,9 @@ import { Reference } from './reference';
 import { Playback } from './playback';
 import {
   bridgeIdentity,
+  editableEvent,
   eventCall,
+  eventReferences,
   formatApprovedColors,
   freezeBlocker,
   imageUrl,
@@ -178,7 +180,7 @@ export function EventWorkspace() {
   const frozen = event?.state === 'frozen';
   const locked =
     busy ||
-    Boolean(event && !['draft', 'frozen', 'stale'].includes(event.state)) ||
+    Boolean(event && !editableEvent(event.state)) ||
     Boolean(draft.sample);
   const complete = !!(draft.actor && draft.prop);
   const parsedColors = parseApprovedColorsInput(colorInput);
@@ -209,6 +211,7 @@ export function EventWorkspace() {
   }
   function edit(values: Partial<Draft>) {
     if (
+      event?.state !== 'stale' &&
       Object.entries(values).every(
         ([k, value]) =>
           JSON.stringify(draft[k as keyof Draft]) === JSON.stringify(value),
@@ -232,23 +235,6 @@ export function EventWorkspace() {
       setBusy(false);
     }
   }
-  async function references(value: EventSpec) {
-    const next: Partial<Record<Role, Art>> = {};
-    await Promise.all(
-      (['actor', 'prop', 'terminal', 'surface_reference'] as const).map(
-        async (role) => {
-          const item = value[role];
-          if (item)
-            next[role] = await eventCall<Art>({
-              operation: 'reference',
-              role,
-              sha256: item.sha256,
-            });
-        },
-      ),
-    );
-    return next;
-  }
   function setLocation(id?: string) {
     history.replaceState(
       history.state,
@@ -267,10 +253,17 @@ export function EventWorkspace() {
   }
   async function open(id: string) {
     const row = await eventCall<EventData>({ operation: 'get', id });
-    const data = row.result ? {} : await references(row.spec);
-    generation.current++;
+    const editable = editableEvent(row.state);
+    const data = editable ? await eventReferences(row.spec, row.state) : {};
+    const current = ++generation.current;
     keep(row);
     setArt(data);
+    if (!editable && !row.result) {
+      void eventReferences(row.spec, row.state).then((images) => {
+        if (generation.current === current) setArt(images);
+      });
+    }
+    setWorkspace('');
     if (row.state === 'frozen') setWorkspace(await bridgeIdentity());
   }
   useEffect(() => {
@@ -348,7 +341,7 @@ export function EventWorkspace() {
   }, [event, busy, error]);
   async function selectSample(sample: string) {
     const data = await eventCall<EventSpec>({ operation: 'sample', sample });
-    const images = await references(data);
+    const images = await eventReferences(data);
     generation.current++;
     setDraft(data);
     setColorInput(formatApprovedColors(data.approved_new_colors));
@@ -917,7 +910,7 @@ export function EventWorkspace() {
                     <input
                       type="checkbox"
                       checked={!!approval}
-                      disabled={busy}
+                      disabled={busy || !workspace}
                       onChange={(e) =>
                         setApproval(e.target.checked ? event.approval! : '')
                       }
@@ -934,7 +927,7 @@ export function EventWorkspace() {
                   <button
                     className="wb-button wb-primary"
                     onClick={() => void run(submit)}
-                    disabled={!approval}
+                    disabled={!approval || !workspace}
                   >
                     确认并生成
                   </button>

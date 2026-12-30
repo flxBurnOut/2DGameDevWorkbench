@@ -57,6 +57,15 @@ def digest(value):
                                      separators=(",",":"), allow_nan=False).encode()).hexdigest()
 
 
+def _delivery_digest(row):
+    if "sam_receipts" not in row:
+        return digest(row["result"])
+    # Bind the two exact local observations to this approval and accepted
+    # job. The portable package and its measurement schema stay unchanged.
+    return digest(dict(result=row["result"], approval=row["approval"],
+                       job_id=row["receipt"]["job_id"], sam_receipts=row["sam_receipts"]))
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -116,6 +125,7 @@ class Events:
     def public(self, row):
         result = dict(row)
         result.pop("delivery_digest", None)
+        result.pop("sam_receipts", None)
         if row["state"] != "frozen":
             result.pop("approval", None)
         result["viewPath"] = "/tools/interaction-event?event=" + row["id"]
@@ -123,7 +133,7 @@ class Events:
 
     def _damaged(self, row, *, cached=False):
         root, result = self.path(row), row["result"]
-        if ("delivery_digest" in row and row["delivery_digest"] != digest(result)
+        if (("delivery_digest" in row or "sam_receipts" in row) and row.get("delivery_digest") != _delivery_digest(row)
                 or result["assetId"] != "event:" + row["id"]):
             raise LedgerConflict("交付记录与原回执不一致")
         files = {item["key"]: item for item in result["files"]}
@@ -185,9 +195,12 @@ class Events:
                     or result.provider_job_id != row["receipt"]["job_id"]):
                 raise LedgerConflict("原始完成回执与交付记录不一致")
             verified, replay = self._delivery_inputs(row)
+            if "sam_receipts" in row:
+                if replay or row["result"]["source"] != "sam-auto-subparts" or not row["sam_receipts"]:
+                    raise LedgerConflict("原交付与 SAM 回执不一致")
             with TemporaryDirectory(dir=root) as tmp:
                 staged = Path(tmp)
-                rebuilt = publish(root, verified, replay, output=staged)
+                rebuilt = publish(root, verified, replay, output=staged, saved_sam=row.get("sam_receipts"))
                 original = row["result"]
                 # ZIP member timestamps can change on a rebuild. All other evidence must match.
                 if any(rebuilt.get(k) != original.get(k) for k in (
@@ -209,7 +222,8 @@ class Events:
                 restored = [files[f["key"]] if f["key"] in damaged else f for f in original["files"]]
                 updated = dict(original, files=restored,
                                sha256=rebuilt["sha256"] if "package" in damaged else original["sha256"])
-                candidate = dict(row, result=updated, delivery_digest=digest(updated))
+                candidate = dict(row, result=updated)
+                candidate["delivery_digest"] = _delivery_digest(candidate)
                 if self._damaged(candidate):
                     raise LedgerConflict("交付文件在恢复时发生变化")
                 self.save(candidate)
@@ -376,7 +390,9 @@ class Events:
             try:
                 verified, replay = self._delivery_inputs(row)
                 row["result"] = publish(root, verified, replay)
-                row["delivery_digest"] = digest(row["result"])
+                if "sam_receipts" in row["result"]:
+                    row["sam_receipts"] = row["result"].pop("sam_receipts")
+                row["delivery_digest"] = _delivery_digest(row)
                 row["state"], row["message"] = "completed", None
             except (OSError, ValueError, KeyError, BadZipFile, RuntimeError, ConflictError) as exc:
                 row["state"] = "attention_required"

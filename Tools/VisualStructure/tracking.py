@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from collections import deque
 from pathlib import Path
 
 from worker import MODEL_CONFIG, sha, write_json, transport_receipt
@@ -93,7 +94,8 @@ def track(job, *, get_transport_receipt=transport_receipt):
     sources = [reference, *frames]
     if sha(weights) != job['weights_sha256']:
         raise ValueError('Frozen model hash mismatch')
-    rgba_frames = []
+    rgba_frames = deque()
+    alpha_frames = []
     for source in sources:
         path = Path(source['path'])
         if sha(path) != source['sha256']:
@@ -101,7 +103,11 @@ def track(job, *, get_transport_receipt=transport_receipt):
         with Image.open(path) as im:
             if im.format != 'PNG' or max(im.size) > 1024:
                 raise ValueError('Tracking requires bounded original PNGs')
-            rgba_frames.append(im.convert('RGBA'))
+            rgba = im.convert('RGBA')
+            rgba_frames.append(rgba)
+            # Keep visibility independently of how the predictor loads frames.
+            alpha = rgba.getchannel('A')
+            alpha_frames.append(None if alpha.getextrema()[0] > 0 else np.asarray(alpha) > 0)
     sizes = {im.size for im in rgba_frames}
     if len(sizes) != 1:
         raise ValueError('Reference and frames must share the same source coordinate system')
@@ -163,8 +169,10 @@ def track(job, *, get_transport_receipt=transport_receipt):
     def png_loader(*, image_size, offload_video_to_cpu, compute_device, **_):
         # Allocate once; stacking and out-of-place normalization can briefly
         # triple the host memory needed by a long 1024x1024 sequence.
-        tensor=torch.empty((len(rgba_frames), 3, image_size, image_size))
-        for index, rgba in enumerate(rgba_frames):
+        tensor=torch.empty((len(sources), 3, image_size, image_size))
+        for index in range(len(sources)):
+            # Release each HD image as its tensor is filled.
+            rgba = rgba_frames.popleft()
             background=Image.new('RGBA', rgba.size, (127, 127, 127, 255))
             background.alpha_composite(rgba)
             values=np.array(background.convert('RGB').resize((image_size, image_size)), copy=True)
@@ -190,13 +198,14 @@ def track(job, *, get_transport_receipt=transport_receipt):
         for internal_index, ids, logits in predictor.propagate_in_video(state, **arguments):
             if internal_index == 0: continue
             index=internal_index-1
-            alpha=np.asarray(rgba_frames[internal_index])[:, :, 3] > 0
+            alpha=alpha_frames[internal_index]
             folder=output/f'frame-{index:03d}'
             folder.mkdir()
             observed=[]
-            for name, logit in zip(ids, logits):
+            for name, logit in zip(ids, logits, strict=True):
                 raw=logit[0].detach().float().cpu().numpy() > 0
-                mask=raw & alpha
+                mask=raw if alpha is None else raw & alpha
+                excluded = 0 if alpha is None else int((raw & ~alpha).sum())
                 path=folder/(str(name)+'.png')
                 Image.fromarray(mask.astype(np.uint8)*255).save(path)
                 geometry=measure(mask)
@@ -205,7 +214,7 @@ def track(job, *, get_transport_receipt=transport_receipt):
                     geometry={**geometry, 'state':correction['state'], 'reason':'explicit_visibility_correction',
                               'centroid':None, 'axis_degrees_mod_180':None}
                 observed.append({'id':name, 'file':str(path.relative_to(output)).replace('\\','/'),
-                    'sha256':sha(path), **geometry, 'excluded_transparent_pixels':int((raw & ~alpha).sum()),
+                    'sha256':sha(path), **geometry, 'excluded_transparent_pixels':excluded,
                     'prompt_corrected':bool(correction), 'semantic_identity_verified':False})
             records.append({'frame_index':index, 'source_sha256':frames[index]['sha256'],
                             'time_seconds':index/fps, 'parts':observed})

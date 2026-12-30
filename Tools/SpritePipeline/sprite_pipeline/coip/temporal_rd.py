@@ -672,7 +672,7 @@ def _frames_to_rgba_uint8(frames: np.ndarray | Sequence[Image.Image | np.ndarray
         if not converted:
             raise ValueError("frames sequence must be non-empty")
         arr = np.stack(converted, axis=0)
-    if arr.ndim != 4 or arr.shape[-1] != 4 or arr.shape[0] < 1:
+    if arr.ndim != 4 or arr.shape[-1] != 4 or min(arr.shape[:3]) < 1:
         raise ValueError(f"expected (N, H, W, 4) RGBA frames, got shape {arr.shape}")
     if arr.dtype != np.uint8:
         if np.issubdtype(arr.dtype, np.integer) and int(arr.min()) >= 0 and int(arr.max()) <= 255:
@@ -694,8 +694,10 @@ def premultiply_rgba(frames: np.ndarray | Sequence[Image.Image | np.ndarray]) ->
     rgba = _frames_to_rgba_uint8(frames)
     alpha_f64 = rgba[..., 3].astype(np.float64)
     fg = rgba[..., 3] > 0
-    rgb_f64 = rgba[..., :3].astype(np.float64)
-    premul = np.where(fg[..., None], rgb_f64 * (alpha_f64[..., None] / 255.0), 0.0)
+    # Multiplication by zero clears hidden RGB. Reuse the converted float
+    # buffer to avoid holding three full RGB clips simultaneously.
+    premul = rgba[..., :3].astype(np.float64)
+    premul *= alpha_f64[..., None] / 255.0
     return premul, alpha_f64, fg
 
 
@@ -707,6 +709,9 @@ def build_pairwise_distortion_matrices(
     # union. Compact them out once, preserving raster order and per-pair masks.
     rgba = _frames_to_rgba_uint8(frames)
     active = rgba[..., 3].any(axis=0)
+    if not active.any():
+        empty = np.zeros((len(rgba), len(rgba)), dtype=np.float64)
+        return empty, empty.copy()
     if not active.all():
         rgba = np.take(rgba.reshape(len(rgba), 1, -1, 4), np.flatnonzero(active), axis=2)
     premul, alpha_f64, fg = premultiply_rgba(rgba)
@@ -722,7 +727,8 @@ def build_pairwise_distortion_matrices(
                 val_rgb = 0.0
                 val_alpha = 0.0
             else:
-                rgb_sum = float(np.abs(pj - premul[i]).sum(axis=-1)[union].sum(dtype=np.float64))
+                delta = np.abs(pj - premul[i])
+                rgb_sum = float((delta[..., 0] + delta[..., 1] + delta[..., 2])[union].sum(dtype=np.float64))
                 alpha_sum = float(np.abs(aj - alpha_f64[i])[union].sum(dtype=np.float64))
                 val_rgb = rgb_sum / (765.0 * denom)
                 val_alpha = alpha_sum / (255.0 * denom)
@@ -746,9 +752,9 @@ def build_interval_distortion_tables(
 ) -> dict[str, np.ndarray]:
     """Build W (M x N), pairwise D/A (N x N), and interval-integrated cost C = D W^T (N x M)."""
     w = interval_overlap_weights(intervals_or_clock, total_ticks, exact=False)
+    if w.shape[1] != len(frames):
+        raise ValueError(f"clock frame count ({w.shape[1]}) != frames length ({len(frames)})")
     d_rgb, d_alpha = build_pairwise_distortion_matrices(frames)
-    if w.shape[1] != d_rgb.shape[0]:
-        raise ValueError(f"clock frame count ({w.shape[1]}) != frames length ({d_rgb.shape[0]})")
     return {
         "weights": w,
         "pairwise_rgb_l1": d_rgb,
@@ -769,18 +775,17 @@ def build_interval_cost_matrix(
 
 def _direct_pair_error(frame_a: np.ndarray, frame_b: np.ndarray) -> tuple[float, float]:
     """Direct single-pair premultiplied RGB L1 and Alpha L1 (no shared matrix factorization)."""
-    a_alpha = frame_a[..., 3].astype(np.float64)
-    b_alpha = frame_b[..., 3].astype(np.float64)
-    a_fg = frame_a[..., 3] > 0
-    b_fg = frame_b[..., 3] > 0
-    union = a_fg | b_fg
-    count = int(union.sum())
+    # Gather the union in raster order before converting to float64. A zero
+    # alpha still cancels any hidden RGB on the other frame's foreground.
+    union = np.flatnonzero(frame_a[..., 3] | frame_b[..., 3])
+    count = len(union)
     if count == 0:
         return 0.0, 0.0
-    a_pm = np.where(a_fg[..., None], frame_a[..., :3].astype(np.float64) * (a_alpha[..., None] / 255.0), 0.0)
-    b_pm = np.where(b_fg[..., None], frame_b[..., :3].astype(np.float64) * (b_alpha[..., None] / 255.0), 0.0)
-    rgb_l1 = float(np.abs(a_pm - b_pm).sum(axis=-1)[union].sum(dtype=np.float64)) / (765.0 * count)
-    alpha_l1 = float(np.abs(a_alpha - b_alpha)[union].sum(dtype=np.float64)) / (255.0 * count)
+    a = np.take(frame_a.reshape(-1, 4), union, axis=0).astype(np.float64)
+    b = np.take(frame_b.reshape(-1, 4), union, axis=0).astype(np.float64)
+    delta = np.abs(a[:, :3] * (a[:, 3:] / 255.0) - b[:, :3] * (b[:, 3:] / 255.0))
+    rgb_l1 = float((delta[:, 0] + delta[:, 1] + delta[:, 2]).sum(dtype=np.float64)) / (765.0 * count)
+    alpha_l1 = float(np.abs(a[:, 3] - b[:, 3]).sum(dtype=np.float64)) / (255.0 * count)
     return rgb_l1, alpha_l1
 
 
@@ -805,6 +810,10 @@ def direct_interval_distortion_oracle(
     n = len(b) - 1
     if rgba.shape[0] != n:
         raise ValueError(f"clock frame count ({n}) != frames length ({rgba.shape[0]})")
+    if source_indices is not None or hold_ticks is not None:
+        if source_indices is None or hold_ticks is None:
+            raise ValueError("source_indices and hold_ticks must both be supplied with equal length")
+        validate_exposure_sheet(source_indices, hold_ticks, len(source_indices), m, n, endpoint_policy="free")
 
     tick_rgb = np.zeros((n, m), dtype=np.float64)
     tick_alpha = np.zeros((n, m), dtype=np.float64)
@@ -831,11 +840,7 @@ def direct_interval_distortion_oracle(
         "tick_rgb_l1": tick_rgb,
         "tick_alpha_l1": tick_alpha,
     }
-    if source_indices is not None or hold_ticks is not None:
-        if source_indices is None or hold_ticks is None or len(source_indices) != len(hold_ticks):
-            raise ValueError("source_indices and hold_ticks must both be supplied with equal length")
-        if sum(hold_ticks) != m:
-            raise ValueError(f"sum(hold_ticks)={sum(hold_ticks)} != total_ticks={m}")
+    if source_indices is not None and hold_ticks is not None:
         sheet_rgb = 0.0
         sheet_alpha = 0.0
         cursor = Fraction(0, 1)
@@ -1646,8 +1651,20 @@ class ConstrainedRDProblem:
         # Exact rational hold cap and timing coordinates.
         self.max_hold_ticks = ms_to_max_ticks(params.max_hold_ms, self.hz) if self.enforce_hold_cap else self.m
         self.u_ticks = timeline.mapped_ticks(self.m)
+        if len(self.u_ticks) != self.n:
+            raise ValueError("clock boundaries must define one interval per source frame")
         self.slack_ticks = _compute_slack_ticks(self.k, self.m, self.hz, params)
         self.delay_ticks = _compute_delay_ticks(timeline, self.u_ticks, self.m, self.hz, self.slack_ticks)
+
+        # For integer x, x < r iff x < ceil(r), and x > r iff x > floor(r).
+        # Compute these exact bounds once for all candidate hold lengths.
+        self._delay_floor = math.floor(self.delay_ticks)
+        if timeline.touch is not None:
+            touch = self.u_ticks[timeline.touch]
+            self._touch_floor = math.floor(touch)
+            self._latest_pre_end = math.floor(touch + self.slack_ticks)
+        if timeline.release is not None:
+            self._release_ceil = math.ceil(self.u_ticks[timeline.release])
 
         # Required contact coverage set (enforced independently of contact_first, CR-H6).
         self.requires_contact_coverage = bool(self.causal and timeline.required_contact_frames)
@@ -1756,8 +1773,8 @@ class ConstrainedRDProblem:
         t = self.t
         if not t.valid[j]:
             return None
-        c = t.contact[j]
-        sep = t.separated[j]
+        c = t.contact_states[j] == "contact"
+        sep = t.contact_states[j] == "separated"
         moved = t.is_moved(j)
         final = t.is_completed(j)
         m_frac = Fraction(m, 1)
@@ -1844,13 +1861,13 @@ class ConstrainedRDProblem:
             return None
         t = self.t
         if t.continuous and t.contact_first and t.release is not None and t.touch is not None:
-            if Fraction(m, 1) < self.u_ticks[t.release] and Fraction(m + d, 1) > self.u_ticks[t.touch]:
-                if not t.contact[j]:
+            if m < self._release_ceil and m + d > self._touch_floor:
+                if t.contact_states[j] != "contact":
                     return None
-        if state[0] == TOUCHED and t.contact_first and Fraction(m + d - state[1], 1) > self.delay_ticks:
+        if state[0] == TOUCHED and t.contact_first and m + d - state[1] > self._delay_floor:
             return None
         if state[0] == PRE and t.contact_first and t.touch is not None:
-            if Fraction(m + d, 1) > self.u_ticks[t.touch] + self.slack_ticks:
+            if m + d > self._latest_pre_end:
                 return None
         return state
 

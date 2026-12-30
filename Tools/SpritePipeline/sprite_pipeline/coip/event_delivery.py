@@ -537,6 +537,8 @@ def split_video(
     legacy_scalar_upload_sha256: str | None = None,
     delivery_total_ticks: int | None = None,
     output: Path | None = None,
+    saved_sam: dict | None = None,
+    observed_sam: dict | None = None,
 ):
     """Track at native resolution, retain measurement and L1, then repair only a copy."""
     matte = read_json(root / "coip-vidu" / token / "upload.json")
@@ -572,11 +574,14 @@ def split_video(
         if plate_contract is not None
         else None
     )
-    bridge = SamBridge(root)
+    bridge = SamBridge(root) if saved_sam is None else SamBridge(root, saved_receipts=saved_sam)
     base_reasons = []
     tracking = None
-    if bridge.weights.is_file() and bridge.python.is_file():
+    if saved_sam is not None or (bridge.weights.is_file() and bridge.python.is_file()):
         tracking = dual.track_owners(bridge, frames, a0, p0, native["fps"], mode="auto-subparts")
+        if observed_sam is not None:
+            observed_sam.update(segment=tracking.initial.receipt.model_dump(mode="json"),
+                                track=tracking.playback.receipt.model_dump(mode="json"))
     else:
         base_reasons.append("本机缺少 SAM 2.1 运行时或权重，使用合体轨道。")
     observed = []
@@ -1117,7 +1122,7 @@ def _frozen_plate(request, preview):
     return ("neutral_studio" in modes if modes else None), plates[0].fingerprint() if plates else None
 
 
-def publish(root, record, replay=None, *, output: Path | None = None):
+def publish(root, record, replay=None, *, output: Path | None = None, saved_sam: dict | None = None):
     """Read the original evidence in place and optionally stage derived files for recovery."""
     output = output or root
     anchors = {}
@@ -1143,8 +1148,11 @@ def publish(root, record, replay=None, *, output: Path | None = None):
         if compiled is not None:
             plate, _ = TokenHubVideoBackend.validate_plate_archive(root, compiled)
             expect_studio = plate is not None
-    if replay and (expect_studio or rd):
+    if replay and (expect_studio or rd or saved_sam is not None):
         raise ValueError("research delivery requires fresh reconstruction")
+    # Only a completed, approved job has an identity to bind for recovery.
+    completed = record.get("approval") and (record.get("receipt") or {}).get("state") == "completed"
+    observed_sam = {} if completed and saved_sam is None else None
     if replay:
         # The replay is an operator-installed, hash-pinned archive, never a client path.
         shutil.copyfile(replay / "dual-track.zip", pack)
@@ -1178,6 +1186,8 @@ def publish(root, record, replay=None, *, output: Path | None = None):
             legacy_scalar_upload_sha256=request.get("legacy_scalar_upload_sha256"),
             delivery_total_ticks=total_ticks,
             output=output,
+            saved_sam=saved_sam,
+            observed_sam=observed_sam,
         )
     contract, gif, _ = inspect_delivery(pack, measurements=score)
     stage = contract["stage"]
@@ -1201,5 +1211,8 @@ def publish(root, record, replay=None, *, output: Path | None = None):
     files.extend(file_descriptor(root / name, key) for name, key in (
         ("actor-start.png", "actor-start"), ("actor-end.png", "actor-end"), ("prop-start.png", "prop-start"),
         ("prop-end.png", "prop-end")))
-    return dict(**contract, files=files, source=score["source"], reasons=score["reasons"],
-                accounts=list(ACCOUNTS), assetId="event:" + record["id"])
+    result = dict(**contract, files=files, source=score["source"], reasons=score["reasons"],
+                  accounts=list(ACCOUNTS), assetId="event:" + record["id"])
+    if observed_sam:
+        result["sam_receipts"] = observed_sam
+    return result

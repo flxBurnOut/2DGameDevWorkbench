@@ -12,11 +12,11 @@ from pathlib import Path
 from statistics import median
 from typing import Literal
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 from pydantic import Field, model_serializer
 
 from .contracts import Contract, Count, FileRef, Size
-from .frame_ops import visible_rgba_equal
+from .frame_ops import exterior_mask, visible_rgba_equal
 from .sam_bridge import VisibleLayers
 from .stage_ops import XY, part_mask, visible_mask
 
@@ -409,9 +409,7 @@ class LayerRepair:
 
 def _outer_contour(foreground: Image.Image) -> Image.Image:
     """Visible pixels touching exterior transparency, including the edge of the stage."""
-    padded = ImageOps.expand(foreground, border=1)
-    ImageDraw.floodfill(padded,(0,0),128)
-    outside = padded.point([0]*128+[255]+[0]*127)
+    outside = ImageOps.expand(exterior_mask(ImageOps.invert(foreground)), border=1, fill=255)
     neighbours = outside.filter(ImageFilter.MaxFilter(3)).crop((1,1,foreground.width+1,foreground.height+1))
     return ImageChops.darker(foreground,neighbours)
 
@@ -439,6 +437,12 @@ def clean_unresolved(frame: Image.Image, measured: VisibleLayers, actor_referenc
     palettes = (palette(actor_reference),palette(prop_reference))
     if not all(palettes):
         raise ValueError("both reference palettes must contain visible colors")
+    claimed = {f"{step}_{name}":Image.new("L", source.size)
+               for step in ("outline","seam") for name in ("actor","prop")}
+    # A missing owner provides no distance evidence. Preserve independent
+    # repair layers even when there are no eligible claims.
+    if not unknown.getbbox() or not all(mask.getbbox() for mask in masks):
+        return LayerRepair(VisibleLayers(owners[0].copy(), owners[1].copy(), unknown.copy()), claimed)
     shared = palettes[0] & palettes[1]
     contour = _outer_contour(foreground)
     # Learn which colors actually outline each original sprite. A spatially
@@ -451,12 +455,8 @@ def clean_unresolved(frame: Image.Image, measured: VisibleLayers, actor_referenc
     radius = ceil(max(isolation_px,seam_px,2**0.5))
     w,h = frame.size
     distances = {}
-    claimed = {f"{step}_{name}":Image.new("L", source.size)
-               for step in ("outline","seam") for name in ("actor","prop")}
     raw = source.load()
-    # Distance to an entirely unobserved owner supplies no isolation evidence.
-    candidates = _points(unknown) if all(mask.getbbox() for mask in masks) else ()
-    for x,y in candidates:
+    for x,y in _points(unknown):
         rgb = raw[x,y][:3]
         if rgb not in distances:
             distances[rgb] = (*(_nearest_color(rgb,p) for p in palettes),_nearest_color(rgb,shared))

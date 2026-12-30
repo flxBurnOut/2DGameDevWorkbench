@@ -7,8 +7,9 @@ source of hand motion. Unsupported artwork is left for human review.
 from __future__ import annotations
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageFilter
 
+from ..frame_ops import exterior_mask
 from ..gates import check_contact, components
 from ..interaction_quality import attachment_mask, bounds
 from .evidence import AnalysisLimit
@@ -44,12 +45,8 @@ def _background(rgb, border):
     bg = np.median(rgb[border], axis=0)
     distance = np.linalg.norm(rgb - bg, axis=2)
     spread = np.percentile(distance[border], 99)
-    # Flood the four-connected background from all four borders at once.
-    mask = np.pad(distance <= max(30, spread + 8), 1, constant_values=True)
-    # Pillow's pixel access in floodfill requires a writable image.
-    image = Image.fromarray(mask.astype(np.uint8)).copy()
-    ImageDraw.floodfill(image, (0, 0), 2)
-    outside = np.asarray(image)[1:-1, 1:-1] == 2
+    mask = distance <= max(30, spread + 8)
+    outside = np.asarray(exterior_mask(Image.fromarray(mask.astype(np.uint8) * 255))) == 255
     return bg, distance, ~outside & (distance > max(28, spread + 6)), _expand(outside) & ~outside
 
 

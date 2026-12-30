@@ -10,7 +10,6 @@ from dataclasses import dataclass
 import hashlib
 from io import BytesIO
 import math
-import re
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
@@ -19,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_
 from pixel_prop.quantize import oklab
 
 from .contracts import Contract, FileRef, Hash, Size
+from .frame_ops import exterior_mask
 from .interaction_policy import InteractionPolicy
 
 if TYPE_CHECKING:
@@ -598,28 +598,15 @@ def verify_native_plate_bytes(contract: BackgroundPlateContract, plate_bytes: by
 
 def _exterior_mask_bool(candidate_bg: np.ndarray) -> np.ndarray:
     """4-connected exterior component of a boolean candidate-background mask."""
-    h, w = candidate_bg.shape
-    cand_img = Image.fromarray(candidate_bg.astype(np.uint8) * 255, mode="L")
-    padded = ImageOps.expand(ImageOps.expand(cand_img, 1, 255), 1, 0)
-    stride = padded.width
-    data = bytearray(padded.tobytes())
-    runs = re.compile(b"\xff+")
-    stack = [stride + 1]
-    while stack:
-        p = stack.pop()
-        if data[p] != 255:
-            continue
-        row = p // stride * stride
-        left = data.rfind(b"\x00", row, p) + 1
-        right = data.find(b"\x00", p, row + stride)
-        data[left:right] = b"\x80" * (right - left)
-        for offset in (-stride, stride):
-            stack.extend(m.start() for m in runs.finditer(data, left + offset, right + offset))
-    filled = Image.frombytes("L", padded.size, bytes(data)).crop((2, 2, w + 2, h + 2))
-    return np.asarray(filled, dtype=np.uint8) == 128
+    return np.asarray(exterior_mask(Image.fromarray(candidate_bg.astype(np.uint8) * 255))) == 255
+
+
+def _max_channel_delta(delta: np.ndarray) -> np.ndarray:
+    return np.maximum(delta[..., 0], np.maximum(delta[..., 1], delta[..., 2]))
 
 
 def _min_palette_l2(pts: np.ndarray, pal_f: np.ndarray) -> np.ndarray:
+    """Exact nearest RGB distance, using bounded pixel-by-colour planes."""
     n = pts.shape[0]
     out = np.empty(n, dtype=np.float32)
     if n == 0:
@@ -627,7 +614,9 @@ def _min_palette_l2(pts: np.ndarray, pal_f: np.ndarray) -> np.ndarray:
     chunk = max(1, min(65536, 1_048_576 // max(1, len(pal_f))))
     for i in range(0, n, chunk):
         block = pts[i : i + chunk].astype(np.float32)
-        d2 = np.sum((block[:, None, :] - pal_f[None, :, :]) ** 2, axis=2)
+        d2 = (block[:, None, 0] - pal_f[None, :, 0]) ** 2
+        for channel in (1, 2):
+            d2 += (block[:, None, channel] - pal_f[None, :, channel]) ** 2
         out[i : i + chunk] = np.sqrt(np.min(d2, axis=1))
     return out
 
@@ -768,25 +757,17 @@ def boundary_foreground_plate(
         obs_w_arr = np.array(wall_rgb, dtype=np.float32)
         obs_f_arr = np.array(floor_rgb, dtype=np.float32)
         # Search clean border rows across the full stage height so large horizon displacements are detected
-        search_lo = 1
-        search_hi = dh - 1
-        scored_rows: list[tuple[float, int]] = []
-        best_score = float("inf")
-        for y in range(search_lo, search_hi):
-            if not clean_rows[y]:
-                continue
-            med = row_med[y].astype(np.float32)
-            d_hor = float(np.linalg.norm(med - exp_h_arr))
-            # Also check transition score if horizon line was blurred away by codec
-            d_above = float(np.linalg.norm(row_med[max(0, y - 1)].astype(np.float32) - obs_w_arr))
-            d_below = float(np.linalg.norm(row_med[min(dh - 1, y + 1)].astype(np.float32) - obs_f_arr))
-            transition_score = 0.5 * (d_above + d_below)
-            score = min(d_hor, transition_score + 6.0)
-            scored_rows.append((score, y))
-            if score < best_score:
-                best_score = score
-        if scored_rows and best_score <= max(36.0, float(key_cfg.horizon_tolerance) * 1.3):
-            near_best = [y for s, y in scored_rows if s <= best_score + 1.0]
+        candidates = np.flatnonzero(clean_rows[1:-1]) + 1
+        medians = row_med.astype(np.float32)
+        # The codec may blur away the horizon. Preserve the float64
+        # transition score and all ties within one level of the best row.
+        d_hor = np.linalg.norm(medians[candidates] - exp_h_arr, axis=1)
+        d_above = np.linalg.norm(medians[candidates - 1] - obs_w_arr, axis=1).astype(np.float64)
+        d_below = np.linalg.norm(medians[candidates + 1] - obs_f_arr, axis=1).astype(np.float64)
+        scores = np.minimum(d_hor, 0.5 * (d_above + d_below) + 6.0)
+        best_score = scores.min(initial=np.inf)
+        if best_score <= max(36.0, float(key_cfg.horizon_tolerance) * 1.3):
+            near_best = candidates[scores <= best_score + 1.0]
             best_center = float(np.median(near_best))
             best_y = int(round(best_center))
             raw_shift = 0 if abs(best_center - exp_h_center) <= 0.5 else int(round(best_center - exp_h_center))
@@ -802,9 +783,10 @@ def boundary_foreground_plate(
             if clean_rows[best_y] and abs(raw_shift) <= max_shift_hd:
                 horizon_rgb, _, _ = _clamp_rgb_drift(row_med[best_y], pal.horizon, key_cfg.max_drift_rgb)
 
-    # 4. Build effective per-pixel plate & tolerance map at decoded resolution
-    effective_plate = np.empty((dh, dw, 3), dtype=np.uint8)
-    tol_map = np.empty((dh, dw), dtype=np.int16)
+    # 4. Every row has one colour and tolerance. Keep one column per
+    # frame and expose full-resolution read-only views to consumers.
+    effective_plate = np.empty((dh, 1, 3), dtype=np.uint8)
+    tol_map = np.empty((dh, 1), dtype=np.int16)
     if obs_h_start > 0:
         effective_plate[:obs_h_start, :, :] = wall_rgb
         tol_map[:obs_h_start, :] = key_cfg.wall_tolerance
@@ -816,9 +798,9 @@ def boundary_foreground_plate(
         tol_map[obs_h_end:, :] = key_cfg.floor_tolerance
 
     # 5. Pixel-wise distance to effective plate + horizon AA band
-    diff_i16 = np.abs(rgb.astype(np.int16) - effective_plate.astype(np.int16))
-    d_bg_linf = np.max(diff_i16, axis=2)
-    d_bg_l2 = np.sqrt(np.sum(diff_i16.astype(np.float32) ** 2, axis=2))
+    diff_i16 = np.abs(np.subtract(rgb, effective_plate, dtype=np.int16))
+    d_bg_linf = _max_channel_delta(diff_i16)
+    d_bg_l2 = np.sqrt(np.einsum("ijk,ijk->ij", diff_i16, diff_i16, dtype=np.float32))
     bg_candidate = (d_bg_linf <= tol_map) | (alpha == 0)
 
     # Horizon anti-aliasing band: admit pixels lying cleanly along wall-horizon-floor transitions
@@ -852,7 +834,12 @@ def boundary_foreground_plate(
             pal_list = sorted({(int(r), int(g), int(b)) for r, g, b in foreground_palette})
             pal_arr = np.array(pal_list, dtype=np.float32) if pal_list else np.empty((0, 3), dtype=np.float32)
         if len(pal_arr) > 0:
-            check_mask = bg_candidate & (alpha > 0)
+            # A protected swatch must be closer than the plate. By the
+            # triangle inequality its distance from the plate is at most
+            # twice the pixel's L2 drift, hence less than 4 times its L∞ drift.
+            plate_colors = np.asarray([wall_rgb, horizon_rgb, floor_rgb], dtype=np.float32)
+            gap = _min_palette_l2(plate_colors, pal_arr).min()
+            check_mask = bg_candidate & (alpha > 0) & (d_bg_l2 >= 3.0) & (4 * d_bg_linf >= gap)
             ys, xs = np.nonzero(check_mask)
             if len(ys) > 0:
                 pts = rgb[ys, xs]
@@ -862,8 +849,7 @@ def boundary_foreground_plate(
                 # Require d_bg >= 3.0 so an exact background pixel with a distant/near swatch is not flipped,
                 # while a sprite pixel 6 levels from the wall (d_fg ~ 0..3, d_bg ~ 10.4) is strictly protected.
                 protect = (
-                    (d_bg >= 3.0)
-                    & (d_fg <= key_cfg.fg_protect_radius)
+                    (d_fg <= key_cfg.fg_protect_radius)
                     & (d_fg < d_bg * key_cfg.fg_protect_ratio)
                 )
                 if np.any(protect):
@@ -948,8 +934,8 @@ def boundary_foreground_plate(
     return PlateKeyingResult(
         foreground_mask=fg_img,
         exterior_bg_mask=exterior_bg,
-        effective_plate_rgb=effective_plate,
-        local_tolerance_map=tol_map,
+        effective_plate_rgb=np.broadcast_to(effective_plate, (dh, dw, 3)),
+        local_tolerance_map=np.broadcast_to(tol_map, (dh, dw)),
         confidence=confidence,
         sufficient_confidence=sufficient,
         status=status,
@@ -976,8 +962,8 @@ def find_conserved_plate_holes(
 ) -> np.ndarray:
     """Return conservative enclosed interior background holes relative to the per-pixel plate."""
     h, w, _ = hd_rgb.shape
-    diff = np.abs(hd_rgb.astype(np.int16) - effective_plate_rgb.astype(np.int16))
-    close_bg = np.max(diff, axis=2) <= local_tol_map
+    diff = np.abs(np.subtract(hd_rgb, effective_plate_rgb, dtype=np.int16))
+    close_bg = _max_channel_delta(diff) <= local_tol_map
     cand = close_bg & (~exterior_bg)
     if not np.any(cand):
         return np.zeros((h, w), dtype=bool)
@@ -1003,79 +989,74 @@ def narrow_band_unmix_plate(
     max_perp_err: float = 28.0,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
     """Plate-aware narrow-band linear alpha unmixing using per-pixel studio plate RGB."""
-    h, w, _ = frame_rgb.shape
-    bg_mask = ~fg_mask
-    bg_img = Image.fromarray(bg_mask.astype(np.uint8) * 255, mode="L")
+    bg_img = Image.fromarray((~fg_mask).astype(np.uint8) * 255)
     dilated_bg = np.asarray(bg_img.filter(ImageFilter.MaxFilter(2 * band_px + 1))) > 127
     rim = fg_mask & dilated_bg
-    pure_fg = fg_mask & (~rim)
-
-    out_rgb = frame_rgb.copy()
-    out_fg = fg_mask.copy()
+    pure_fg = fg_mask & ~rim
+    out_rgb, out_fg = frame_rgb.copy(), fg_mask.copy()
     pal_f = c_guard_arr.astype(np.float32)
-
     ys, xs = np.nonzero(rim)
-    punched = 0
-    despilled = 0
-    skipped = 0
+    rim_px = len(ys)
+    needs_unmix = _min_palette_l2(frame_rgb[ys, xs], pal_f) > 18.0
+    ys, xs = ys[needs_unmix], xs[needs_unmix]
 
-    for y, x in zip(ys, xs):
+    punched = despilled = 0
+    # Scale the batch to the palette, keeping at least one complete fit.
+    batch = max(1, 131072 // (len(pal_f) + 25))
+    for start in range(0, len(ys), batch):
+        y, x = ys[start:start + batch], xs[start:start + batch]
         obs = frame_rgb[y, x].astype(np.float32)
-        bg_f = effective_plate_rgb[y, x].astype(np.float32)
-        d_pal = np.sqrt(np.sum((pal_f - obs[None, :]) ** 2, axis=1))
-        if float(np.min(d_pal)) <= 18.0:
-            skipped += 1
-            continue
+        bg = effective_plate_rgb[y, x].astype(np.float32)
+        local, clean = _local_witnesses(frame_rgb, pure_fg, y, x, bg, pal_f)
+        # Sorted local witnesses win ties. More than 12 clean local colours
+        # exclude the palette entirely, as in the single-pixel fit.
+        use_palette = clean.sum(axis=1) <= 12
+        valid = np.concatenate((clean, np.broadcast_to(use_palette[:, None], (len(y), len(pal_f)))), axis=1)
+        candidates = np.concatenate((local, np.broadcast_to(pal_f, (len(y), *pal_f.shape))), axis=1)
+        v = candidates - bg[:, None]
+        norm2 = np.sum(v * v, axis=2)
+        valid &= norm2 > 100.0
+        u = obs - bg
+        alpha = np.sum(v * u[:, None], axis=2) / np.where(valid, norm2, 1.0)
+        np.clip(alpha, 0.0, 1.0, out=alpha)
+        recon = bg[:, None] + alpha[..., None] * v
+        err = np.sqrt(np.sum((obs[:, None] - recon) ** 2, axis=2))
+        err[~valid] = np.inf
+        idx = np.arange(len(y)), err.argmin(axis=1)
+        # The original decisions compare the float32 fit as Python floats.
+        fit = valid[idx] & (err[idx].astype(np.float64) <= max_perp_err)
+        best_alpha = alpha[idx].astype(np.float64)
+        remove = fit & (best_alpha < alpha_delete_thresh)
+        restore = fit & ~remove & (best_alpha < 0.96)
+        out_fg[y[remove], x[remove]] = False
+        best_rgb = candidates[idx]
+        out_rgb[y[restore], x[restore]] = np.clip(np.round(best_rgb[restore]), 0, 255).astype(np.uint8)
+        punched += int(remove.sum())
+        despilled += int(restore.sum())
 
-        y0, y1 = max(0, y - 2), min(h, y + 3)
-        x0, x1 = max(0, x - 2), min(w, x + 3)
-        local_mask = pure_fg[y0:y1, x0:x1]
-        if np.any(local_mask):
-            local_cols = np.unique(frame_rgb[y0:y1, x0:x1][local_mask], axis=0).astype(np.float32)
-            d_loc_pal = np.sqrt(np.min(np.sum((local_cols[:, None, :] - pal_f[None, :, :]) ** 2, axis=2), axis=1))
-            d_loc_bg = np.sqrt(np.sum((local_cols - bg_f[None, :]) ** 2, axis=1))
-            clean_local = local_cols[(d_loc_pal <= 48.0) | (d_loc_pal < d_loc_bg)]
-            if len(clean_local) > 0:
-                cands = np.vstack([clean_local, pal_f]) if len(clean_local) <= 12 else clean_local
-            else:
-                cands = pal_f
-        else:
-            cands = pal_f
+    return out_rgb, out_fg, dict(rim_px=rim_px, punched=punched, despilled=despilled,
+                                 skipped=rim_px - punched - despilled)
 
-        v = cands - bg_f[None, :]
-        v_norm2 = np.sum(v * v, axis=1)
-        valid = v_norm2 > 100.0
-        if not np.any(valid):
-            skipped += 1
-            continue
-        v = v[valid]
-        v_norm2 = v_norm2[valid]
-        cands_v = cands[valid]
 
-        u = obs - bg_f
-        alpha = np.clip(np.sum(v * u[None, :], axis=1) / v_norm2, 0.0, 1.0)
-        recon = bg_f[None, :] + alpha[:, None] * v
-        err = np.sqrt(np.sum((obs[None, :] - recon) ** 2, axis=1))
-
-        best_idx = int(np.argmin(err))
-        best_err = float(err[best_idx])
-        best_alpha = float(alpha[best_idx])
-        best_f = cands_v[best_idx]
-
-        if best_err > max_perp_err:
-            skipped += 1
-            continue
-
-        if best_alpha < alpha_delete_thresh:
-            out_fg[y, x] = False
-            punched += 1
-        elif best_alpha < 0.96:
-            out_rgb[y, x] = np.clip(np.round(best_f), 0, 255).astype(np.uint8)
-            despilled += 1
-        else:
-            skipped += 1
-
-    return out_rgb, out_fg, dict(rim_px=int(len(ys)), punched=punched, despilled=despilled, skipped=skipped)
+def _local_witnesses(frame_rgb, pure_fg, y, x, bg, palette):
+    """Unique pure colours in each clipped 5x5 window, in RGB order."""
+    offsets = np.arange(-2, 3)
+    yy = np.clip(y[:, None, None] + offsets[:, None], 0, frame_rgb.shape[0] - 1)
+    xx = np.clip(x[:, None, None] + offsets, 0, frame_rgb.shape[1] - 1)
+    local = frame_rgb[yy, xx].reshape(len(y), 25, 3)
+    pure = pure_fg[yy, xx].reshape(len(y), 25)
+    # Sort pure samples first within each colour. Repeated edge coordinates
+    # from clipping disappear along with any other duplicate witnesses.
+    order = np.lexsort((~pure, local[..., 2], local[..., 1], local[..., 0]), axis=1)
+    local = np.take_along_axis(local, order[..., None], axis=1).astype(np.float32)
+    clean = np.take_along_axis(pure, order, axis=1)
+    clean[:, 1:] &= np.any(local[:, 1:] != local[:, :-1], axis=2)
+    rows, cols = np.nonzero(clean)
+    points = local[rows, cols]
+    d_pal = _min_palette_l2(points, palette)
+    d_bg = np.sqrt(np.sum((points - bg[rows]) ** 2, axis=1))
+    clean[rows, cols] = (d_pal <= 48.0) | (d_pal < d_bg)
+    return local, clean
 
 
 def despill_edge_plate(
@@ -1087,7 +1068,7 @@ def despill_edge_plate(
 ) -> Image.Image:
     """Plate-aware rim despill: undo witnessed mixture toward per-pixel studio plate on exterior rim."""
     owned = ImageChops.multiply(frame.getchannel("A"), mask).point([0] * 128 + [255] * 128)
-    outside = Image.fromarray(_exterior_mask_bool(np.asarray(owned, dtype=np.uint8) == 0).astype(np.uint8) * 255, mode="L")
+    outside = exterior_mask(ImageOps.invert(owned))
     rim = ImageChops.darker(owned, outside.filter(ImageFilter.MaxFilter(3)))
     inside_px = ImageChops.subtract(owned, rim).load()
     source = frame.load()

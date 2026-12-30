@@ -18,7 +18,9 @@ MODEL_CONFIG = "configs/sam2.1/sam2.1_hiera_t.yaml"
 
 
 def sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    # Stream the model checkpoint instead of materializing it a second time.
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def write_json(path, value):

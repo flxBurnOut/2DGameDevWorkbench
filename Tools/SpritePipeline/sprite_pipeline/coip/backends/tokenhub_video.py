@@ -15,7 +15,6 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 from statistics import median
 import subprocess
 import tempfile
@@ -36,6 +35,7 @@ from ..contracts import (BackendCapabilities, BackendRequest, BackendResult, Com
 from ..conditioning import (BackgroundPlateContract, ConditioningProfile, boundary_foreground_plate,
                             build_studio_plate_contract, compose_anchor_on_plate, despill_edge_plate,
                             has_duplicate_cue, verify_native_plate_bytes)
+from ..frame_ops import exterior_mask as _exterior
 from ..ledger import ExperimentLedger, LedgerConflict
 from ..pixelize import pixelize_frames
 from ..prompt_compiler import MotionProgram, phase_cue
@@ -178,29 +178,6 @@ def opaque_anchor(image: Image.Image, matte: SpriteMatte) -> Image.Image:
     out = Image.new("RGB", rgba.size, matte.background)
     out.paste(rgba.convert("RGB"), mask=rgba.getchannel("A"))
     return out.resize(tuple(v*matte.scale for v in out.size), Image.Resampling.NEAREST)
-
-
-def _exterior(candidate: Image.Image) -> Image.Image:
-    """Only the four-connected component reachable from outside a binary image."""
-    # The white ring joins every border seed; a black sentinel on either side bounds
-    # each scanline. Visit whole spans rather than enqueueing every HD background pixel.
-    padded = ImageOps.expand(ImageOps.expand(candidate, 1, 255), 1, 0)
-    stride = padded.width
-    data = bytearray(padded.tobytes())
-    runs = re.compile(b"\xff+")
-    stack = [stride + 1]
-    while stack:
-        p = stack.pop()
-        if data[p] != 255:
-            continue
-        row = p // stride * stride
-        left = data.rfind(b"\x00", row, p) + 1
-        right = data.find(b"\x00", p, row + stride)
-        data[left:right] = b"\x80" * (right-left)
-        for offset in (-stride, stride):
-            stack.extend(m.start() for m in runs.finditer(data, left+offset, right+offset))
-    filled = Image.frombytes("L", padded.size, bytes(data)).crop((2, 2, candidate.width+2, candidate.height+2))
-    return filled.point([0]*128 + [255] + [0]*127)
 
 
 def boundary_foreground(frame: Image.Image, background: RGB, tolerance: int) -> Image.Image:
@@ -504,7 +481,10 @@ def pixelize_video(root: Path, native_manifest: FileRef, *, grid: tuple[int,int]
             res = boundary_foreground_plate(
                 frame, plate_contract, native_plate, foreground_palette=colors or None
             )
-            plate_cache[i] = res
+            # Uniform delivery knows its selected slots before observation.
+            # Only active sampling may revisit an arbitrary native frame.
+            if enhanced and (options.sampling == "active" or i in indices):
+                plate_cache[i] = res
         return res
 
     plate_low_conf: list[int] = []
@@ -668,8 +648,11 @@ def extract_video_frames(root: Path, source: FileRef, *, max_frames: int = 600,
         if min(width, height) < 1 or width * height > _MAX_PIXELS:
             raise ValueError("video canvas exceeds decode limits")
         limit = min(max_frames, max_total_pixels // (width * height))
+        # Only parallelize independent PNG encodes. Bound the in-flight RGBA
+        # inputs to 16 MiB, or a single frame for larger canvases.
+        threads = min(4, os.cpu_count() or 1, max(1, (4 << 20) // (width * height)))
         _run([ffmpeg, "-nostdin", "-v", "error", "-noautorotate", *input_args, "-map", "0:v:0", "-an", "-sn",
-              "-dn", "-noautoscale", "-fps_mode", "passthrough", "-frames:v", str(limit + 1), "-threads", "1",
+              "-dn", "-noautoscale", "-fps_mode", "passthrough", "-frames:v", str(limit + 1), "-threads", str(threads),
               "-c:v", "png", "-pix_fmt", "rgba", "%08d.png"], folder)
         files = sorted(folder.glob("*.png"))
         if not 0 < len(files) <= limit:

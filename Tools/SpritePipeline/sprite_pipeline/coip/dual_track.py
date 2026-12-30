@@ -323,7 +323,7 @@ def project_visible(observation: Observation, grid: Size) -> Observation:
     am,pm = _alpha(a),_alpha(p)
     # An exact tie with previously unowned material is not an ownership vote either.
     unknown = observation.measured.unresolved
-    if unknown.getbbox():
+    if (am.getbbox() or pm.getbbox()) and unknown.getbbox():
         projected, = pixelize_frames((_masked(observation.foreground,unknown),), grid)
         uncertain = _alpha(projected)
         am,pm = ImageChops.subtract(am,uncertain),ImageChops.subtract(pm,uncertain)

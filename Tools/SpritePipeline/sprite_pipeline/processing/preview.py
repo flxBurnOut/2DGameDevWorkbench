@@ -159,14 +159,15 @@ def build_frame_grid(
     canvas = Image.new("RGBA", (cell_width * columns, cell_height * rows), (24, 24, 28, 255))
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
+    background = _checkerboard((frame_width, frame_height), checker_size)
 
     for index, frame in enumerate(loaded):
         cell_x = (index % columns) * cell_width
         cell_y = (index // columns) * cell_height
         preview = frame.resize((frame_width, frame_height), _RESAMPLING.NEAREST)
-        board = _checkerboard(preview.size, checker_size)
-        board.alpha_composite(preview)
-        canvas.alpha_composite(board, (cell_x + padding, cell_y + padding + label_height))
+        # The checkerboard makes the composited cell fully opaque.
+        board = Image.alpha_composite(background, preview)
+        canvas.paste(board, (cell_x + padding, cell_y + padding + label_height))
         draw.text(
             (cell_x + padding, cell_y + padding),
             f"frame_{index:03d}",
@@ -225,15 +226,15 @@ def build_first_frame_overlay(
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
     base = loaded[0].resize(preview_size, _RESAMPLING.NEAREST)
+    background = _checkerboard(preview_size, checker_size)
+    background.alpha_composite(_with_opacity(base, base_opacity))
 
     for index, frame in enumerate(loaded):
         cell_x = (index % columns) * cell_width
         cell_y = (index // columns) * cell_height
         current = frame.resize(preview_size, _RESAMPLING.NEAREST)
-        board = _checkerboard(preview_size, checker_size)
-        board.alpha_composite(_with_opacity(base, base_opacity))
-        board.alpha_composite(_with_opacity(current, current_opacity))
-        canvas.alpha_composite(board, (cell_x + padding, cell_y + padding + label_height))
+        board = Image.alpha_composite(background, _with_opacity(current, current_opacity))
+        canvas.paste(board, (cell_x + padding, cell_y + padding + label_height))
         draw.text(
             (cell_x + padding, cell_y + padding),
             f"000 / {index:03d}",
@@ -295,22 +296,23 @@ def build_adjacent_frame_overlay(
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
     pairs: list[list[int]] = []
+    background = _checkerboard(preview_size, checker_size)
 
     for index, frame in enumerate(loaded):
         previous_index = len(loaded) - 1 if loop and index == 0 and len(loaded) > 1 else max(0, index - 1)
-        previous = loaded[previous_index].resize(preview_size, _RESAMPLING.NEAREST)
         current = frame.resize(preview_size, _RESAMPLING.NEAREST)
         cell_x = (index % columns) * cell_width
         cell_y = (index // columns) * cell_height
-        board = _checkerboard(preview_size, checker_size)
+        board = background
         if index > 0 or (loop and len(loaded) > 1):
-            board.alpha_composite(
-                _tint_silhouette(previous, (255, 82, 170), previous_opacity)
+            previous = loaded[previous_index].resize(preview_size, _RESAMPLING.NEAREST)
+            board = Image.alpha_composite(
+                board, _tint_silhouette(previous, (255, 82, 170), previous_opacity)
             )
-        board.alpha_composite(
-            _tint_silhouette(current, (74, 232, 255), current_opacity)
+        board = Image.alpha_composite(
+            board, _tint_silhouette(current, (74, 232, 255), current_opacity)
         )
-        canvas.alpha_composite(board, (cell_x + padding, cell_y + padding + label_height))
+        canvas.paste(board, (cell_x + padding, cell_y + padding + label_height))
         label = (
             f"{previous_index:03d} -> {index:03d} (loop)"
             if index == 0 and loop and len(loaded) > 1
@@ -434,15 +436,15 @@ def build_baseline_grid(
     canvas = Image.new("RGBA", (cell_width * columns, cell_height * rows), (24, 24, 28, 255))
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()
+    background = _checkerboard((frame_width, frame_height), 8)
     for index, frame in enumerate(loaded):
         cell_x = (index % columns) * cell_width
         cell_y = (index // columns) * cell_height
         preview = frame.resize((frame_width, frame_height), _RESAMPLING.NEAREST)
-        board = _checkerboard(preview.size, 8)
-        board.alpha_composite(preview)
+        board = Image.alpha_composite(background, preview)
         origin_x = cell_x + padding
         origin_y = cell_y + padding + label_height
-        canvas.alpha_composite(board, (origin_x, origin_y))
+        canvas.paste(board, (origin_x, origin_y))
         baseline_y = origin_y + ground_y * scale
         draw.line(
             (origin_x, baseline_y, origin_x + frame_width - 1, baseline_y),

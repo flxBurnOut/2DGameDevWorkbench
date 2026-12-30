@@ -41,11 +41,58 @@ def _foreground(frame: Image.Image, mask: Image.Image | None, key: tuple[int, ..
     return rgba
 
 
+def _area_sample_array(image: Image.Image, columns: list[list[tuple[int, int]]],
+                       rows: list[list[tuple[int, int]]], minimum: float) -> Image.Image | None:
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+
+    def axis(cells):
+        starts, indices, weights = [], [], []
+        for spans in cells:
+            starts.append(len(indices))
+            for index, weight in spans:
+                indices.append(index)
+                weights.append(weight)
+        return starts, np.asarray(indices), np.asarray(weights, dtype=np.int32)
+
+    left, x, widths = axis(columns)
+    top, y, heights = axis(rows)
+
+    def weighted_sum(channel):
+        # Keep the exact integer overlap weights through both passes. Only
+        # round after summing all visible pixels in a destination cell.
+        vertical = np.add.reduceat(channel[y, :] * heights[:, None], top, axis=0, dtype=np.int32)
+        return np.add.reduceat(vertical[:, x] * widths, left, axis=1, dtype=np.int32)
+
+    rgba = np.asarray(image)
+    covered = rgba[:, :, 3] != 0
+    area = weighted_sum(covered)
+    visible = (area > 0) & (area >= minimum)
+    result = np.zeros((*area.shape, 4), dtype=np.uint8)
+    result[:, :, 3] = visible * 255
+    for i in range(3):
+        total = weighted_sum(rgba[:, :, i] * covered)
+        result[:, :, i] = np.where(visible, (total + area // 2) // np.maximum(area, 1), 0)
+    # Keep the writable Pillow buffer returned by the scalar implementation.
+    return Image.frombytes("RGBA", (len(columns), len(rows)), result)
+
+
 def _area_sample(image: Image.Image, columns: list[list[tuple[int, int]]],
                  rows: list[list[tuple[int, int]]], min_coverage: float) -> Image.Image:
     # With overlap lengths in target-grid units, every output footprint has
     # numerator area source_width * source_height, even at fractional ratios.
     minimum = min_coverage * image.width * image.height
+    if image.getbbox() is None:
+        return Image.new("RGBA", (len(columns), len(rows)))
+    # Bound temporary planes to video-sized inputs and sprite-sized outputs.
+    # The largest rounded channel sum is below 256 * 2048 ** 2, safe in int32.
+    if (max(image.size) <= 2048 and image.width * image.height >= 128 ** 2
+            and len(columns) <= min(image.width, 512) and len(rows) <= min(image.height, 512)):
+        sampled = _area_sample_array(image, columns, rows, minimum)
+        if sampled is not None:
+            return sampled
     pixels = image.load()
     output = []
     for row in rows:

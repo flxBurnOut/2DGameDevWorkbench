@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import reduce
 from math import ceil, floor
+import re
 
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
@@ -22,6 +23,29 @@ def _mask_channel(mask: Image.Image, size: tuple[int, int]) -> Image.Image:
     if mask.size != size or mask.mode not in ("1", "L"):
         raise ValueError("expected a 1 or L mask on the same canvas")
     return mask.convert("L")
+
+
+def exterior_mask(candidate: Image.Image) -> Image.Image:
+    """Four-connected white pixels reachable from the edge of a binary L mask."""
+    # The white ring joins every border seed; a black sentinel on either side bounds
+    # each scanline. Visit whole spans rather than enqueueing every HD background pixel.
+    padded = ImageOps.expand(ImageOps.expand(candidate, 1, 255), 1, 0)
+    stride = padded.width
+    data = bytearray(padded.tobytes())
+    runs = re.compile(b"\xff+")
+    stack = [stride + 1]
+    while stack:
+        p = stack.pop()
+        if data[p] != 255:
+            continue
+        row = p // stride * stride
+        left = data.rfind(b"\x00", row, p) + 1
+        right = data.find(b"\x00", p, row + stride)
+        data[left:right] = b"\x80" * (right-left)
+        for offset in (-stride, stride):
+            stack.extend(m.start() for m in runs.finditer(data, left+offset, right+offset))
+    filled = Image.frombytes("L", padded.size, bytes(data)).crop((2, 2, candidate.width+2, candidate.height+2))
+    return filled.point([0]*128 + [255] + [0]*127)
 
 
 def _visible_rgba(image: Image.Image) -> Image.Image:

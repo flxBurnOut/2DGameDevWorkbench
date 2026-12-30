@@ -15,6 +15,18 @@ from ._common import (
 )
 
 
+def _visibility_mask(rgba: Image.Image, threshold: int) -> Image.Image:
+    return rgba.getchannel("A").point([0] * (threshold + 1) + [255] * (255 - threshold))
+
+
+def _visible_rgba(image: Image.Image, threshold: int) -> Image.Image:
+    rgba = image.convert("RGBA")
+    # A binary mask copies partially transparent pixels without blending them.
+    cleaned = Image.new("RGBA", rgba.size)
+    cleaned.paste(rgba, mask=_visibility_mask(rgba, threshold))
+    return cleaned
+
+
 def clean_transparent_rgb(image: Image.Image) -> Image.Image:
     """Return an RGBA copy with RGB set to zero wherever alpha is zero.
 
@@ -23,14 +35,7 @@ def clean_transparent_rgb(image: Image.Image) -> Image.Image:
     resizing, recolouring, or otherwise redrawing the sprite.
     """
 
-    rgba = image.convert("RGBA")
-    pixels = bytearray(rgba.tobytes())
-    for offset in range(0, len(pixels), 4):
-        if pixels[offset + 3] == 0:
-            pixels[offset] = 0
-            pixels[offset + 1] = 0
-            pixels[offset + 2] = 0
-    return Image.frombytes("RGBA", rgba.size, bytes(pixels))
+    return _visible_rgba(image, 0)
 
 
 def clean_png_transparency(
